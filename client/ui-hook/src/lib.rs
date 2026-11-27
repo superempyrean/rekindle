@@ -35,6 +35,7 @@ pub mod inspector;
 mod overlay;
 pub mod panel;
 mod picker;
+pub mod presence;
 mod provenance;
 pub mod registry;
 pub mod render;

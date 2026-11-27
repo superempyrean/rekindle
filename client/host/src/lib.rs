@@ -48,9 +48,13 @@ mod layout;
 mod live;
 pub mod look;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
+mod media;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod messages;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod picker;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod presence;
 mod profile;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod rows;

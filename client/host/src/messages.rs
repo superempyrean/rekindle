@@ -30,6 +30,21 @@ pub(crate) struct MessageMap {
     /// `0xRRGGBBAA` in hex.
     #[serde(with = "hex")]
     pub(crate) highlight: u32,
+    /// The `accessibilityId` of a message's row, the node that holds its
+    /// avatar, author and content. Without it ghost rows aren't drawn.
+    #[serde(default)]
+    pub(crate) row: Option<String>,
+    /// How far a message's content is from the row's left edge, in points:
+    /// where a ghost row's text starts.
+    #[serde(default)]
+    pub(crate) indent: f32,
+}
+
+impl MessageMap {
+    /// The content of message `id`.
+    pub(crate) fn content(&self, id: u64) -> Selector {
+        Selector::cell(a11y::ID, &format!("{}{id}", self.content_prefix))
+    }
 }
 
 mod hex {
@@ -102,7 +117,7 @@ fn run_text(run: &Value) -> Option<&str> {
 /// with the highlights, and its content's background for a tint. None when
 /// the look changes neither.
 pub(crate) fn writes(map: &MessageMap, m: &Shown, look: &Look) -> Vec<Write> {
-    let content = Selector::cell(a11y::ID, &format!("{}{}", map.content_prefix, m.id));
+    let content = map.content(m.id);
     let mut out = Vec::new();
     if !look.highlights.is_empty() {
         let ranges: Vec<(usize, usize, u32)> = look

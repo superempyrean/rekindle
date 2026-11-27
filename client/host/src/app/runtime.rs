@@ -341,6 +341,8 @@ struct Surfaces {
     picker: Option<crate::picker::PickerMap>,
     /// Where each decoration kind's nodes are, from the wire map.
     decorations: crate::decor::DecorMap,
+    /// The presence dots of each status, from the wire map.
+    status_dots: crate::presence::DotMap,
     /// The client's elements by name, from the wire map, and the ids of the
     /// plugins' inserts next to them.
     elements: BTreeMap<String, rekindle_wire_inject::Selector>,
@@ -383,6 +385,15 @@ struct Surfaces {
     seeded: Option<u64>,
     /// The theme report last logged.
     theme_report: String,
+    /// The message each ghost row follows, by (channel, id), with `None`
+    /// for a ghost the store had no answer for, and the turns the guest
+    /// had sent when the ghosts were last read.
+    ghost_after: BTreeMap<(u64, u64), Option<u64>>,
+    ghosts_read_at: Option<u64>,
+    /// The rules that give images a plugin's URL, and the turns the guest
+    /// had sent when its images were last read.
+    media: Vec<rekindle_wire_inject::RowRule>,
+    media_read_at: Option<u64>,
 }
 
 impl Surfaces {
@@ -402,26 +413,17 @@ impl Surfaces {
         } else {
             None
         };
-        let (chat_bar, messages, menus, values, picker, decorations, elements) = match map {
-            Some(mut m) => (
-                m.slots.remove(SLOT_CHAT_BAR_BUTTON),
-                m.messages.take(),
-                std::mem::take(&mut m.menus),
-                std::mem::take(&mut m.values),
-                m.picker(),
-                std::mem::take(&mut m.decorations),
-                m.elements,
-            ),
-            None => (
-                None,
-                None,
-                BTreeMap::new(),
-                BTreeMap::new(),
-                None,
-                BTreeMap::new(),
-                BTreeMap::new(),
-            ),
-        };
+        let mut map = map.unwrap_or_default();
+        let status_dots = std::mem::take(&mut map.status_dots);
+        let (chat_bar, messages, menus, values, picker, decorations, elements) = (
+            map.slots.remove(SLOT_CHAT_BAR_BUTTON),
+            map.messages.take(),
+            std::mem::take(&mut map.menus),
+            std::mem::take(&mut map.values),
+            map.picker(),
+            std::mem::take(&mut map.decorations),
+            map.elements,
+        );
         let developer_mode = home.developer_mode().unwrap_or(false);
         Surfaces {
             look,
@@ -431,6 +433,7 @@ impl Surfaces {
             values,
             picker,
             decorations,
+            status_dots,
             elements,
             insert_slots: crate::elements::Slots::default(),
             raw_slots: crate::elements::RawSlots::default(),
@@ -453,6 +456,10 @@ impl Surfaces {
             toast_sets: 0,
             seeded: None,
             theme_report: String::new(),
+            ghost_after: BTreeMap::new(),
+            ghosts_read_at: None,
+            media: Vec::new(),
+            media_read_at: None,
         }
     }
 
@@ -847,7 +854,7 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     // The decorations and accessories the map has places for, before the
     // plugins start and ask.
     if let Some(m) = &map {
-        crate::decor::offer(&m.decorations, m.messages.is_some());
+        crate::decor::offer(&m.decorations, m.messages.as_ref());
     }
     let profile = RecoveredProfile {
         theme: ThemeProfile {
@@ -1036,6 +1043,83 @@ fn value_rules(driver: &Driver, surfaces: &mut Surfaces) -> Vec<rekindle_wire_in
     rows
 }
 
+/// The plugins' ghost rows, each with the message the client stores just
+/// before it in its channel. A ghost with none isn't drawn. The store is
+/// read for a ghost once, and again for one it had no answer for after
+/// the guest sent a turn.
+fn ghosts(surfaces: &mut Surfaces) -> Vec<(rekindle_ui_hook::decor::GhostItem, u64)> {
+    let all = rekindle_ui_hook::decor::ghosts();
+    let turns = super::TURNS.load(Ordering::Relaxed);
+    let retry = surfaces.ghosts_read_at != Some(turns);
+    surfaces.ghosts_read_at = Some(turns);
+    surfaces
+        .ghost_after
+        .retain(|k, _| all.iter().any(|g| (g.channel, g.id) == *k));
+    let mut out = Vec::new();
+    for g in all {
+        let key = (g.channel, g.id);
+        let after = match surfaces.ghost_after.get(&key) {
+            Some(Some(after)) => Some(*after),
+            Some(None) if !retry => None,
+            _ => {
+                let after = previous(g.channel, g.id);
+                if after.is_none() {
+                    log(&format!(
+                        "decor: ghost {} has no earlier message in the store to follow",
+                        g.id
+                    ));
+                }
+                surfaces.ghost_after.insert(key, after);
+                after
+            }
+        };
+        out.extend(after.map(|a| (g, a)));
+    }
+    out
+}
+
+/// The rules that give the guest's images a plugin's URL. The hosts the
+/// active plugins declare are published for them first. The guest's tree
+/// is read again only after it sent a turn.
+fn media_rules(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<rekindle_wire_inject::RowRule> {
+    crate::embedded::net::set_media_hosts(
+        driver
+            .rekindle()
+            .infos()
+            .iter()
+            .filter(|p| matches!(p.status, rekindle_plugin_host::runtime::Status::Active))
+            .flat_map(|p| p.network_allowlist.iter().cloned())
+            .collect(),
+    );
+    let turns = super::TURNS.load(Ordering::Relaxed);
+    if surfaces.media_read_at != Some(turns) {
+        surfaces.media_read_at = Some(turns);
+        let rules =
+            super::with_engine(|e| crate::media::rules(e.guest(), crate::embedded::net::media_url))
+                .unwrap_or_default();
+        if rules != surfaces.media {
+            log(&format!(
+                "media: {} image(s) from a plugin's URL",
+                rules.len()
+            ));
+        }
+        surfaces.media = rules;
+    }
+    surfaces.media.clone()
+}
+
+/// The id of the message the guest's store holds just before message
+/// `id` in `channel`.
+fn previous(channel: u64, id: u64) -> Option<u64> {
+    use rekindle_plugin_host::backend::cache::StoreReader;
+    super::database::GuestStore
+        .keys("messages", &format!("{channel:020}:"))
+        .iter()
+        .filter_map(|k| k.split_once(':')?.1.parse::<u64>().ok())
+        .filter(|m| *m < id)
+        .max()
+}
+
 /// Hand the engine what the plugins make now, if it changed.
 fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     let running = running(driver);
@@ -1128,14 +1212,13 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     );
     mounts.extend(named.mounts);
     surfaces.presses.extend(named.clicks);
+    let ghosts = ghosts(surfaces);
     mounts.extend(crate::decor::mounts(
         &surfaces.decorations,
-        surfaces
-            .messages
-            .as_ref()
-            .map(|m| m.content_prefix.as_str()),
+        surfaces.messages.as_ref(),
         &rekindle_ui_hook::decor::decorations(),
         &rekindle_ui_hook::decor::accessories(),
+        &ghosts,
     ));
     let rows = driver.menu_items();
     for (nth, (slot, map)) in (0u32..).zip(&surfaces.menus) {
@@ -1170,6 +1253,11 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         .map(|(_, c)| c.name)
         .collect();
     let mut rows = value_rules(driver, surfaces);
+    let overrides = driver.theme_overrides();
+    rows.extend(crate::presence::rules(&surfaces.status_dots, |t| {
+        overrides.get(t).map(|hsla| crate::wire::rgba(*hsla))
+    }));
+    rows.extend(media_rules(driver, surfaces));
     rows.extend(drawn.rows);
     rows.extend(named.rows);
     let mut presses = drawn.presses;

@@ -3,7 +3,10 @@
 //! The shared model (`rekindle_ui_hook::decor`) holds what the plugins set.
 //! Here each item becomes a mount of the engine's: a decoration is a `text`
 //! at the end of the node its key names, and an accessory a column of
-//! `text`s after the message's content, in the content's parent.
+//! `text`s after the message's content, in the content's parent. A ghost
+//! row goes in the message list after the row of the message the client
+//! stores just before it, since the client takes a deleted message's own
+//! row out: its author and its text, in red for a deleted message.
 //!
 //! The wire map says where each kind's nodes are, as the `accessibilityId`
 //! the guest gives them before the key (`navigation.channel:<channel>`), and
@@ -15,11 +18,13 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use rekindle_ui_hook::decor::{AccessoryItem, DecorationItem};
+use rekindle_ui_hook::decor::{AccessoryItem, DecorationItem, GhostItem};
 use rekindle_wire::a11y::ids as a11y;
-use rekindle_wire::{ElementKind, NodeId, Value};
+use rekindle_wire::{ElementKind, NodeId, PropId, Value};
 use rekindle_wire_inject::{Cell, Mount, MountNode, RESERVED, Selector, TEXT};
 use serde::Deserialize;
+
+use crate::messages::MessageMap;
 
 /// Where one kind's nodes are, in the wire map's `decorations`.
 #[derive(Debug, Clone, Deserialize)]
@@ -57,12 +62,16 @@ fn ids_for(key: String) -> Option<NodeId> {
     Some(id)
 }
 
-/// Tell the model which kinds this map draws, and whether accessories are
-/// drawn. Call it before the plugins start.
-pub(crate) fn offer(map: &DecorMap, messages: bool) {
+/// Tell the model which kinds this map draws, and whether accessories and
+/// ghost rows are drawn. Call it before the plugins start.
+pub(crate) fn offer(map: &DecorMap, messages: Option<&MessageMap>) {
     rekindle_ui_hook::decor::set_decoration_kinds(map.keys().cloned().collect());
-    rekindle_ui_hook::decor::set_accessories_drawn(messages);
+    rekindle_ui_hook::decor::set_accessories_drawn(messages.is_some());
+    rekindle_ui_hook::decor::set_ghosts_drawn(messages.is_some_and(|m| m.row.is_some()));
 }
+
+/// A deleted message's text colour, as desktop draws it.
+const DELETED: u32 = 0xf23f_43ff;
 
 /// A `text` node with `text`, in `color` when it has one.
 fn text(id: NodeId, text: &str, color: Option<u32>) -> MountNode {
@@ -83,12 +92,14 @@ fn text(id: NodeId, text: &str, color: Option<u32>) -> MountNode {
 }
 
 /// The mounts of `decorations` the map has a kind for, and of
-/// `accessories` when `content_prefix` says where the messages are.
+/// `accessories` and `ghosts` when `messages` says where the messages are.
+/// Each ghost comes with the id of the message it follows.
 pub(crate) fn mounts(
     map: &DecorMap,
-    content_prefix: Option<&str>,
+    messages: Option<&MessageMap>,
     decorations: &[DecorationItem],
     accessories: &[AccessoryItem],
+    ghosts: &[(GhostItem, u64)],
 ) -> Vec<Mount> {
     let mut out = Vec::new();
     for d in decorations {
@@ -109,7 +120,7 @@ pub(crate) fn mounts(
             nodes: vec![text(root, &d.text, Some(d.color).filter(|c| *c != 0))],
         });
     }
-    let Some(prefix) = content_prefix else {
+    let Some(messages) = messages else {
         return out;
     };
     for a in accessories {
@@ -119,7 +130,7 @@ pub(crate) fn mounts(
         let Some(root) = ids_for(format!("a\u{1f}{}\u{1f}{}", a.plugin, a.message)) else {
             continue;
         };
-        let content = Selector::cell(a11y::ID, &format!("{prefix}{}", a.message));
+        let content = messages.content(a.message);
         let lines: Vec<MountNode> = (1..)
             .zip(a.lines.iter().take(MAX_LINES))
             .map(|(n, line)| text(root + n, line, None))
@@ -143,7 +154,61 @@ pub(crate) fn mounts(
             nodes,
         });
     }
+    if let Some(row) = &messages.row {
+        out.extend(
+            ghosts
+                .iter()
+                .filter_map(|(g, after)| ghost(messages, row, g, *after)),
+        );
+    }
     out
+}
+
+/// Ghost row `g`, after the row whose `accessibilityId` is `row` and that
+/// holds message `after`.
+fn ghost(messages: &MessageMap, row: &str, g: &GhostItem, after: u64) -> Option<Mount> {
+    let root = ids_for(format!(
+        "g\u{1f}{}\u{1f}{}\u{1f}{}",
+        g.plugin, g.channel, g.id
+    ))?;
+    let label = match g.style.as_str() {
+        s @ ("deleted" | "edited") => s,
+        _ => "note",
+    };
+    let color = (g.style == "deleted").then_some(DELETED);
+    let prop = |name| PropId::from_name(name).expect("a PropId of the table");
+    let nodes = vec![
+        MountNode {
+            id: root,
+            kind: ElementKind::VIEW,
+            cells: vec![
+                Cell::new(
+                    a11y::ID,
+                    Value::Str(format!("rekindle.ghost.{}:{}", g.plugin, g.id)),
+                ),
+                Cell::new(prop("direction"), Value::Str("column".into())),
+                Cell::new(
+                    prop("padding"),
+                    Value::Quad([messages.indent, 4.0, 16.0, 4.0]),
+                ),
+            ],
+            children: vec![root + 1, root + 2],
+            on_press: None,
+        },
+        text(root + 1, &format!("{} ({label})", g.author), color),
+        text(root + 2, &g.text, color),
+    ];
+    let row = Selector::All(vec![
+        Selector::cell(a11y::ID, row),
+        Selector::Has(Box::new(messages.content(after))),
+    ]);
+    Some(Mount {
+        under: row.clone().parent_of(),
+        after: Some(row),
+        before: None,
+        root,
+        nodes,
+    })
 }
 
 #[cfg(test)]
@@ -175,7 +240,7 @@ mod tests {
             decoration("channel-list.trailing", 42, "3"),
             decoration("user.name-badge", 7, "x"),
         ];
-        let m = mounts(&map(), None, &d, &[]);
+        let m = mounts(&map(), None, &d, &[], &[]);
         assert_eq!(m.len(), 1, "a kind the map lacks is left out");
         assert_eq!(
             m[0].under,
@@ -188,7 +253,7 @@ mod tests {
             Cell::new(TEXT, Value::Str("3".into()))
         );
         assert_eq!(m[0].nodes[0].cells.len(), 2);
-        let again = mounts(&map(), None, &d, &[]);
+        let again = mounts(&map(), None, &d, &[], &[]);
         assert_eq!(again[0].root, m[0].root, "an item keeps its ids");
     }
 
@@ -202,9 +267,10 @@ mod tests {
         };
         let m = mounts(
             &map(),
-            Some("message.content:"),
+            Some(&messages()),
             &[],
             std::slice::from_ref(&a),
+            &[],
         );
         let [mount] = &m[..] else { panic!("{m:?}") };
         let content = Selector::cell(a11y::ID, "message.content:99");
@@ -212,16 +278,83 @@ mod tests {
         assert_eq!(mount.under, content.parent_of());
         assert_eq!(mount.nodes.len(), 3);
         assert_eq!(mount.nodes[0].children, [mount.root + 1, mount.root + 2]);
-        assert!(mounts(&map(), None, &[], &[a]).is_empty());
+        assert!(mounts(&map(), None, &[], &[a], &[]).is_empty());
     }
 
     #[test]
     fn offered_kinds_are_the_maps() {
-        offer(&map(), true);
+        offer(&map(), Some(&messages()));
         assert_eq!(
             rekindle_ui_hook::decor::decoration_kinds(),
             ["channel-list.trailing", "member-list.trailing"]
         );
         assert!(rekindle_ui_hook::decor::accessories_drawn());
+        assert!(rekindle_ui_hook::decor::ghosts_drawn());
+    }
+
+    #[test]
+    fn a_ghost_follows_the_row_of_the_message_before_it() {
+        use rekindle_wire::{NodeOp, Turn};
+        let g = GhostItem {
+            plugin: "dev.test.log".into(),
+            channel: 5,
+            id: 30,
+            author: "someone".into(),
+            text: "gone".into(),
+            style: "deleted".into(),
+        };
+        let m = mounts(&map(), Some(&messages()), &[], &[], &[(g, 20)]);
+        let [mount] = &m[..] else { panic!("{m:?}") };
+        assert_eq!(
+            mount.nodes[1].cells[1],
+            Cell::new(
+                rekindle_wire::ids::COLOR,
+                rekindle_wire_inject::rgba(DELETED)
+            )
+        );
+        // A list of three rows, each holding its message's content one
+        // view down: messages 10, 20 and 40.
+        let mut t = Turn::new();
+        t.push(NodeOp::Create {
+            node: 1,
+            kind: ElementKind::VIEW,
+            props: Vec::new(),
+        });
+        for (row, id) in [(2, 10), (4, 20), (6, 40)] {
+            t.push(NodeOp::Create {
+                node: row,
+                kind: ElementKind::VIEW,
+                props: vec![(a11y::ID, Value::Str("message-row".into()))],
+            });
+            t.push(NodeOp::Create {
+                node: row + 1,
+                kind: ElementKind::VIEW,
+                props: vec![(a11y::ID, Value::Str(format!("message.content:{id}")))],
+            });
+            t.push(NodeOp::Children {
+                node: row,
+                children: vec![row + 1],
+            });
+        }
+        t.push(NodeOp::Children {
+            node: 1,
+            children: vec![2, 4, 6],
+        });
+        t.push(NodeOp::Root { node: 1 });
+        let mut e = rekindle_wire_inject::Engine::new(rekindle_wire_inject::Work {
+            mounts: m.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        e.filter(&t.to_bytes()).unwrap();
+        assert_eq!(e.mirror().node(1).unwrap().children, [2, 4, mount.root, 6]);
+    }
+
+    fn messages() -> MessageMap {
+        serde_json::from_str(
+            r#"{"content_prefix": "message.content:", "highlight": "f0b232ff",
+                "row": "message-row", "indent": 68}"#,
+        )
+        .unwrap()
     }
 }

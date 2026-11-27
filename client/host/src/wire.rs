@@ -131,6 +131,11 @@ pub(crate) struct WireMap {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     #[serde(default)]
     pub(crate) decorations: crate::decor::DecorMap,
+    /// By status (`online`): the guest's presence dots, for the theme's
+    /// status tokens.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[serde(default)]
+    pub(crate) status_dots: crate::presence::DotMap,
     /// By menu slot (`message.context-menu`): where the guest draws that
     /// menu.
     #[cfg(any(target_os = "android", target_os = "ios"))]
