@@ -1,9 +1,16 @@
 // rekindle/commands: local slash commands (needs `ui`), listed next to the
-// client's own and marked with your plugin's name. Options arrive typed.
+// client's own and marked with your plugin's name. Options arrive typed,
+// by name.
 //
-//   commands.register(new SlashCommand('shrug', 'Append a shrug').text('message', 'What to say'), (inv) =>
-//     commands.insert(`${commands.text(inv, 'message') ?? ''} ¯\\_(ツ)_/¯`),
-//   );
+//   commands.add({
+//     name: 'shrug',
+//     description: 'Append a shrug',
+//     options: { message: commands.option.text('What to say') },
+//     run: ({ message }) => commands.insert(`${message ?? ''} ¯\\_(ツ)_/¯`),
+//   });
+//
+// `register` with a `SlashCommand` does the same, with the values read by
+// name from the invocation: `commands.text(inv, 'message')`.
 //
 // Replies: `local` (an "only you can see this" message), `insert` (into the
 // composer), `send` (as your message; needs `compose`, and still passes every
@@ -124,6 +131,128 @@ export function number(inv: Invocation, name: string): number | undefined {
 export function id(inv: Invocation, name: string): bigint | undefined {
   const v = opt(inv, name);
   return v?.tag === 'user' || v?.tag === 'channel' || v?.tag === 'role' ? v.val : undefined;
+}
+
+/**
+ * An option of a command for `add`, made with `text`, `boolean`, `integer`,
+ * `number`, `user`, `channel`, `role` or `choice`. `T` is its value's type,
+ * `R` whether it's required.
+ */
+export interface Option<T, R extends boolean> {
+  readonly kind: OptionKind;
+  readonly description: string;
+  readonly required: R;
+  readonly choices?: Array<[string, string]>;
+  readonly min?: number;
+  readonly max?: number;
+  readonly autocomplete?: (partial: string) => Array<[string, string]> | undefined | void;
+  /** Never set: carries `T` for the types. */
+  readonly __value?: T;
+}
+
+export interface OptionSettings {
+  /** The user has to fill it in. */
+  required?: boolean;
+  /** Suggestions as the user types, as `[label, value]` pairs. Answer fast. */
+  autocomplete?: (partial: string) => Array<[string, string]> | undefined | void;
+  /** An `integer` or `number` option's bounds. */
+  min?: number;
+  max?: number;
+}
+
+type RequiredSettings = OptionSettings & { required: true };
+
+/** An option builder: `{ required: true }` makes the value non-optional in `run`. */
+export interface OptionBuilder<T> {
+  (description: string, settings: RequiredSettings): Option<T, true>;
+  (description: string, settings?: OptionSettings): Option<T, false>;
+}
+
+/** The values `run` receives: a required option's value, or an optional one's or `undefined`. */
+export type Values<O extends Record<string, Option<unknown, boolean>>> = {
+  [K in keyof O]: O[K] extends Option<infer T, true> ? T : O[K] extends Option<infer T, boolean> ? T | undefined : never;
+};
+
+/** A command for `add`. */
+export interface Command<O extends Record<string, Option<unknown, boolean>>> {
+  /** Lower-case, 1-32 characters. */
+  name: string;
+  description: string;
+  /** In the order the client shows them. */
+  options?: O;
+  /** Offered only in servers, or only in DMs. */
+  only?: 'guilds' | 'dms';
+  run(values: Values<O>, inv: Invocation): CommandReply | undefined | void;
+}
+
+function builder<T>(kind: OptionKind): OptionBuilder<T> {
+  return ((description: string, s: OptionSettings = {}) => ({
+    kind,
+    description,
+    required: s.required ?? false,
+    autocomplete: s.autocomplete,
+    min: s.min,
+    max: s.max,
+  })) as OptionBuilder<T>;
+}
+
+/** One of `choices`, as `[label, value]` pairs; the value arrives. */
+function choice<const C extends ReadonlyArray<readonly [string, string]>>(description: string, choices: C, settings: RequiredSettings): Option<C[number][1], true>;
+function choice<const C extends ReadonlyArray<readonly [string, string]>>(description: string, choices: C, settings?: OptionSettings): Option<C[number][1], false>;
+function choice(description: string, choices: ReadonlyArray<readonly [string, string]>, settings?: OptionSettings): Option<string, boolean> {
+  return { ...builder<string>('choice')(description, settings), choices: choices.map(([l, v]) => [l, v] as [string, string]) };
+}
+
+/** Option builders for `add`, by kind: `commands.option.text('What to say', { required: true })`. */
+export const option = {
+  text: builder<string>('text'),
+  boolean: builder<boolean>('boolean'),
+  /** A 64-bit integer, as a bigint. */
+  integer: builder<bigint>('integer'),
+  number: builder<number>('number'),
+  /** A user's id. */
+  user: builder<bigint>('user'),
+  /** A channel's id. */
+  channel: builder<bigint>('channel'),
+  /** A role's id. */
+  role: builder<bigint>('role'),
+  choice,
+};
+
+/** One option's value, as `add` passes it. */
+function valueOf(v: OptionValue): unknown {
+  return 'val' in v ? v.val : undefined;
+}
+
+/**
+ * Register a slash command with named options. `run` receives their values
+ * by name, typed from the options. Returns a function that unregisters it.
+ */
+export function add<O extends Record<string, Option<unknown, boolean>> = Record<never, never>>(command: Command<O>): () => void {
+  const entries = Object.entries(command.options ?? {}) as Array<[string, Option<unknown, boolean>]>;
+  const options: CommandOption[] = entries.map(([name, o]) => ({
+    name,
+    description: o.description,
+    kind: o.kind,
+    required: o.required,
+    choices: o.choices ?? [],
+    min: o.min,
+    max: o.max,
+    autocomplete: o.autocomplete !== undefined,
+  }));
+  const { name, description } = command;
+  call('commands.add', () =>
+    raw.registerSlashCommand({ name, description, options, inGuilds: command.only !== 'dms', inDms: command.only !== 'guilds' }),
+  );
+  __registry.slash.set(name, (inv) => {
+    const values: Record<string, unknown> = {};
+    for (const [n, v] of inv.options) values[n] = valueOf(v);
+    return command.run(values as Values<O>, inv);
+  });
+  const completers = new Map(entries.filter(([, o]) => o.autocomplete).map(([n, o]) => [n, o.autocomplete!]));
+  if (completers.size > 0) __registry.autocomplete.set(name, (opt, partial) => completers.get(opt)?.(partial));
+  else __registry.autocomplete.delete(name);
+  return () => unregister(name);
 }
 
 /** An "only you can see this" reply: plain text or spans. */

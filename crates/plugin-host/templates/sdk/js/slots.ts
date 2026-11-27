@@ -4,20 +4,26 @@
 // items it draws natively: menu items in menus, icon buttons in bars, list
 // items in lists.
 //
-//   slots.messageMenuItem(new MenuItem('bookmark', 'Bookmark').icon('bookmark'), (m) => save(m.id));
-//   slots.button(slots.CHAT_BAR, 'toggle', 'eye', 'Toggle', { onClick: () => flip() });
+//   const eye = slots.chatBar.add({ id: 'toggle', icon: 'eye', tooltip: 'Toggle', onClick: () => flip() });
+//   eye.update({ active: true });
+//   slots.messageMenu.add({ id: 'bookmark', label: 'Bookmark', icon: 'bookmark', onClick: (m) => save(m.id) });
+//
+// Each slot is an object (`chatBar`, `messageMenu`, `expressionPicker`,
+// ...) whose `add` takes the kind of item the slot draws and returns a
+// handle. A slot can be missing on a client build. `add` then returns a
+// handle whose `available` is false, and the SDK adds the item again when
+// the client's features change. The older calls (`button`, `add`,
+// `messageMenuItem`, ...) throw a RekindleError with code 'unavailable'
+// instead.
 //
 // Or handle clicks in `onSlot`: `slots.clicked(ev)` is the click (`item`,
 // `target`, `modifiers`). Message click bindings (`bindClick`) are gestures
 // on messages themselves: double-click to edit, and so on.
-//
-// A slot can be missing on a client build; adding to it then throws a
-// RekindleError with code 'unavailable'. Check `isAvailable` to degrade.
 
 import * as raw from 'rekindle:plugin/ui@0.11.0';
 import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.11.0';
 import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.11.0';
-import { __registry, call, optU64, u64, type Id } from 'rekindle';
+import { __registry, call, log, optU64, RekindleError, u64, type Id } from 'rekindle';
 import { toElements, type Element, type Elements } from 'rekindle/elements';
 
 export { closeModal, toast } from 'rekindle/ui';
@@ -266,3 +272,208 @@ export function messageClicked(ev: SlotEvent): { binding: string; message: Messa
 export function profileOpened(ev: SlotEvent): { section: string; user: UserRef } | undefined {
   return ev.tag === 'profile-opened' ? { section: ev.val[0], user: ev.val[1] } : undefined;
 }
+
+/** An item added through a slot object (`slots.chatBar.add(...)`). */
+export interface SlotHandle<T> {
+  /** Whether the item is in the client now. False while the slot is missing on this client build. */
+  readonly available: boolean;
+  /** Change some of the item's fields. The id stays. */
+  update(changes: Partial<Omit<T, 'id'>>): void;
+  /** Take the item out of the slot. The SDK stops adding it again. */
+  remove(): void;
+}
+
+/** An icon button, for a bar slot. */
+export interface ButtonItem {
+  id: string;
+  icon: Icon;
+  tooltip: string;
+  /** Highlighted (a toggle that's on). */
+  active?: boolean;
+  /** One of your registered images instead of the icon. */
+  image?: string;
+  /** Runs on a click, before `onSlot`. */
+  onClick?: (click: SlotClick) => void;
+}
+
+/** A menu item, for a menu slot. `A` is what `onClick` receives from the menu's target. */
+export interface MenuEntry<A extends unknown[]> {
+  id: string;
+  label: string;
+  icon?: Icon;
+  /** Destructive style. */
+  danger?: boolean;
+  /** One of the menu's groups (`'copy'`, `'reply'`, `'moderation'`, `'developer'`, ...) instead of the plugin group at the end. */
+  group?: string;
+  /** A check mark (a toggle item). */
+  checked?: boolean;
+  /** Only show when every predicate holds. The client evaluates them. */
+  when?: MenuPredicate[];
+  /** Runs on a click, before `onSlot`. */
+  onClick?: (...args: A) => void;
+}
+
+/** A tab in the client's emoji picker. Its body is your panel with the same id. */
+export interface TabItem {
+  id: string;
+  title: string;
+  /** Runs when the user picks the tab, before `onSlot`. */
+  onClick?: (click: SlotClick) => void;
+}
+
+type Click = (target: Target, click: SlotClick) => void;
+
+/** Every handle not removed, added again when the client's features change. */
+const tracked = new Set<{ add(): void }>();
+
+__registry.featuresChanged.push(() => {
+  for (const t of tracked) {
+    try {
+      t.add();
+    } catch (e) {
+      log.warn(`couldn't add a slot item again: ${e instanceof RekindleError ? e.message : e}`);
+    }
+  }
+});
+
+function track<T extends { id: string }>(slot: string, item: T, toRaw: (item: T) => raw.SlotItem, click: (item: T) => Click | undefined): SlotHandle<T> {
+  let current = { ...item };
+  const key = slotKey(slot, item.id);
+  const entry = {
+    available: false,
+    add(): void {
+      const cb = click(current);
+      if (cb) __registry.slot.set(key, cb);
+      else __registry.slot.delete(key);
+      try {
+        call('slots.add', () => raw.addItem(slot, toRaw(current)));
+        entry.available = true;
+      } catch (e) {
+        if (!(e instanceof RekindleError && e.code === 'unavailable')) throw e;
+        entry.available = false;
+      }
+    },
+  };
+  entry.add();
+  tracked.add(entry);
+  return {
+    get available() {
+      return entry.available;
+    },
+    update(changes) {
+      current = { ...current, ...changes, id: current.id };
+      entry.add();
+    },
+    remove() {
+      tracked.delete(entry);
+      remove(slot, current.id);
+    },
+  };
+}
+
+/** A bar slot, which draws icon buttons. */
+export interface BarSlot {
+  readonly name: string;
+  add(item: ButtonItem): SlotHandle<ButtonItem>;
+}
+
+function bar(name: string): BarSlot {
+  return {
+    name,
+    add: (item) =>
+      track(
+        name,
+        item,
+        (b) => ({ tag: 'icon-button', val: { id: b.id, icon: b.icon, image: b.image, tooltip: b.tooltip, active: b.active ?? false } }),
+        (b) => b.onClick && ((_t, c) => b.onClick!(c)),
+      ),
+  };
+}
+
+/** A menu slot, which draws menu items. */
+export interface MenuSlot<A extends unknown[]> {
+  readonly name: string;
+  add(item: MenuEntry<A>): SlotHandle<MenuEntry<A>>;
+}
+
+function menu<A extends unknown[]>(name: string, args: (target: Target, click: SlotClick) => A | undefined): MenuSlot<A> {
+  return {
+    name,
+    add: (item) =>
+      track(
+        name,
+        item,
+        (m) => ({
+          tag: 'menu-item',
+          val: { id: m.id, label: m.label, icon: m.icon, danger: m.danger ?? false, group: m.group, checked: m.checked, when: [...(m.when ?? [])] },
+        }),
+        (m) =>
+          m.onClick &&
+          ((t, c) => {
+            const a = args(t, c);
+            if (a) m.onClick!(...a);
+          }),
+      ),
+  };
+}
+
+type TargetOf<T extends Target['tag']> = Extract<Target, { tag: T }> extends { val: infer V } ? V : never;
+const target =
+  <T extends Target['tag']>(tag: T) =>
+  (t: Target, c: SlotClick): [TargetOf<T>, SlotClick] | undefined =>
+    t.tag === tag && 'val' in t ? [t.val as TargetOf<T>, c] : undefined;
+
+/** Right-click a message. `onClick(message, click)`. */
+export const messageMenu = menu(MESSAGE_MENU, target('message'));
+/** User, member and DM user menus. `onClick(user, guild, click)`: the guild the menu was opened in, if any. */
+export const userMenu = menu(USER_MENU, (t, c): [UserRef, bigint | undefined, SlotClick] | undefined =>
+  t.tag === 'user' ? [t.val[0], t.val[1], c] : undefined,
+);
+/** Channel and DM rows. `onClick(channel, click)`. */
+export const channelMenu = menu(CHANNEL_MENU, target('channel'));
+/** `onClick(channel, click)`, the thread's channel. */
+export const threadMenu = menu(THREAD_MENU, target('channel'));
+/** The server icon menu and header popout. `onClick(guild, click)`. */
+export const guildMenu = menu(GUILD_MENU, target('guild'));
+/** `onClick(role, click)`. */
+export const roleMenu = menu(ROLE_MENU, target('role'));
+/** Images, videos, avatars. `onClick(media, click)`. */
+export const mediaMenu = menu(MEDIA_MENU, target('media'));
+/** The full-size image and video viewer's "More" menu. `onClick(media, click)`. */
+export const mediaViewerMenu = menu(MEDIA_VIEWER_MENU, target('media'));
+/** `onClick(url, click)`. */
+export const linkMenu = menu(LINK_MENU, target('link'));
+/** The composer's text menu. `onClick(selectedText, click)`. */
+export const selectionMenu = menu(SELECTION_MENU, target('selection'));
+/** The composer's "+" upload menu. `onClick(channel, click)`. */
+export const attachMenu = menu(ATTACH_MENU, target('channel'));
+/** Right-click the settings cog. `onClick(click)`. */
+export const settingsCogMenu = menu(SETTINGS_COG_MENU, (_t, c): [SlotClick] => [c]);
+
+/** The message hover action bar. The click's target is the message. */
+export const messageHoverBar = bar(MESSAGE_HOVER_BAR);
+/** Next to the composer's emoji and GIF buttons. The click's target is the channel. */
+export const chatBar = bar(CHAT_BAR);
+/** The channel header. The click's target is the channel. */
+export const channelToolbar = bar(CHANNEL_TOOLBAR);
+/** The bottom-left mute, deafen and settings row. */
+export const userArea = bar(USER_AREA);
+/** The voice connection panel. The click's target is the voice channel. */
+export const voicePanel = bar(VOICE_PANEL);
+/** The top of the server list. */
+export const guildList = bar(GUILD_LIST);
+/** Above the DM list. */
+export const dmList = bar(DM_LIST);
+
+/** The client's emoji picker, beside Emoji, GIFs and Stickers. */
+export const expressionPicker = {
+  name: EXPRESSION_PICKER_TAB,
+  /** A tab whose body is your panel with the same id: keep it current with `ui.showPanel`. */
+  addTab: (item: TabItem): SlotHandle<TabItem> =>
+    track(
+      EXPRESSION_PICKER_TAB,
+      item,
+      (t) => ({ tag: 'list-item', val: { id: t.id, title: t.title } }),
+      (t) => t.onClick && ((_t, c) => t.onClick!(c)),
+    ),
+};

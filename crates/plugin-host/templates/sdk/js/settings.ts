@@ -9,8 +9,14 @@
 //     ]
 //   }
 //
-//   const words = settings.items('keywords');
+//   const words = settings.store.keywords;   // string[]
+//   settings.store.tint = true;
 //   settings.onChange('tint', () => refresh());
+//
+// `store` holds each setting by key. `rekindle build` types it from the
+// schema in `.rekindle/settings.d.ts`, which the tsconfig's `include` has to
+// list: a toggle is a boolean, a select the union of its options, a
+// string-list a `string[]`, and so on. Assigning to it calls `set`.
 //
 // Types: toggle, select, slider, number, text, secret, color, keybind,
 // string-list, table, users, channels, guilds. A secret is text the settings
@@ -19,9 +25,63 @@
 
 import * as raw from 'rekindle:plugin/settings@0.11.0';
 import type { Color } from 'rekindle:plugin/types@0.11.0';
-import { __registry, call } from 'rekindle';
+import { __registry, call, RekindleError } from 'rekindle';
 
 export type SettingValue = raw.SettingValue;
+
+/**
+ * The plugin's settings by key. Empty here: the build's
+ * `.rekindle/settings.d.ts` adds a property per setting in the schema.
+ */
+export interface Settings {}
+
+/** The value `store` gives for `v`: a select's option, the rest as they are. */
+function fromValue(key: string, v: SettingValue | undefined): unknown {
+  if (v === undefined) return undefined;
+  if (v.tag === 'selected') return __registry.schema.find((s) => s.key === key)?.options?.[v.val] ?? v.val;
+  if (v.tag === 'ids') return [...v.val];
+  return v.val;
+}
+
+/** `value` as the setting `key`'s kind of value, from the schema. */
+function toValue(key: string, value: unknown): SettingValue | boolean | number | string | string[] {
+  const spec = __registry.schema.find((s) => s.key === key);
+  switch (spec?.type) {
+    case 'select': {
+      const i = spec.options?.indexOf(value as string) ?? -1;
+      if (i < 0) throw new RekindleError('settings.store', 'invalid', `\`${key}\` has no option ${JSON.stringify(value)}`);
+      return { tag: 'selected', val: i };
+    }
+    case 'keybind':
+      return { tag: 'keybind', val: value as string };
+    case 'color':
+      return { tag: 'color', val: value as Color };
+    case 'table':
+      return { tag: 'rows', val: value as string[][] };
+    case 'users':
+    case 'channels':
+    case 'guilds':
+      return { tag: 'ids', val: BigUint64Array.from(value as Array<bigint | number>, (n) => BigInt(n)) };
+    default:
+      return value as boolean | number | string | string[];
+  }
+}
+
+/** Each setting's value by key; assigning one sets it (validated, as `set` is). */
+export const store: Settings = new Proxy({} as Record<string, unknown>, {
+  get: (_, key) => (typeof key === 'string' ? fromValue(key, raw.get(key)) : undefined),
+  set: (_, key, value) => {
+    if (typeof key !== 'string') return false;
+    set(key, toValue(key, value));
+    return true;
+  },
+  has: (_, key) => typeof key === 'string' && raw.keys().includes(key),
+  ownKeys: () => raw.keys(),
+  getOwnPropertyDescriptor: (_, key) =>
+    typeof key === 'string' && raw.keys().includes(key)
+      ? { enumerable: true, configurable: true, writable: true, value: fromValue(key, raw.get(key)) }
+      : undefined,
+}) as unknown as Settings;
 
 /** The current value (the schema default if the user never changed it). */
 export function get(key: string): SettingValue | undefined {

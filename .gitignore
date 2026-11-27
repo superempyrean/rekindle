@@ -2,6 +2,7 @@
 /client/target
 # Build output and toolchains of the non-Rust example plugins
 /plugins/**/target/
+/plugins/**/.rekindle/
 node_modules/
 # editor/OS
 .vscode/

@@ -769,6 +769,107 @@ mod sdk_ts {
     }
 }
 
+/// The SDK's slot handles, typed settings, persisted values, named command
+/// options and event callbacks, through `fixtures/ts-dx`.
+mod dx_ts {
+    use super::*;
+    use rekindle_plugin_host::MockBackend;
+    use rekindle_plugin_host::api::{CommandReply, OptionValue};
+    use rekindle_plugin_host::model::{SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB};
+    use rekindle_plugin_host::settings::SettingValue;
+
+    const REL: &str = "fixtures/ts-dx";
+
+    fn active(h: &Harness) -> bool {
+        matches!(&h.slot_items(SLOT_CHAT_BAR_BUTTON)[..], [SlotItem::IconButton { active, .. }] if *active)
+    }
+
+    #[test]
+    fn handles_settings_persisted_commands_and_events() {
+        let dir = needs!(plugin_dir(REL));
+        let mut h = Harness::for_crate(&dir).unwrap();
+        h.assert_active();
+        typecheck(&dir);
+        assert!(
+            h.logged(LogLevel::Info, "style plain; hi; loud false"),
+            "{}",
+            h.log_text()
+        );
+        // The picker has no tabs on this client: the handle says so, and the
+        // add didn't throw.
+        assert!(
+            h.logged(LogLevel::Info, "bump true; tab false"),
+            "{}",
+            h.log_text()
+        );
+        assert!(
+            h.logged(LogLevel::Warn, "`pointer` events won't arrive"),
+            "{}",
+            h.log_text()
+        );
+
+        let here = h.current_channel();
+        h.click_slot("bump", here.clone());
+        assert_eq!(h.toasts().pop().unwrap().text, "count 1");
+        assert!(active(&h));
+        assert_eq!(h.stored("count").as_deref(), Some("1"));
+
+        // The tab comes in when the client's features change.
+        h.backend()
+            .set_slot_available(SLOT_EXPRESSION_PICKER_TAB, true);
+        h.runtime().features_changed();
+        assert_eq!(h.slot_items(SLOT_EXPRESSION_PICKER_TAB).len(), 1);
+        h.click_slot("tab", rekindle_plugin_host::api::Target::None);
+        assert_eq!(h.toasts().pop().unwrap().text, "tab");
+
+        // Named options, typed; assigning to the store sets the setting.
+        let reply = h.slash(
+            "pick",
+            vec![
+                ("style", OptionValue::Choice("fancy".into())),
+                ("times", OptionValue::Integer(3)),
+            ],
+        );
+        assert!(
+            matches!(&reply, CommandReply::Insert(t) if t == "fancy 3 "),
+            "{reply:?}"
+        );
+        assert_eq!(h.setting("style"), Some(SettingValue::Selected(1)));
+        assert_eq!(
+            h.autocomplete("pick", "word", "ab"),
+            vec![("ab1".to_string(), "ab1".to_string())]
+        );
+
+        // The callback stops itself.
+        h.receive_message(GENERAL, ALICE, "one");
+        h.receive_message(GENERAL, ALICE, "stop");
+        h.receive_message(GENERAL, ALICE, "two");
+        assert!(h.logged(LogLevel::Info, "message stop"), "{}", h.log_text());
+        assert!(!h.logged(LogLevel::Info, "message two"), "{}", h.log_text());
+
+        // The persisted count survives a restart.
+        h.restart().unwrap();
+        h.click_slot("bump", here);
+        assert_eq!(h.toasts().pop().unwrap().text, "count 2");
+        assert!(!active(&h));
+        h.assert_active();
+    }
+
+    #[test]
+    fn a_missing_chat_bar_doesnt_fail_activation() {
+        let dir = needs!(plugin_dir(REL));
+        let mut b = MockBackend::new();
+        b.set_slot_available(SLOT_CHAT_BAR_BUTTON, false);
+        let h = Harness::builder(&dir).backend(b).start().unwrap();
+        h.assert_active();
+        assert!(
+            h.logged(LogLevel::Info, "bump false; tab false"),
+            "{}",
+            h.log_text()
+        );
+    }
+}
+
 /// Compact Mode, held to the Rust plugin's scenarios, in TypeScript.
 mod compact_mode_ts {
     use super::*;

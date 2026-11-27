@@ -25,6 +25,9 @@ const handlers = all.default && typeof all.default === 'object' ? all.default : 
 /** The hook interfaces this plugin's world exports (filled in by the build). */
 const HOOKS = '{{HOOKS}}';
 
+// The manifest's settings, for `settings.store` (filled in by the build).
+registry.schema = '{{SETTINGS}}';
+
 const HANDLERS = [
   'activate',
   'deactivate',
@@ -137,25 +140,32 @@ const lifecycle = {
   activate(granted) {
     goLive();
     const f = handlers.activate;
-    if (typeof f !== 'function') return;
-    try {
-      const out = f.call(handlers, granted);
-      if (out && typeof out.then === 'function') emit('error', 'activate returned a Promise; handlers must be synchronous, so it was not awaited');
-    } catch (e) {
-      emit('error', `activate threw: ${describe(e)}`);
-      throw e instanceof Error ? e : new Error(String(e));
+    if (typeof f === 'function') {
+      try {
+        const out = f.call(handlers, granted);
+        if (out && typeof out.then === 'function') emit('error', 'activate returned a Promise; handlers must be synchronous, so it was not awaited');
+      } catch (e) {
+        emit('error', `activate threw: ${describe(e)}`);
+        throw e instanceof Error ? e : new Error(String(e));
+      }
     }
+    const listens = typeof handlers.onEvent === 'function' || typeof handlers.onEvents === 'function';
+    for (const after of registry.activated) safely('the SDK after activate', () => after(listens));
   },
   deactivate: () => handle('deactivate', []),
   onSettingsChanged(key) {
     callback('setting', registry.settings, key, [key]);
     handle('onSettingsChanged', [key]);
   },
-  onFeaturesChanged: () => handle('onFeaturesChanged', []),
+  onFeaturesChanged() {
+    for (const f of registry.featuresChanged) safely('the SDK on a features change', f);
+    handle('onFeaturesChanged', []);
+  },
 };
 
 const eventHandler = {
   onEvents(batch) {
+    if (batch.some((ev) => ev.tag === 'account-switched')) registry.account++;
     for (const ev of batch) callback('event', registry.event, ev.tag, [payload(ev), ev]);
     if (typeof handlers.onEvents === 'function') handle('onEvents', [batch]);
     else for (const ev of batch) handle('onEvent', [ev]);

@@ -9,7 +9,43 @@
 // 'value-too-large') when one is hit. The render isolate may read, not write.
 
 import * as raw from 'rekindle:plugin/storage@0.11.0';
-import { call } from 'rekindle';
+import { __registry, call } from 'rekindle';
+
+/** A stored JSON value: call it to read, `set` or `update` to write. */
+export interface Persisted<T> {
+  (): T;
+  set(value: T): void;
+  update(f: (value: T) => T): void;
+}
+
+/**
+ * A JSON value kept in storage under `key`, for state that isn't a setting
+ * (pins, recently used items). It is read on first use, not when the module
+ * loads, and read again after the user switches account. Writes throw a
+ * RekindleError as `set` does.
+ *
+ *   const pinned = persisted<string[]>('pinned', []);
+ *   pinned.set([...pinned(), face]);
+ */
+export function persisted<T>(key: string, fallback: T): Persisted<T> {
+  let value: T = fallback;
+  let account = -1;
+  const read = (): T => {
+    if (account !== __registry.account) {
+      value = getJson(key, fallback);
+      account = __registry.account;
+    }
+    return value;
+  };
+  const p = read as Persisted<T>;
+  p.set = (v: T) => {
+    setJson(key, v);
+    value = v;
+    account = __registry.account;
+  };
+  p.update = (f: (v: T) => T) => p.set(f(read()));
+  return p;
+}
 
 export function get(key: string): string | undefined {
   return raw.get(key) ?? undefined;

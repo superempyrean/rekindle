@@ -14,5 +14,5 @@
       "rekindle/*": ["./target/rekindle/sdk/*.ts"]
     }
   },
-  "include": ["src", "tests", "target/rekindle/types", "target/rekindle/sdk/globals.d.ts"]
+  "include": ["src", "tests", ".rekindle/settings.d.ts", "target/rekindle/types", "target/rekindle/sdk/globals.d.ts"]
 }

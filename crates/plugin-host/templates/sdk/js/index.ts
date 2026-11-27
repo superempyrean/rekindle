@@ -335,6 +335,14 @@ export const __registry = {
   timer: new Map<string, () => void>(),
   settings: new Map<string, (key: string) => void>(),
   event: new Map<string, (value: unknown, event: Event) => void>(),
+  /** Run after `activate` returns, with whether the plugin has `onEvent` or `onEvents`. */
+  activated: [] as Array<(hasEventHandler: boolean) => void>,
+  /** Run on `onFeaturesChanged`, before the plugin's handler. */
+  featuresChanged: [] as Array<() => void>,
+  /** Bumped when the user switches account, which swaps the plugin's storage. */
+  account: 0,
+  /** The manifest's settings: each key's type, and a select's options. Set by the entry module. */
+  schema: [] as Array<{ key: string; type: string; options?: string[] }>,
 };
 
 /** @internal u64 parameters take a number or a bigint. */

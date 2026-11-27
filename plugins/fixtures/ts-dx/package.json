@@ -1,0 +1,15 @@
+{
+  "name": "fixture-ts-dx",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "rekindle": {
+    "id": "dev.fixture.ts-dx",
+    "capabilities": ["ui", "storage", "read-client", "read-messages"],
+    "settings": [
+      { "key": "loud", "type": "toggle", "label": "Loud", "default": false },
+      { "key": "style", "type": "select", "label": "Style", "options": ["plain", "fancy"], "default": "plain" },
+      { "key": "words", "type": "string-list", "label": "Words", "default": ["hi"] }
+    ]
+  }
+}

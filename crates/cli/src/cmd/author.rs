@@ -388,7 +388,7 @@ fn new_typescript(
             ("package.json", package_json),
             (
                 ".gitignore",
-                GITIGNORE_KEYS.to_string() + "/target\n/node_modules\n",
+                GITIGNORE_KEYS.to_string() + "/target\n/node_modules\n/.rekindle\n",
             ),
             (
                 "tsconfig.json",
