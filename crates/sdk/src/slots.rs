@@ -31,9 +31,10 @@
 //! its hook point. Adding to it then fails with [`UiError::Unavailable`], so
 //! check [`available`] and carry on without it.
 
+use crate::__private::{SlotCallback, set_slot_callback, slot_callback};
 use crate::raw::rekindle::plugin::ui as raw;
 use crate::ui::Element;
-use crate::{Icon, Modifiers};
+use crate::{Icon, Modifiers, SlotClick};
 pub use raw::{ClickArea, MenuPredicate, UiError};
 
 // Menus, which take a `MenuItem` through `add`.
@@ -110,21 +111,41 @@ pub fn is_available(slot: &str) -> bool {
 }
 
 /// A menu item, built up: `MenuItem::new("id", "Label").icon(Icon::Copy).group("copy")`.
-#[derive(Debug, Clone)]
-pub struct MenuItem(raw::MenuItem);
+#[derive(Clone)]
+pub struct MenuItem(raw::MenuItem, Option<SlotCallback>);
+
+impl std::fmt::Debug for MenuItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MenuItem")
+            .field(&self.0)
+            .field(&self.1.is_some())
+            .finish()
+    }
+}
 
 impl MenuItem {
     /// An item with a label and nothing else, shown on every target.
     pub fn new(id: &str, label: &str) -> Self {
-        Self(raw::MenuItem {
-            id: id.into(),
-            label: label.into(),
-            icon: None,
-            danger: false,
-            group: None,
-            checked: None,
-            when: Vec::new(),
-        })
+        Self(
+            raw::MenuItem {
+                id: id.into(),
+                label: label.into(),
+                icon: None,
+                danger: false,
+                group: None,
+                checked: None,
+                when: Vec::new(),
+            },
+            None,
+        )
+    }
+
+    /// Runs `f` with the plugin's state when the user clicks the item, in
+    /// place of [`Plugin::on_slot`](crate::Plugin::on_slot). The click's
+    /// `target` is what the menu was opened on.
+    pub fn on_click<P: 'static>(mut self, f: impl Fn(&mut P, &SlotClick) + 'static) -> Self {
+        self.1 = Some(slot_callback(f));
+        self
     }
 
     /// Shows one of the client's icons.
@@ -162,7 +183,75 @@ impl MenuItem {
 
 /// Adds a menu item to a menu slot, or replaces the item with its id.
 pub fn add(slot: &str, item: MenuItem) -> Result<(), UiError> {
-    raw::add_item(slot, &raw::SlotItem::MenuItem(item.0))
+    let id = item.0.id.clone();
+    raw::add_item(slot, &raw::SlotItem::MenuItem(item.0))?;
+    set_slot_callback(slot, &id, item.1);
+    Ok(())
+}
+
+/// An icon button for a bar slot, built up:
+/// `IconButton::new("open", Icon::Smile, "Kaomoji").on_click(|s: &mut Self, _| s.open())`.
+#[derive(Clone)]
+pub struct IconButton(raw::IconButton, Option<SlotCallback>);
+
+impl std::fmt::Debug for IconButton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("IconButton")
+            .field(&self.0)
+            .field(&self.1.is_some())
+            .finish()
+    }
+}
+
+impl IconButton {
+    /// A button with one of the client's icons and a tooltip.
+    pub fn new(id: &str, icon: Icon, tooltip: &str) -> Self {
+        Self(
+            raw::IconButton {
+                id: id.into(),
+                icon,
+                image: None,
+                tooltip: tooltip.into(),
+                active: false,
+            },
+            None,
+        )
+    }
+
+    /// Shows one of the plugin's registered images in place of the icon.
+    pub fn image(mut self, image: &str) -> Self {
+        self.0.image = Some(image.into());
+        self
+    }
+
+    /// Highlights it, for a toggle that's on.
+    pub fn active(mut self, active: bool) -> Self {
+        self.0.active = active;
+        self
+    }
+
+    /// Runs `f` with the plugin's state when the user clicks the button, in
+    /// place of [`Plugin::on_slot`](crate::Plugin::on_slot).
+    pub fn on_click<P: 'static>(mut self, f: impl Fn(&mut P, &SlotClick) + 'static) -> Self {
+        self.1 = Some(slot_callback(f));
+        self
+    }
+}
+
+/// Adds an icon button to a bar slot ([`CHAT_BAR`], [`MESSAGE_HOVER_BAR`],
+/// [`CHANNEL_TOOLBAR`], ...), or replaces the button with its id.
+pub fn add_button(slot: &str, button: IconButton) -> Result<(), UiError> {
+    let id = button.0.id.clone();
+    raw::add_item(slot, &raw::SlotItem::IconButton(button.0))?;
+    set_slot_callback(slot, &id, button.1);
+    Ok(())
+}
+
+/// Runs `f` with the plugin's state when the user clicks the item `id` in
+/// `slot`, in place of [`Plugin::on_slot`](crate::Plugin::on_slot): a tab
+/// added with [`picker_tab`], or any item added without a closure.
+pub fn on_click<P: 'static>(slot: &str, id: &str, f: impl Fn(&mut P, &SlotClick) + 'static) {
+    set_slot_callback(slot, id, Some(slot_callback(f)));
 }
 
 /// Adds an icon button to a bar slot ([`CHAT_BAR`], [`MESSAGE_HOVER_BAR`],
@@ -175,7 +264,7 @@ pub fn button(
     tooltip: &str,
     active: bool,
 ) -> Result<(), UiError> {
-    add_button(slot, id, icon, None, tooltip, active)
+    put_button(slot, id, icon, None, tooltip, active)
 }
 
 /// [`button`], showing one of the plugin's registered images in place of an
@@ -187,7 +276,7 @@ pub fn image_button(
     tooltip: &str,
     active: bool,
 ) -> Result<(), UiError> {
-    add_button(slot, id, Icon::Puzzle, Some(image), tooltip, active)
+    put_button(slot, id, Icon::Puzzle, Some(image), tooltip, active)
 }
 
 /// Sets a button's `active` state without adding it again.
@@ -237,6 +326,7 @@ pub fn set_voice_status(id: &str, text: &str, since_ms: Option<u64>) -> Result<(
 /// Removes an item the plugin added to `slot`.
 pub fn remove(slot: &str, id: &str) {
     raw::remove_item(slot, id);
+    set_slot_callback(slot, id, None);
 }
 
 /// Binds a click on a message: `clicks` (1 or 2; a single click needs a
@@ -279,7 +369,7 @@ pub fn mods(shift: bool, ctrl: bool, alt: bool) -> Modifiers {
 
 /// `image` replaces `icon` when it's set; the WIT record needs an icon
 /// either way.
-fn add_button(
+fn put_button(
     slot: &str,
     id: &str,
     icon: Icon,

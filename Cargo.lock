@@ -2963,6 +2963,14 @@ name = "rekindle-sdk"
 version = "0.0.0"
 dependencies = [
  "rekindle-plugin-api",
+ "rekindle-sdk-macros",
+]
+
+[[package]]
+name = "rekindle-sdk-macros"
+version = "0.0.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]

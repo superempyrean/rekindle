@@ -1,0 +1,16 @@
+[package]
+name = "rekindle-sdk-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The rekindle SDK's macros: typed settings from the plugin's manifest."
+
+[lib]
+proc-macro = true
+
+[dependencies]
+toml = { workspace = true }
+
+[lints]
+workspace = true

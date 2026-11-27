@@ -14,6 +14,17 @@
 //! let words = settings::items("keywords");
 //! ```
 //!
+//! [`settings!()`](crate::settings!) at the crate root generates a
+//! `Settings` struct from the schema in `Cargo.toml`, with a field per
+//! setting, typed by its kind:
+//!
+//! ```ignore
+//! rekindle_sdk::settings!();
+//!
+//! let words: Vec<String> = Settings::get().keywords;
+//! Settings::set_keywords(vec!["rekindle".into()])?;
+//! ```
+//!
 //! The types are `toggle`, `select`, `slider`, `number`, `text`, `secret`,
 //! `color`, `keybind`, `string-list`, `table`, `users`, `channels` and
 //! `guilds`. A `secret` is text the settings page masks, such as an API key.

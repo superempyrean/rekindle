@@ -8,6 +8,7 @@ description = "Ergonomic SDK for writing sandboxed rekindle plugins."
 
 [dependencies]
 rekindle-plugin-api = { workspace = true }
+rekindle-sdk-macros = { workspace = true }
 
 [lints]
 workspace = true
