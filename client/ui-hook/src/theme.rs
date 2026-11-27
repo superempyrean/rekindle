@@ -35,6 +35,19 @@ pub fn set_shown_theme(name: Option<String>) {
 
 static SHOWN: Mutex<Option<String>> = Mutex::new(None);
 
+/// Contract colour tokens the platform draws itself on this client,
+/// though the client has no token of its own for them, such as a slider
+/// thumb it recolours in the client's code. Set before the plugins start.
+pub fn set_platform_tokens(tokens: Vec<String>) {
+    *PLATFORM_TOKENS.lock().unwrap() = tokens;
+}
+
+pub fn platform_tokens() -> Vec<String> {
+    PLATFORM_TOKENS.lock().unwrap().clone()
+}
+
+static PLATFORM_TOKENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// The client theme shown, by palette name: the platform's, or the one the
 /// framework layer detected from the frame's colours.
 pub fn detected_theme() -> Option<String> {

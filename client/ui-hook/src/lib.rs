@@ -66,7 +66,8 @@ pub use registry::{
     modal_panel, modal_plugin, set_menu_items, set_modal, set_profiles,
 };
 pub use theme::{
-    ThemePalette, detected_theme, recolored_last_frame, set_shown_theme, set_theme_palettes,
+    ThemePalette, detected_theme, platform_tokens, recolored_last_frame, set_platform_tokens,
+    set_shown_theme, set_theme_palettes,
 };
 pub use toast::{
     LiveToast, MAX_TOASTS, ToastStyle, dismiss_toast, live_toasts, push_toast, push_toast_for,

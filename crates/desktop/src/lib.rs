@@ -23,6 +23,7 @@ pub mod net;
 pub mod palette;
 pub mod presence;
 pub mod settings;
+pub mod slider;
 pub mod symbols;
 pub mod text;
 

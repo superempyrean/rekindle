@@ -147,11 +147,14 @@ impl ThemeState {
     }
 
     /// Whether plugins can set `token` on this client: one of its own, a
-    /// contract token it draws under one of its own, or one rekindle's own
-    /// surfaces draw with.
+    /// contract token it draws under one of its own, one rekindle's own
+    /// surfaces draw with, or one the platform draws itself.
     fn colour_token(&self, token: &str) -> bool {
         self.profile.offsets.contains_key(token)
             || OWN.contains(&token)
+            || rekindle_ui_hook::platform_tokens()
+                .iter()
+                .any(|t| t == token)
             || DRAWN_AS.iter().any(|(from, tos)| {
                 *from == token && tos.iter().any(|t| self.profile.offsets.contains_key(*t))
             })
