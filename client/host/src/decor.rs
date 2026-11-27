@@ -32,6 +32,10 @@ use crate::messages::MessageMap;
 pub(crate) struct KindMap {
     /// The `accessibilityId` of the node a key names, before the key.
     pub(crate) id_prefix: String,
+    /// The node under that one the decoration goes at the end of, when it
+    /// isn't that node itself: the row that holds the name.
+    #[serde(default)]
+    pub(crate) inside: Option<Selector>,
 }
 
 /// By kind (`channel-list.trailing`).
@@ -113,7 +117,13 @@ pub(crate) fn mounts(
             continue;
         };
         out.push(Mount {
-            under: Selector::cell(a11y::ID, &format!("{}{}", kind.id_prefix, d.key)),
+            under: {
+                let node = Selector::cell(a11y::ID, &format!("{}{}", kind.id_prefix, d.key));
+                match &kind.inside {
+                    Some(inside) => Selector::All(vec![inside.clone(), node.within()]),
+                    None => node,
+                }
+            },
             after: None,
             before: None,
             root,
@@ -255,6 +265,19 @@ mod tests {
         assert_eq!(m[0].nodes[0].cells.len(), 2);
         let again = mounts(&map(), None, &d, &[], &[]);
         assert_eq!(again[0].root, m[0].root, "an item keeps its ids");
+        let inside: DecorMap = serde_json::from_str(
+            r#"{"channel-list.trailing": {"id_prefix": "navigation.channel:",
+                "inside": {"kind": "text"}}}"#,
+        )
+        .unwrap();
+        let m = mounts(&inside, None, &d, &[], &[]);
+        assert_eq!(
+            m[0].under,
+            Selector::All(vec![
+                Selector::Kind(ElementKind::TEXT),
+                Selector::cell(a11y::ID, "navigation.channel:42").within()
+            ])
+        );
     }
 
     #[test]
