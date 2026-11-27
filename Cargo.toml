@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/plugin-api",
     "crates/sdk",
+    "crates/sdk-macros",
     "crates/test-client",
     "crates/plugin-host",
     "crates/cli",
@@ -69,6 +70,7 @@ rekindle-anchor = { path = "crates/anchor" }
 rekindle-hook = { path = "crates/hook" }
 rekindle-install = { path = "crates/install" }
 rekindle-plugin-api = { path = "crates/plugin-api" }
+rekindle-sdk-macros = { path = "crates/sdk-macros" }
 rekindle-plugin-host = { path = "crates/plugin-host" }
 rekindle-release = { path = "crates/release" }
 rekindle-sigmatch = { path = "crates/sigmatch" }

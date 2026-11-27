@@ -12,7 +12,7 @@
 
 use crate::raw::rekindle::plugin::types as t;
 use crate::raw::rekindle::plugin::ui as raw;
-use crate::{Color, Icon, Span, Target};
+use crate::{Color, Icon, Span, Target, UiValue};
 pub use raw::{Notice, ProfileArt, ToastKind, UiError};
 pub use t::Element;
 
@@ -25,34 +25,195 @@ pub const NOTICE: &str = "notice";
 
 /// A panel the host renders with native widgets, built up with the
 /// [`Elements`] methods.
-#[derive(Debug, Clone)]
-pub struct Panel(raw::Panel);
+///
+/// An `on_*` method after an element runs its closure when the user changes
+/// that element, with the plugin's state:
+///
+/// ```no_run
+/// # use rekindle_sdk::prelude::*;
+/// # struct Counter { n: u32 }
+/// # impl Counter {
+/// fn show(&self) {
+///     Panel::new("main", "Counter")
+///         .text(&format!("{} clicks", self.n))
+///         .button("add", "Add one")
+///         .on_click(|s: &mut Self| {
+///             s.n += 1;
+///             s.show();
+///         })
+///         .show();
+/// }
+/// # }
+/// ```
+///
+/// Showing the panel replaces the closures of the panel with its id. An
+/// event that no closure takes goes to [`Plugin::on_ui`](crate::Plugin::on_ui).
+#[derive(Clone)]
+pub struct Panel {
+    panel: raw::Panel,
+    handlers: Vec<(String, crate::__private::UiCallback)>,
+}
+
+impl std::fmt::Debug for Panel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Panel")
+            .field("panel", &self.panel)
+            .field(
+                "handled",
+                &self.handlers.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
 
 impl Panel {
     /// An empty panel. `id` is the surface its events carry.
     pub fn new(id: &str, title: &str) -> Self {
-        Self(raw::Panel {
-            id: id.into(),
-            title: title.into(),
-            elements: Vec::new(),
-        })
+        Self {
+            panel: raw::Panel {
+                id: id.into(),
+                title: title.into(),
+                elements: Vec::new(),
+            },
+            handlers: Vec::new(),
+        }
     }
 
     /// Shows the panel, replacing the one with the same id.
     pub fn show(&self) {
-        raw::show_panel(&self.0);
+        crate::__private::set_ui_callbacks(&self.panel.id, self.handlers.clone());
+        raw::show_panel(&self.panel);
     }
 
     /// Shows the panel as a modal dialog over the client. A plugin has one
     /// modal at a time, and the user can always dismiss it.
     pub fn show_modal(&self) {
-        raw::show_modal(&self.0);
+        crate::__private::set_ui_callbacks(&self.panel.id, self.handlers.clone());
+        raw::show_modal(&self.panel);
     }
 
     /// The contract's record for the panel.
     pub fn raw(&self) -> &raw::Panel {
-        &self.0
+        &self.panel
     }
+
+    /// Runs `f` when the user clicks the button added last.
+    #[track_caller]
+    pub fn on_click<P: 'static>(self, f: impl Fn(&mut P) + 'static) -> Self {
+        self.on(
+            |v| matches!(v, UiValue::Clicked).then_some(()),
+            move |p, ()| f(p),
+        )
+    }
+
+    /// Runs `f` with the text of the text field added last when the user
+    /// changes it.
+    #[track_caller]
+    pub fn on_text<P: 'static>(self, f: impl Fn(&mut P, String) + 'static) -> Self {
+        self.on(
+            |v| match v {
+                UiValue::Text(t) => Some(t.clone()),
+                _ => None,
+            },
+            f,
+        )
+    }
+
+    /// Runs `f` with the state of the toggle added last when the user flips
+    /// it.
+    #[track_caller]
+    pub fn on_toggle<P: 'static>(self, f: impl Fn(&mut P, bool) + 'static) -> Self {
+        self.on(
+            |v| match v {
+                UiValue::Toggled(on) => Some(*on),
+                _ => None,
+            },
+            f,
+        )
+    }
+
+    /// Runs `f` with the index the user picked in the drop-down added last.
+    #[track_caller]
+    pub fn on_select<P: 'static>(self, f: impl Fn(&mut P, u32) + 'static) -> Self {
+        self.on(
+            |v| match v {
+                UiValue::Selected(i) => Some(*i),
+                _ => None,
+            },
+            f,
+        )
+    }
+
+    /// Runs `f` with the value of the slider added last when the user moves
+    /// it.
+    #[track_caller]
+    pub fn on_number<P: 'static>(self, f: impl Fn(&mut P, f64) + 'static) -> Self {
+        self.on(
+            |v| match v {
+                UiValue::Number(n) => Some(*n),
+                _ => None,
+            },
+            f,
+        )
+    }
+
+    /// Runs `f` with the colour the user picked in the colour picker added
+    /// last.
+    #[track_caller]
+    pub fn on_color<P: 'static>(self, f: impl Fn(&mut P, Color) + 'static) -> Self {
+        self.on(
+            |v| match v {
+                UiValue::Color(c) => Some(*c),
+                _ => None,
+            },
+            f,
+        )
+    }
+
+    /// Runs `f` with every value the element added last sends, such as a
+    /// table's rows or a string list's items.
+    #[track_caller]
+    pub fn on_change<P: 'static>(self, f: impl Fn(&mut P, UiValue) + 'static) -> Self {
+        self.on(|v| Some(v.clone()), f)
+    }
+
+    /// Keeps `f` for the element added last, for the values `take` returns
+    /// something for. The others go to `on_ui`.
+    #[track_caller]
+    fn on<P: 'static, T: 'static>(
+        mut self,
+        take: fn(&UiValue) -> Option<T>,
+        f: impl Fn(&mut P, T) + 'static,
+    ) -> Self {
+        let Some(id) = self.panel.elements.last().and_then(element_id) else {
+            panic!(
+                "an `on_*` closure follows the element it is for, and the panel `{}` has no element with an id last",
+                self.panel.id
+            );
+        };
+        let id = id.to_string();
+        self.handlers.retain(|(e, _)| *e != id);
+        self.handlers.push((
+            id,
+            crate::__private::ui_callback(move |p: &mut P, v| take(v).map(|t| f(p, t)).is_some()),
+        ));
+        self
+    }
+}
+
+/// The id an element's events carry, if it has one.
+fn element_id(e: &Element) -> Option<&str> {
+    Some(match e {
+        Element::Toggle(t) => &t.id,
+        Element::Slider(s) => &s.id,
+        Element::ColorPicker(c) => &c.id,
+        Element::TextInput(t) => &t.id,
+        Element::Button(b) => &b.id,
+        Element::Select(s) => &s.id,
+        Element::Table(t) => &t.id,
+        Element::StringList(l) => &l.id,
+        _ => return None,
+    })
 }
 
 /// Element builders, shared by panels, modals, profile sections, message
@@ -120,8 +281,10 @@ pub trait Elements: Sized {
         }))
     }
 
-    /// Adds a one-line text field. Its value arrives as `UiValue::Text` when
-    /// the user commits it, not on every keystroke.
+    /// Adds a one-line text field. Its whole text arrives as `UiValue::Text`
+    /// after every edit in the client (desktop, Android and iOS). The
+    /// `rekindle dev` preview sends it once, on Enter or when the field
+    /// loses focus.
     fn text_input(self, id: &str, label: &str, value: &str, placeholder: &str) -> Self {
         self.element(Element::TextInput(t::TextInput {
             id: id.into(),
@@ -223,7 +386,7 @@ pub trait Elements: Sized {
 
 impl Elements for Panel {
     fn element(mut self, e: Element) -> Self {
-        self.0.elements.push(e);
+        self.panel.elements.push(e);
         self
     }
 }
@@ -298,6 +461,7 @@ impl SpanExt for Span {
 
 /// Removes one of the plugin's panels.
 pub fn remove_panel(id: &str) {
+    crate::__private::set_ui_callbacks(id, Vec::new());
     raw::remove_panel(id);
 }
 

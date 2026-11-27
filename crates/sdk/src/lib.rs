@@ -102,6 +102,7 @@ pub mod wire_raw;
 pub mod __private;
 
 pub use rekindle_plugin_api as raw;
+pub use rekindle_sdk_macros::settings;
 
 pub use raw::exports::rekindle::plugin::ui_handler::{SlotClick, SlotEvent};
 pub use raw::rekindle::plugin::events::{Event, EventKind};
@@ -122,7 +123,8 @@ pub mod prelude {
     pub use crate::compose::{self, ComposeResult, Draft};
     pub use crate::decorations::{self, Decoration};
     pub use crate::render::{self, RenderInput, Transform};
-    pub use crate::slots::{self, MenuItem};
+    pub use crate::slots::{self, IconButton, MenuItem};
+    pub use crate::storage::Persisted;
     pub use crate::ui::{self, Elements, Panel, SpanExt, ToastKind, span};
     pub use crate::{
         Capability, ChannelRef, Color, Event, EventKind, Granted, GuildRef, Icon, Message,
@@ -214,6 +216,8 @@ pub trait Plugin: Sized + 'static {
     /// The user changed an element on one of the plugin's surfaces: a panel
     /// or modal (by id), the settings page's extras ([`ui::SETTINGS_PAGE`]),
     /// the notice ([`ui::NOTICE`]), or a message accessory (`message:<id>`).
+    /// An event that a panel's `on_*` closure takes
+    /// ([`Panel::on_click`](ui::Panel::on_click), ...) doesn't arrive here.
     fn on_ui(&mut self, _event: UiEvent) {}
 
     /// The user picked one of the plugin's palette commands.
@@ -221,7 +225,9 @@ pub trait Plugin: Sized + 'static {
 
     /// A slot interaction: a click on one of the plugin's items, a
     /// decoration click, a message click binding, or a profile with the
-    /// plugin's section opening.
+    /// plugin's section opening. A click on an item with a closure
+    /// ([`MenuItem::on_click`](slots::MenuItem::on_click),
+    /// [`slots::on_click`], ...) doesn't arrive here.
     fn on_slot(&mut self, _event: SlotEvent) {}
 
     /// The user pressed one of the plugin's keybinds.
@@ -382,19 +388,19 @@ macro_rules! plugin {
 
         impl $crate::__private::EventHandler for __RekindleExport {
             fn on_events(batch: ::std::vec::Vec<$crate::Event>) {
-                $crate::__private::with::<$ty>(|p| $crate::Plugin::on_events(p, batch));
+                $crate::__private::on_events::<$ty>(batch);
             }
         }
 
         impl $crate::__private::UiHandler for __RekindleExport {
             fn on_ui(ev: $crate::UiEvent) {
-                $crate::__private::with::<$ty>(|p| $crate::Plugin::on_ui(p, ev));
+                $crate::__private::on_ui::<$ty>(ev);
             }
             fn on_command(id: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_command(p, &id));
             }
             fn on_slot(ev: $crate::SlotEvent) {
-                $crate::__private::with::<$ty>(|p| $crate::Plugin::on_slot(p, ev));
+                $crate::__private::on_slot::<$ty>(ev);
             }
             fn on_keybind(id: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_keybind(p, &id));

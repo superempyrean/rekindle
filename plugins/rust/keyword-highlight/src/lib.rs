@@ -10,6 +10,8 @@
 use rekindle_sdk::SpanColor;
 use rekindle_sdk::prelude::*;
 
+rekindle_sdk::settings!();
+
 struct KeywordHighlight;
 
 impl Plugin for KeywordHighlight {
@@ -19,11 +21,13 @@ impl Plugin for KeywordHighlight {
 
     fn render(input: &RenderInput) -> Vec<Transform> {
         let color = || Some(SpanColor::Token("text-feedback-warning".into()));
-        let found: Vec<Transform> = settings::items("keywords")
+        let s = Settings::get();
+        let found: Vec<Transform> = s
+            .keywords
             .iter()
             .filter_map(|k| render::highlight_all(&input.message.content, k.trim(), color(), true))
             .collect();
-        if !found.is_empty() && settings::bool("tint-rows") {
+        if !found.is_empty() && s.tint_rows {
             let mut out = found;
             out.push(render::background(SpanColor::Token(
                 "background-mentioned".into(),
