@@ -849,9 +849,18 @@ mod dx_ts {
 
         // The persisted count survives a restart.
         h.restart().unwrap();
-        h.click_slot("bump", here);
+        h.click_slot("bump", here.clone());
         assert_eq!(h.toasts().pop().unwrap().text, "count 2");
         assert!(!active(&h));
+
+        // The value is read again after an account switch. The first account
+        // keeps the storage from before any login; the second has its own.
+        // (Its toast is over the client's rate, so the count is read from
+        // storage.)
+        h.switch_account(1);
+        h.switch_account(2);
+        h.click_slot("bump", here);
+        assert_eq!(h.stored("count").as_deref(), Some("1"));
         h.assert_active();
     }
 
