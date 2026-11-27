@@ -21,8 +21,9 @@ export interface Persisted<T> {
 /**
  * A JSON value kept in storage under `key`, for state that isn't a setting
  * (pins, recently used items). It is read on first use, not when the module
- * loads, and read again after the user switches account. Writes throw a
- * RekindleError as `set` does.
+ * loads. With `read-client`, it is read again after the user switches
+ * account, which swaps the plugin's storage. Writes throw a RekindleError as
+ * `set` does.
  *
  *   const pinned = persisted<string[]>('pinned', []);
  *   pinned.set([...pinned(), face]);
