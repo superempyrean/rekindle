@@ -22,7 +22,6 @@ use rekindle_sdk::slots::UiError;
 
 /// The modal's id, and the picker tab's and its panel's.
 const MODAL: &str = "kaomoji";
-const RECENT_KEY: &str = "recent";
 const MAX_RECENT: usize = 18;
 /// Search results shown at once.
 const MAX_RESULTS: usize = 40;
@@ -33,67 +32,75 @@ struct Kaomoji {
     query: String,
     /// Index into the category list: 0 is recently used, then [`CATEGORIES`].
     category: u32,
-    recent: Vec<String>,
-    /// The faces on the modal's buttons now, by button index.
-    shown: Vec<String>,
+    recent: Persisted<Vec<String>>,
     /// The faces are in a tab of the client's emoji picker, not a modal.
     in_picker: bool,
 }
 
 impl Kaomoji {
-    fn save_recent(&self) {
-        if let Err(e) = storage::set(RECENT_KEY, self.recent.join("\n")) {
+    fn used(&mut self, face: &str) {
+        let saved = self.recent.update(|r| {
+            r.retain(|f| f != face);
+            r.insert(0, face.to_string());
+            r.truncate(MAX_RECENT);
+        });
+        if let Err(e) = saved {
             warn!("couldn't save recently used kaomoji: {e:?}");
         }
     }
 
-    fn used(&mut self, face: &str) {
-        self.recent.retain(|f| f != face);
-        self.recent.insert(0, face.to_string());
-        self.recent.truncate(MAX_RECENT);
-        self.save_recent();
-    }
-
     fn open(&mut self) {
         self.query.clear();
-        self.category = u32::from(self.recent.is_empty());
+        self.category = u32::from(self.recent.get().is_empty());
         self.show();
     }
 
-    fn show(&mut self) {
-        let mut p = Panel::new(MODAL, "Kaomoji").text_input(
-            "search",
-            "Search",
-            &self.query,
-            "happy, shrug, cat, table…",
-        );
-        self.shown = if self.query.trim().is_empty() {
-            let mut options = vec![RECENT];
-            options.extend(CATEGORIES.iter().map(|c| c.name));
-            p = p.select("category", "Category", &options, self.category);
-            match self.category {
-                0 => self.recent.clone(),
-                i => CATEGORIES
-                    .get(i as usize - 1)
-                    .map(|c| c.faces.iter().map(|(f, _)| f.to_string()).collect())
-                    .unwrap_or_default(),
-            }
-        } else {
-            faces::search(&self.query)
+    fn shown(&self) -> Vec<String> {
+        if !self.query.trim().is_empty() {
+            return faces::search(&self.query)
                 .into_iter()
                 .take(MAX_RESULTS)
                 .map(String::from)
-                .collect()
-        };
-        if self.shown.is_empty() {
+                .collect();
+        }
+        match self.category {
+            0 => self.recent.get().clone(),
+            i => CATEGORIES
+                .get(i as usize - 1)
+                .map(|c| c.faces.iter().map(|(f, _)| f.to_string()).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn show(&self) {
+        let mut p = Panel::new(MODAL, "Kaomoji")
+            .text_input("search", "Search", &self.query, "happy, shrug, cat, table…")
+            .on_text(|s: &mut Self, q| {
+                s.query = q;
+                s.show();
+            });
+        if self.query.trim().is_empty() {
+            let mut options = vec![RECENT];
+            options.extend(CATEGORIES.iter().map(|c| c.name));
+            p = p
+                .select("category", "Category", &options, self.category)
+                .on_select(|s: &mut Self, i| {
+                    s.category = i;
+                    s.show();
+                });
+        }
+        let shown = self.shown();
+        if shown.is_empty() {
             p = p.text(if self.query.trim().is_empty() {
                 "Faces you pick show up here."
             } else {
                 "No kaomoji match that search."
             });
         }
-        for (i, face) in self.shown.iter().enumerate() {
-            p = p.button(&format!("face-{i}"), face);
+        for (i, face) in shown.into_iter().enumerate() {
+            p = p
+                .button(&format!("face-{i}"), &face)
+                .on_click(move |s: &mut Self| s.pick(&face));
         }
         if self.in_picker {
             p.show();
@@ -124,12 +131,6 @@ impl Kaomoji {
 
 impl Plugin for Kaomoji {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let recent = storage::get(RECENT_KEY)
-            .unwrap_or_default()
-            .split('\n')
-            .filter(|f| !f.is_empty())
-            .map(String::from)
-            .collect();
         let in_picker = match slots::picker_tab(MODAL, "Kaomoji") {
             Ok(()) => true,
             Err(UiError::Unavailable) => false,
@@ -138,8 +139,14 @@ impl Plugin for Kaomoji {
                 false
             }
         };
-        if !in_picker {
-            match slots::button(slots::CHAT_BAR, "open", Icon::Smile, "Kaomoji", false) {
+        if in_picker {
+            slots::on_click(slots::EXPRESSION_PICKER_TAB, MODAL, |s: &mut Self, _| {
+                s.open();
+            });
+        } else {
+            let open = IconButton::new("open", Icon::Smile, "Kaomoji")
+                .on_click(|s: &mut Self, _| s.open());
+            match slots::add_button(slots::CHAT_BAR, open) {
                 Err(UiError::Unavailable) => {
                     warn!("no chat-bar button on this client build; use /kaomoji or the keybind");
                 }
@@ -161,8 +168,7 @@ impl Plugin for Kaomoji {
         let mut k = Kaomoji {
             query: String::new(),
             category: 1,
-            recent,
-            shown: Vec::new(),
+            recent: Persisted::new("recent"),
             in_picker,
         };
         if in_picker {
@@ -172,45 +178,9 @@ impl Plugin for Kaomoji {
         Ok(k)
     }
 
-    fn on_slot(&mut self, ev: SlotEvent) {
-        match &ev {
-            SlotEvent::Clicked(c) if c.slot == slots::EXPRESSION_PICKER_TAB && c.item == MODAL => {
-                self.open();
-            }
-            SlotEvent::Clicked(c) if c.item == "open" => self.open(),
-            _ => {}
-        }
-    }
-
     fn on_keybind(&mut self, id: &str) {
         if id == "open" {
             self.open();
-        }
-    }
-
-    fn on_ui(&mut self, ev: UiEvent) {
-        if ev.surface != MODAL {
-            return;
-        }
-        match (ev.element.as_str(), ev.value) {
-            ("search", UiValue::Text(q)) => {
-                self.query = q;
-                self.show();
-            }
-            ("category", UiValue::Selected(i)) => {
-                self.category = i;
-                self.show();
-            }
-            (id, UiValue::Clicked) => {
-                if let Some(face) = id
-                    .strip_prefix("face-")
-                    .and_then(|i| i.parse::<usize>().ok())
-                    .and_then(|i| self.shown.get(i).cloned())
-                {
-                    self.pick(&face);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -224,7 +194,7 @@ impl Plugin for Kaomoji {
             return Vec::new();
         }
         let found = if partial.trim().is_empty() {
-            self.recent.clone()
+            self.recent.get().clone()
         } else {
             faces::search(partial)
                 .into_iter()
