@@ -143,7 +143,9 @@ fn every_script_template_builds_and_activates() {
     let Some(parent) = toolchain(&format!("fixtures/ts-templates-{}", std::process::id())) else {
         return;
     };
-    for template in ["blank", "theme", "panel", "events", "network"] {
+    for template in [
+        "blank", "theme", "panel", "events", "network", "picker", "menu",
+    ] {
         let name = format!("t-{template}");
         let _ = std::fs::remove_dir_all(parent.join(&name));
         std::fs::create_dir_all(&parent).unwrap();
@@ -213,7 +215,9 @@ fn the_events_template_follows_the_selection() {
 fn every_rust_template_builds() {
     let parent = std::env::temp_dir().join(format!("rekindle-templates-{}", std::process::id()));
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/scaffold-templates");
-    for template in ["blank", "theme", "panel", "events", "network"] {
+    for template in [
+        "blank", "theme", "panel", "events", "network", "picker", "menu",
+    ] {
         let name = format!("t-{template}");
         let _ = std::fs::remove_dir_all(parent.join(&name));
         std::fs::create_dir_all(&parent).unwrap();

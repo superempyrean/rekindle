@@ -12,16 +12,17 @@ use rekindle_plugin_host::theme;
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Scaffold a new plugin project.
+    /// Scaffold a new plugin project. Without a name, on a terminal, it asks
+    /// for the name, language, template and id.
     New {
         /// Project name (also the directory), e.g. `my-theme`.
-        name: String,
-        /// The language to write it in.
-        #[arg(long, value_enum, default_value_t = Lang::Rust)]
-        lang: Lang,
-        /// What it starts out doing.
-        #[arg(long, value_enum, default_value_t = Template::Blank)]
-        template: Template,
+        name: Option<String>,
+        /// The language to write it in [default: rust].
+        #[arg(long, value_enum)]
+        lang: Option<Lang>,
+        /// What it starts out doing [default: blank].
+        #[arg(long, value_enum)]
+        template: Option<Template>,
         /// Plugin id; defaults to `dev.local.<name>`.
         #[arg(long)]
         id: Option<String>,
@@ -56,6 +57,9 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Check that this machine has what building plugins needs: Rust and its
+    /// wasm target, Node.js, and the shared JavaScript toolchain.
+    Doctor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -77,6 +81,10 @@ pub(crate) enum Template {
     Events,
     /// Fetches from an allowlisted HTTPS host.
     Network,
+    /// A chat-bar button that opens a picker and puts the pick in the composer.
+    Picker,
+    /// An item in the message menu.
+    Menu,
 }
 
 impl Template {
@@ -88,6 +96,12 @@ impl Template {
             (Lang::Rust, Template::Panel) => include_str!("../../templates/panel.rs"),
             (Lang::Rust, Template::Events) => include_str!("../../templates/events.rs"),
             (Lang::Rust, Template::Network) => include_str!("../../templates/network.rs"),
+            (Lang::Rust, Template::Picker) => include_str!("../../templates/picker.rs"),
+            (Lang::Rust, Template::Menu) => include_str!("../../templates/menu.rs"),
+            (Lang::TypeScript, Template::Picker) => {
+                include_str!("../../templates/new/ts/picker.ts")
+            }
+            (Lang::TypeScript, Template::Menu) => include_str!("../../templates/new/ts/menu.ts"),
             (Lang::TypeScript, Template::Blank) => include_str!("../../templates/new/ts/blank.ts"),
             (Lang::TypeScript, Template::Theme) => include_str!("../../templates/new/ts/theme.ts"),
             (Lang::TypeScript, Template::Panel) => include_str!("../../templates/new/ts/panel.ts"),
@@ -133,6 +147,16 @@ impl Template {
             (Lang::TypeScript, Template::Network) => {
                 include_str!("../../templates/new/tests/ts/network.ts")
             }
+            (Lang::Rust, Template::Picker) => {
+                include_str!("../../templates/new/tests/rust/picker.rs")
+            }
+            (Lang::Rust, Template::Menu) => include_str!("../../templates/new/tests/rust/menu.rs"),
+            (Lang::TypeScript, Template::Picker) => {
+                include_str!("../../templates/new/tests/ts/picker.ts")
+            }
+            (Lang::TypeScript, Template::Menu) => {
+                include_str!("../../templates/new/tests/ts/menu.ts")
+            }
         }
     }
 
@@ -143,6 +167,8 @@ impl Template {
             Template::Panel => &["theming", "ui", "storage"],
             Template::Events => &["read-client", "ui"],
             Template::Network => &["network", "ui"],
+            Template::Picker => &["ui", "storage", "act-local"],
+            Template::Menu => &["ui", "clipboard"],
         }
     }
 
@@ -162,7 +188,19 @@ pub(crate) fn run(c: Commands) -> Result<()> {
             template,
             id,
             dir,
-        } => new(&name, lang, template, id, &dir),
+        } => {
+            let (name, lang, template, id) = match name {
+                Some(name) => (
+                    name,
+                    lang.unwrap_or(Lang::Rust),
+                    template.unwrap_or(Template::Blank),
+                    id,
+                ),
+                None => ask_new(lang, template, id)?,
+            };
+            new(&name, lang, template, id, &dir)
+        }
+        Commands::Doctor => super::doctor::run(),
         Commands::Build {
             path,
             debug,
@@ -190,6 +228,107 @@ pub(crate) fn run(c: Commands) -> Result<()> {
         }
         Commands::Inspect { wasm, json } => inspect(&wasm, json),
     }
+}
+
+/// `rekindle new` without a name: ask for what the flags didn't give.
+fn ask_new(
+    lang: Option<Lang>,
+    template: Option<Template>,
+    id: Option<String>,
+) -> Result<(String, Lang, Template, Option<String>)> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "give the project a name: `rekindle new <name>` (it asks for one only on a terminal)"
+        );
+    }
+    let name = loop {
+        let n = ask("Project name (also the directory)", None)?;
+        if valid_name(&n) {
+            break n;
+        }
+        eprintln!("  lowercase letters, digits, `-` or `_`");
+    };
+    let lang = match lang {
+        Some(l) => l,
+        None => choose("Language", Lang::Rust)?,
+    };
+    let template = match template {
+        Some(t) => t,
+        None => choose("Template", Template::Blank)?,
+    };
+    let id = match id {
+        Some(id) => id,
+        None => ask("Plugin id", Some(&default_id(&name)))?,
+    };
+    Ok((name, lang, template, Some(id)))
+}
+
+/// Ask on stderr and read a line from stdin; an empty answer takes `default`.
+fn ask(question: &str, default: Option<&str>) -> Result<String> {
+    use std::io::Write;
+    loop {
+        match default {
+            Some(d) => eprint!("{question} [{d}]: "),
+            None => eprint!("{question}: "),
+        }
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line)? == 0 {
+            bail!("no answer to \"{question}\"");
+        }
+        let answer = line.trim();
+        match (answer.is_empty(), default) {
+            (false, _) => return Ok(answer.to_string()),
+            (true, Some(d)) => return Ok(d.to_string()),
+            (true, None) => {}
+        }
+    }
+}
+
+/// Ask for one of `T`'s values, listed with their help, by number or name.
+fn choose<T: ValueEnum + Copy + PartialEq>(question: &str, default: T) -> Result<T> {
+    let values = T::value_variants();
+    for (i, v) in values.iter().enumerate() {
+        let p = v.to_possible_value().expect("no value is skipped");
+        let help = p.get_help().map(|h| format!("  {h}")).unwrap_or_default();
+        eprintln!("  {}) {:<8}{help}", i + 1, p.get_name());
+    }
+    let name = |v: &T| {
+        v.to_possible_value()
+            .expect("no value is skipped")
+            .get_name()
+            .to_string()
+    };
+    loop {
+        let answer = ask(question, Some(&name(&default)))?;
+        if let Some(v) = chosen(&answer) {
+            return Ok(v);
+        }
+        eprintln!("  pick a number from 1 to {}, or a name", values.len());
+    }
+}
+
+/// The value an answer to [`choose`] picks: its number in the list (from
+/// 1), or its name.
+fn chosen<T: ValueEnum + Copy>(answer: &str) -> Option<T> {
+    let values = T::value_variants();
+    answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| values.get(i.wrapping_sub(1)).copied())
+        .or_else(|| T::from_str(answer, true).ok())
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn default_id(name: &str) -> String {
+    format!("dev.local.{}", name.replace('_', "-"))
 }
 
 /// Print the next steps after `rekindle new`, as aligned shell lines.
@@ -246,18 +385,14 @@ fn toml_list(items: &[&str]) -> String {
 }
 
 fn new(name: &str, lang: Lang, template: Template, id: Option<String>, dir: &Path) -> Result<()> {
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-    {
+    if !valid_name(name) {
         bail!("project name must be lowercase letters, digits, `-` or `_`");
     }
     let root = dir.join(name);
     if root.exists() {
         bail!("{} already exists", root.display());
     }
-    let id = id.unwrap_or_else(|| format!("dev.local.{}", name.replace('_', "-")));
+    let id = id.unwrap_or_else(|| default_id(name));
     rekindle_plugin_host::manifest::validate_id(&id)?;
     let title = title_of(name);
     match lang {
@@ -602,5 +737,18 @@ pub(super) fn host_note(h: &str) -> &'static str {
         "  [Discord host, unauthenticated]"
     } else {
         ""
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_picks_by_number_or_name() {
+        assert!(chosen::<Template>("1") == Some(Template::Blank));
+        assert!(chosen::<Template>("Picker") == Some(Template::Picker));
+        assert!(chosen::<Lang>("typescript") == Some(Lang::TypeScript));
+        assert!(chosen::<Lang>("0").is_none() && chosen::<Lang>("go").is_none());
     }
 }
