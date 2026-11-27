@@ -879,6 +879,142 @@ mod dx_ts {
     }
 }
 
+/// Kaomoji, held to the Rust plugin's scenarios, in TypeScript.
+mod kaomoji_ts {
+    use super::*;
+    use rekindle_plugin_host::MockBackend;
+    use rekindle_plugin_host::api::{CommandReply, OptionValue};
+    use rekindle_plugin_host::model::{Element, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB};
+
+    const REL: &str = "ts/kaomoji";
+
+    /// The faces on a panel's buttons, in order.
+    fn buttons(elements: &[Element]) -> Vec<String> {
+        elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Button { id, label, .. } if id.starts_with("face-") => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn faces(h: &Harness) -> Vec<String> {
+        buttons(&h.modal().expect("modal shown").elements)
+    }
+
+    fn composer(h: &Harness) -> String {
+        h.backend().world.composer.clone()
+    }
+
+    fn open(h: &mut Harness) {
+        let here = h.current_channel();
+        h.click_slot("open", here);
+    }
+
+    #[test]
+    fn imports_only_what_it_requests() {
+        check_imports(
+            &needs!(plugin_dir(REL)),
+            &[Capability::ActLocal, Capability::Storage, Capability::Ui],
+        );
+    }
+
+    #[test]
+    fn picking_a_face_inserts_it_and_closes_the_picker() {
+        let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
+        assert!(
+            matches!(&h.slot_items(SLOT_CHAT_BAR_BUTTON)[..], [SlotItem::IconButton { id, .. }] if id == "open")
+        );
+        assert_eq!(h.keybinds().len(), 1);
+        open(&mut h);
+        assert!(matches!(
+            &h.modal().unwrap().elements[1],
+            Element::Select { selected: 1, .. }
+        ));
+        let first = faces(&h)[0].clone();
+        h.click("kaomoji", "face-0");
+        assert_eq!(composer(&h), first);
+        assert!(h.modal().is_none());
+
+        // Next time it opens on the recently used faces, also after a restart.
+        h.restart().unwrap();
+        open(&mut h);
+        assert!(matches!(
+            &h.modal().unwrap().elements[1],
+            Element::Select { selected: 0, .. }
+        ));
+        assert_eq!(faces(&h), vec![first]);
+    }
+
+    #[test]
+    fn categories_and_search() {
+        let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
+        open(&mut h);
+        let options = match &h.modal().unwrap().elements[1] {
+            Element::Select { options, .. } => options.clone(),
+            e => panic!("not the category list: {e:?}"),
+        };
+        let shrug = options.iter().position(|o| o == "Shrug").unwrap() as u32;
+        h.select("kaomoji", "category", shrug);
+        assert!(faces(&h).contains(&r"¯\_(ツ)_/¯".to_string()));
+
+        h.type_text("kaomoji", "search", "table flip");
+        let found = faces(&h);
+        assert!(
+            !found.is_empty() && found.iter().all(|f| f.contains('┻')),
+            "{found:?}"
+        );
+        h.type_text("kaomoji", "search", "zzzzzz");
+        assert!(faces(&h).is_empty());
+    }
+
+    #[test]
+    fn slash_command_with_autocomplete() {
+        let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
+        let suggested = h.autocomplete("kaomoji", "search", "shrug");
+        assert!(suggested.iter().any(|(_, v)| v == r"¯\_(ツ)_/¯"));
+        let reply = h.slash(
+            "kaomoji",
+            vec![("search", OptionValue::Text(suggested[1].1.clone()))],
+        );
+        assert!(matches!(reply, CommandReply::Insert(ref f) if *f == suggested[1].1));
+        assert!(matches!(
+            h.slash("kaomoji", vec![("search", OptionValue::Text("qqq".into()))]),
+            CommandReply::Local(_)
+        ));
+    }
+
+    #[test]
+    fn a_tab_in_the_emoji_picker_replaces_the_chat_bar_button() {
+        let dir = needs!(plugin_dir(REL));
+        let mut b = MockBackend::new();
+        b.set_slot_available(SLOT_EXPRESSION_PICKER_TAB, true);
+        let mut h = Harness::builder(&dir).backend(b).start().unwrap();
+        assert!(h.slot_items(SLOT_CHAT_BAR_BUTTON).is_empty());
+        let tab = |h: &Harness| buttons(&h.panel("kaomoji").expect("the tab's panel").elements);
+        let first = tab(&h)[0].clone();
+        h.click_slot("kaomoji", rekindle_plugin_host::api::Target::None);
+        h.click("kaomoji", "face-0");
+        assert_eq!(composer(&h), first);
+        assert!(h.modal().is_none());
+        h.select("kaomoji", "category", 0);
+        assert_eq!(tab(&h), vec![first]);
+    }
+
+    #[test]
+    fn works_without_the_chat_bar_button() {
+        let dir = needs!(plugin_dir(REL));
+        let mut b = MockBackend::new();
+        b.set_slot_available(SLOT_CHAT_BAR_BUTTON, false);
+        let mut h = Harness::builder(&dir).backend(b).start().unwrap();
+        h.assert_active();
+        assert!(h.log_text().contains("no chat-bar button"));
+        h.keybind("open");
+        assert!(h.modal().is_some());
+    }
+}
+
 /// Compact Mode, held to the Rust plugin's scenarios, in TypeScript.
 mod compact_mode_ts {
     use super::*;
