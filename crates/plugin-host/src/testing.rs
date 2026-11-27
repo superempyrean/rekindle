@@ -678,8 +678,8 @@ impl Harness {
         self.ui(panel, element, UiValue::Clicked);
     }
 
-    /// Type into a text input (delivered as one change, as the client does on
-    /// commit, not per keystroke).
+    /// Type into a text input. The whole text arrives as one change; the
+    /// client sends one after every edit.
     #[track_caller]
     pub fn type_text(&mut self, panel: &str, element: &str, text: &str) {
         self.ui(panel, element, UiValue::Text(text.into()));
