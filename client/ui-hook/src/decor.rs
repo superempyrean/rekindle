@@ -73,6 +73,9 @@ pub fn decoration_kinds() -> Vec<String> {
     lock(&KINDS).clone()
 }
 
+/// The theme token an accessory's text takes on every platform.
+pub const ACCESSORY_TOKEN: &str = "text-muted";
+
 /// Whether the host draws message accessories.
 pub fn set_accessories_drawn(drawn: bool) {
     ACCESSORIES_DRAWN.store(drawn, Ordering::Release);

@@ -90,6 +90,9 @@ pub struct Snapshot {
     pub panels: Vec<String>,
     /// Each token a plugin set, with the colour that applies, `#rrggbbaa`.
     pub theme: BTreeMap<String, String>,
+    /// The colour of an accessory's text
+    /// (`rekindle_ui_hook::decor::ACCESSORY_TOKEN`), `0xRRGGBBAA`.
+    pub accessory_colour: Option<u32>,
     pub slash_commands: Vec<String>,
     /// Log lines the plugins wrote, the last [`LOG_LINES`].
     pub log: Vec<String>,
@@ -463,6 +466,7 @@ fn take(driver: &mut Driver) -> Snapshot {
             .map(|p| format!("{}/{}", p.plugin, p.id))
             .collect(),
         theme,
+        accessory_colour: driver.theme_colour(rekindle_ui_hook::decor::ACCESSORY_TOKEN),
         slash_commands: driver
             .slash_commands()
             .into_iter()

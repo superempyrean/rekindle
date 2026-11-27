@@ -128,8 +128,9 @@ enum Request {
         d: serde_json::Value,
         done: mpsc::SyncSender<Option<serde_json::Value>>,
     },
-    /// The guest received these dispatches: deliver their events.
-    Events(Vec<Passed>),
+    /// The guest received these dispatches: deliver their events, then
+    /// say so.
+    Events(Vec<Passed>, mpsc::SyncSender<()>),
     /// The user sent this slash command from the composer: run it, and
     /// send back its reply.
     Slash {
@@ -318,10 +319,23 @@ pub(crate) fn filter(t: &str, d: &serde_json::Value) -> Decision {
     decision
 }
 
-/// Hand the dispatches the guest received to the runtime, for their events.
+/// How long the guest's thread waits for the plugins to handle the events
+/// of the dispatches it received.
+const EVENTS_WAIT: Duration = Duration::from_millis(100);
+
+/// Hand the dispatches the guest received to the runtime, for their events,
+/// and wait up to [`EVENTS_WAIT`] for the plugins to handle them. On the
+/// guest's thread, which makes the plugins' reads of the guest's store
+/// meanwhile: otherwise a read waits for the guest's next turn or call, and
+/// a handler that reads the client runs past its time limit on an idle
+/// guest.
 pub(crate) fn received(passed: Vec<Passed>) {
-    if !passed.is_empty() {
-        send(Request::Events(passed));
+    if passed.is_empty() {
+        return;
+    }
+    let (done, handled) = mpsc::sync_channel(1);
+    if send(Request::Events(passed, done)) {
+        let _ = super::database::wait(&handled, EVENTS_WAIT);
     }
 }
 
@@ -603,7 +617,11 @@ fn run(rx: &mpsc::Receiver<Request>) {
                 // The dispatch may have stopped waiting.
                 let _ = done.send(driver.rekindle().gateway_filter(&t, d));
             }
-            Ok(Request::Events(passed)) => deliver_events(&mut driver, passed, &mut received),
+            Ok(Request::Events(passed, done)) => {
+                deliver_events(&mut driver, passed, &mut received);
+                // The guest may have stopped waiting.
+                let _ = done.try_send(());
+            }
             Ok(Request::Net(r)) => {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1222,7 +1240,10 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         &surfaces.decorations,
         surfaces.messages.as_ref(),
         &rekindle_ui_hook::decor::decorations(),
-        &rekindle_ui_hook::decor::accessories(),
+        (
+            &rekindle_ui_hook::decor::accessories(),
+            driver.theme_colour(rekindle_ui_hook::decor::ACCESSORY_TOKEN),
+        ),
         &ghosts,
     ));
     let rows = driver.menu_items();

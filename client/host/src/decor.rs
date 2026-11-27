@@ -74,6 +74,10 @@ pub(crate) fn offer(map: &DecorMap, messages: Option<&MessageMap>) {
     rekindle_ui_hook::decor::set_ghosts_drawn(messages.is_some_and(|m| m.row.is_some()));
 }
 
+/// The horizontal padding of a message's row, inside which the guest puts
+/// the avatar or its gutter, then the content.
+const ROW_PADDING: f32 = 16.0;
+
 /// A deleted message's text colour, as desktop draws it.
 const DELETED: u32 = 0xf23f_43ff;
 
@@ -97,12 +101,14 @@ fn text(id: NodeId, text: &str, color: Option<u32>) -> MountNode {
 
 /// The mounts of `decorations` the map has a kind for, and of
 /// `accessories` and `ghosts` when `messages` says where the messages are.
-/// Each ghost comes with the id of the message it follows.
+/// Each ghost comes with the id of the message it follows. An accessory's
+/// text is in `accessory`, the colour of
+/// `rekindle_ui_hook::decor::ACCESSORY_TOKEN`.
 pub(crate) fn mounts(
     map: &DecorMap,
     messages: Option<&MessageMap>,
     decorations: &[DecorationItem],
-    accessories: &[AccessoryItem],
+    (accessories, accessory): (&[AccessoryItem], Option<u32>),
     ghosts: &[(GhostItem, u64)],
 ) -> Vec<Mount> {
     let mut out = Vec::new();
@@ -143,7 +149,7 @@ pub(crate) fn mounts(
         let content = messages.content(a.message);
         let lines: Vec<MountNode> = (1..)
             .zip(a.lines.iter().take(MAX_LINES))
-            .map(|(n, line)| text(root + n, line, None))
+            .map(|(n, line)| text(root + n, line, accessory))
             .collect();
         let mut nodes = vec![MountNode {
             id: root,
@@ -187,26 +193,54 @@ fn ghost(messages: &MessageMap, row: &str, g: &GhostItem, after: u64) -> Option<
     };
     let color = (g.style == "deleted").then_some(DELETED);
     let prop = |name| PropId::from_name(name).expect("a PropId of the table");
+    let view = |id, cells, children| MountNode {
+        id,
+        kind: ElementKind::VIEW,
+        cells,
+        children,
+        on_press: None,
+    };
+    // Laid out as the guest lays out a message without its avatar: a row
+    // padded as a message's row is, a gutter, then a column of text. The
+    // platform places the text where it places a message's content.
     let nodes = vec![
-        MountNode {
-            id: root,
-            kind: ElementKind::VIEW,
-            cells: vec![
-                Cell::new(
-                    a11y::ID,
-                    Value::Str(format!("rekindle.ghost.{}:{}", g.plugin, g.id)),
-                ),
-                Cell::new(prop("direction"), Value::Str("column".into())),
+        view(
+            root,
+            vec![Cell::new(
+                a11y::ID,
+                Value::Str(format!("rekindle.ghost.{}:{}", g.plugin, g.id)),
+            )],
+            vec![root + 1],
+        ),
+        view(
+            root + 1,
+            vec![
+                Cell::new(prop("direction"), Value::Str("row".into())),
                 Cell::new(
                     prop("padding"),
-                    Value::Quad([messages.indent, 4.0, 16.0, 4.0]),
+                    Value::Quad([ROW_PADDING, 4.0, ROW_PADDING, 4.0]),
                 ),
             ],
-            children: vec![root + 1, root + 2],
-            on_press: None,
-        },
-        text(root + 1, &format!("{} ({label})", g.author), color),
-        text(root + 2, &g.text, color),
+            vec![root + 2, root + 3],
+        ),
+        view(
+            root + 2,
+            vec![Cell::new(
+                prop("width"),
+                Value::F64(f64::from(messages.indent - ROW_PADDING)),
+            )],
+            Vec::new(),
+        ),
+        view(
+            root + 3,
+            vec![
+                Cell::new(prop("direction"), Value::Str("column".into())),
+                Cell::new(prop("flex"), Value::F64(1.0)),
+            ],
+            vec![root + 4, root + 5],
+        ),
+        text(root + 4, &format!("{} ({label})", g.author), color),
+        text(root + 5, &g.text, color),
     ];
     let row = Selector::All(vec![
         Selector::cell(a11y::ID, row),
@@ -250,7 +284,7 @@ mod tests {
             decoration("channel-list.trailing", 42, "3"),
             decoration("user.name-badge", 7, "x"),
         ];
-        let m = mounts(&map(), None, &d, &[], &[]);
+        let m = mounts(&map(), None, &d, (&[], None), &[]);
         assert_eq!(m.len(), 1, "a kind the map lacks is left out");
         assert_eq!(
             m[0].under,
@@ -263,14 +297,14 @@ mod tests {
             Cell::new(TEXT, Value::Str("3".into()))
         );
         assert_eq!(m[0].nodes[0].cells.len(), 2);
-        let again = mounts(&map(), None, &d, &[], &[]);
+        let again = mounts(&map(), None, &d, (&[], None), &[]);
         assert_eq!(again[0].root, m[0].root, "an item keeps its ids");
         let inside: DecorMap = serde_json::from_str(
             r#"{"channel-list.trailing": {"id_prefix": "navigation.channel:",
                 "inside": {"kind": "text"}}}"#,
         )
         .unwrap();
-        let m = mounts(&inside, None, &d, &[], &[]);
+        let m = mounts(&inside, None, &d, (&[], None), &[]);
         assert_eq!(
             m[0].under,
             Selector::All(vec![
@@ -292,7 +326,7 @@ mod tests {
             &map(),
             Some(&messages()),
             &[],
-            std::slice::from_ref(&a),
+            (std::slice::from_ref(&a), Some(0x8182_8aff)),
             &[],
         );
         let [mount] = &m[..] else { panic!("{m:?}") };
@@ -301,7 +335,15 @@ mod tests {
         assert_eq!(mount.under, content.parent_of());
         assert_eq!(mount.nodes.len(), 3);
         assert_eq!(mount.nodes[0].children, [mount.root + 1, mount.root + 2]);
-        assert!(mounts(&map(), None, &[], &[a], &[]).is_empty());
+        assert_eq!(
+            mount.nodes[1].cells[1],
+            Cell::new(
+                rekindle_wire::ids::COLOR,
+                rekindle_wire_inject::rgba(0x8182_8aff)
+            ),
+            "an accessory's text takes the token's colour"
+        );
+        assert!(mounts(&map(), None, &[], (&[a], None), &[]).is_empty());
     }
 
     #[test]
@@ -326,14 +368,21 @@ mod tests {
             text: "gone".into(),
             style: "deleted".into(),
         };
-        let m = mounts(&map(), Some(&messages()), &[], &[], &[(g, 20)]);
+        let m = mounts(&map(), Some(&messages()), &[], (&[], None), &[(g, 20)]);
         let [mount] = &m[..] else { panic!("{m:?}") };
+        let author = &mount.nodes[4];
+        assert_eq!(author.kind, ElementKind::TEXT);
         assert_eq!(
-            mount.nodes[1].cells[1],
+            author.cells[1],
             Cell::new(
                 rekindle_wire::ids::COLOR,
                 rekindle_wire_inject::rgba(DELETED)
             )
+        );
+        assert_eq!(
+            mount.nodes[2].cells[0].value,
+            Value::F64(52.0),
+            "the gutter is the content's inset less the row's padding"
         );
         // A list of three rows, each holding its message's content one
         // view down: messages 10, 20 and 40.

@@ -473,6 +473,18 @@ impl Driver {
         self.shared.theme.lock().unwrap().values()
     }
 
+    /// The colour of theme token `token` as plugins read it, `0xRRGGBBAA`:
+    /// a plugin's, or else the client's. `None` when it has neither.
+    pub fn theme_colour(&self, token: &str) -> Option<u32> {
+        let value = self.shared.theme.lock().unwrap().get_value(token)?;
+        match value {
+            rekindle_plugin_host::model::ThemeValue::Color(c) => {
+                Some(u32::from_be_bytes([c.r, c.g, c.b, c.a]))
+            }
+            _ => None,
+        }
+    }
+
     /// The plugins' context-menu rows, in the order they were added. Each
     /// row's key joins its plugin and item id.
     pub fn menu_items(&self) -> Vec<rekindle_ui_hook::MenuItem> {
