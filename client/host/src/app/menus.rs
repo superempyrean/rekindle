@@ -126,12 +126,19 @@ pub(crate) fn target(slot: &str) -> Option<MenuTargetRef> {
         }
     };
     match slot {
-        SLOT_MESSAGE_MENU => Some(MenuTargetRef::Message {
-            id,
-            // Read from the store once the press reaches the runtime.
-            channel: 0,
-            author: 0,
-        }),
+        SLOT_MESSAGE_MENU => {
+            // The message's channel and author, from the store. A message
+            // the store lacks keeps 0 for both.
+            let store = rekindle_plugin_host::backend::cache::CacheStore::new(Box::new(
+                super::database::GuestStore,
+            ));
+            let m = store.message_in_selected(id);
+            Some(MenuTargetRef::Message {
+                id,
+                channel: m.as_ref().map_or(0, |m| m.channel),
+                author: m.map_or(0, |m| m.author.id),
+            })
+        }
         SLOT_USER_MENU => Some(MenuTargetRef::User { id }),
         SLOT_CHANNEL_MENU => Some(MenuTargetRef::Channel { id }),
         SLOT_GUILD_MENU => Some(MenuTargetRef::Guild { id }),
