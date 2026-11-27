@@ -93,8 +93,8 @@ impl UiEvent {
             .flatten()
     }
 
-    /// The committed text, if this is the text input `element` of `panel`.
-    /// The client sends it when the user commits it, not per keystroke.
+    /// The field's text, if this is the text input `element` of `panel`.
+    /// The client sends the whole text after every edit.
     pub fn text(&self, panel: &str, element: &str) -> Option<&str> {
         self.is(panel, element)
             .then(|| self.value.as_text())

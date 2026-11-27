@@ -13,7 +13,9 @@
 // ...)`, or in an `onUi` handler (`{ surface, element, value }`; `uiValue`
 // reads the value). Panels are stateless: the client doesn't remember what
 // was typed, so show the panel again with current values after a change.
-// Text inputs report a change when it's committed, not per keystroke.
+// A text input reports its whole text after every edit in the client
+// (desktop, Android and iOS). The `rekindle dev` preview reports it once,
+// on Enter or when the field loses focus.
 //
 // Slots (menus, buttons) are `rekindle/slots`; badges and accessories
 // `rekindle/decorations`; slash commands `rekindle/commands`.
