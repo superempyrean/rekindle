@@ -844,6 +844,22 @@ impl ClientBackend for DetourBackend {
                 rekindle_ui_hook::decor::put_accessory(plugin, message.id, item);
                 Ok(())
             }
+            UiOp::SetGhostMessage { ghost } if rekindle_ui_hook::decor::ghosts_drawn() => {
+                let item = rekindle_ui_hook::decor::GhostItem {
+                    plugin: plugin.to_string(),
+                    channel: ghost.channel,
+                    id: ghost.id,
+                    author: ghost.author.name,
+                    text: ghost.content.iter().map(|s| s.text.as_str()).collect(),
+                    style: ghost.style,
+                };
+                rekindle_ui_hook::decor::put_ghost(plugin, item.channel, item.id, Some(item));
+                Ok(())
+            }
+            UiOp::RemoveGhostMessage { channel, id } if rekindle_ui_hook::decor::ghosts_drawn() => {
+                rekindle_ui_hook::decor::put_ghost(plugin, channel, id, None);
+                Ok(())
+            }
             op => self.shared.surfaces.lock().unwrap().update(plugin, op),
         }
     }

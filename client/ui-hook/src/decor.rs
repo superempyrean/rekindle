@@ -5,8 +5,9 @@
 //! message id, in one of the contract's kinds (`user.name-badge`,
 //! `member-list.trailing`, ...). An accessory is a plugin's lines under one
 //! message. The host says which kinds it draws ([`set_decoration_kinds`])
-//! and whether it draws accessories ([`set_accessories_drawn`]); the runtime
-//! refuses the others as unavailable. [`generation`] moves on every change,
+//! and whether it draws accessories ([`set_accessories_drawn`]) and ghost
+//! rows ([`set_ghosts_drawn`]); the runtime refuses the others as
+//! unavailable. [`generation`] moves on every change,
 //! so a host can poll it and read the lists only when it moved.
 
 use std::sync::Mutex;
@@ -34,10 +35,25 @@ pub struct AccessoryItem {
     pub lines: Vec<String>,
 }
 
+/// A plugin's ghost row: a message the client no longer shows, such as a
+/// deleted one, placed in its channel by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhostItem {
+    pub plugin: String,
+    pub channel: u64,
+    pub id: u64,
+    pub author: String,
+    pub text: String,
+    /// `deleted`, `edited` or `note`.
+    pub style: String,
+}
+
 static KINDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ACCESSORIES_DRAWN: AtomicBool = AtomicBool::new(false);
+static GHOSTS_DRAWN: AtomicBool = AtomicBool::new(false);
 static DECORATIONS: Mutex<Vec<DecorationItem>> = Mutex::new(Vec::new());
 static ACCESSORIES: Mutex<Vec<AccessoryItem>> = Mutex::new(Vec::new());
+static GHOSTS: Mutex<Vec<GhostItem>> = Mutex::new(Vec::new());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -66,7 +82,29 @@ pub fn accessories_drawn() -> bool {
     ACCESSORIES_DRAWN.load(Ordering::Acquire)
 }
 
-/// Moves on every change to the decorations or the accessories.
+/// Whether the host draws ghost rows.
+pub fn set_ghosts_drawn(drawn: bool) {
+    GHOSTS_DRAWN.store(drawn, Ordering::Release);
+}
+
+pub fn ghosts_drawn() -> bool {
+    GHOSTS_DRAWN.load(Ordering::Acquire)
+}
+
+pub fn ghosts() -> Vec<GhostItem> {
+    lock(&GHOSTS).clone()
+}
+
+/// Set `plugin`'s ghost row `id` in `channel`, or take it off.
+pub fn put_ghost(plugin: &str, channel: u64, id: u64, item: Option<GhostItem>) {
+    let mut all = lock(&GHOSTS);
+    all.retain(|g| !(g.plugin == plugin && g.channel == channel && g.id == id));
+    all.extend(item);
+    changed();
+}
+
+/// Moves on every change to the decorations, the accessories or the ghost
+/// rows.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
@@ -105,6 +143,7 @@ pub fn put_accessory(plugin: &str, message: u64, item: Option<AccessoryItem>) {
 pub fn plugin_unloaded(plugin: &str) {
     lock(&DECORATIONS).retain(|d| d.plugin != plugin);
     lock(&ACCESSORIES).retain(|a| a.plugin != plugin);
+    lock(&GHOSTS).retain(|g| g.plugin != plugin);
     changed();
 }
 
