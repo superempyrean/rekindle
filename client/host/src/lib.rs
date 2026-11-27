@@ -35,6 +35,8 @@ mod debug;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod decor;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
+mod drawn;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod elements;
 pub mod embedded;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
@@ -53,8 +55,6 @@ mod media;
 mod messages;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod picker;
-#[cfg(any(target_os = "android", target_os = "ios", test))]
-mod presence;
 mod profile;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod rows;

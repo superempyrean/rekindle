@@ -135,7 +135,12 @@ pub(crate) struct WireMap {
     /// status tokens.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     #[serde(default)]
-    pub(crate) status_dots: crate::presence::DotMap,
+    pub(crate) status_dots: crate::drawn::DotMap,
+    /// By contract token (`slider-thumb-default`): the guest's nodes it
+    /// colours, where the client has no token of its own.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[serde(default)]
+    pub(crate) token_cells: crate::drawn::TokenMap,
     /// By menu slot (`message.context-menu`): where the guest draws that
     /// menu.
     #[cfg(any(target_os = "android", target_os = "ios"))]

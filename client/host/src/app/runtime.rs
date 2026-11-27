@@ -341,8 +341,10 @@ struct Surfaces {
     picker: Option<crate::picker::PickerMap>,
     /// Where each decoration kind's nodes are, from the wire map.
     decorations: crate::decor::DecorMap,
-    /// The presence dots of each status, from the wire map.
-    status_dots: crate::presence::DotMap,
+    /// The presence dots of each status, and the nodes of other tokens the
+    /// host draws, from the wire map.
+    status_dots: crate::drawn::DotMap,
+    token_cells: crate::drawn::TokenMap,
     /// The client's elements by name, from the wire map, and the ids of the
     /// plugins' inserts next to them.
     elements: BTreeMap<String, rekindle_wire_inject::Selector>,
@@ -415,6 +417,7 @@ impl Surfaces {
         };
         let mut map = map.unwrap_or_default();
         let status_dots = std::mem::take(&mut map.status_dots);
+        let token_cells = std::mem::take(&mut map.token_cells);
         let (chat_bar, messages, menus, values, picker, decorations, elements) = (
             map.slots.remove(SLOT_CHAT_BAR_BUTTON),
             map.messages.take(),
@@ -434,6 +437,7 @@ impl Surfaces {
             picker,
             decorations,
             status_dots,
+            token_cells,
             elements,
             insert_slots: crate::elements::Slots::default(),
             raw_slots: crate::elements::RawSlots::default(),
@@ -855,6 +859,7 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     // plugins start and ask.
     if let Some(m) = &map {
         crate::decor::offer(&m.decorations, m.messages.as_ref());
+        rekindle_ui_hook::set_platform_tokens(crate::drawn::tokens(&m.status_dots, &m.token_cells));
     }
     let profile = RecoveredProfile {
         theme: ThemeProfile {
@@ -1254,9 +1259,11 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         .collect();
     let mut rows = value_rules(driver, surfaces);
     let overrides = driver.theme_overrides();
-    rows.extend(crate::presence::rules(&surfaces.status_dots, |t| {
-        overrides.get(t).map(|hsla| crate::wire::rgba(*hsla))
-    }));
+    rows.extend(crate::drawn::rules(
+        &surfaces.status_dots,
+        &surfaces.token_cells,
+        |t| overrides.get(t).map(|hsla| crate::wire::rgba(*hsla)),
+    ));
     rows.extend(media_rules(driver, surfaces));
     rows.extend(drawn.rows);
     rows.extend(named.rows);
