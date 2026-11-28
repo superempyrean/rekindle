@@ -418,6 +418,42 @@ fn a_mount_goes_with_its_node_and_comes_back_with_the_next_one() {
 }
 
 #[test]
+fn a_mount_leaves_a_node_that_stops_matching_and_follows_its_selector() {
+    let mut work = mounts();
+    work.mounts[0].under = tag("target");
+    work.cells.clear();
+    let (mut e, mut host) = engine(work);
+    send(&mut e, &mut host, &first());
+    assert!(host.node(BOX).is_none(), "no node is the target yet");
+    let tagged = |t: &mut Turn, node: NodeId, value: &str| {
+        t.push(NodeOp::Update {
+            node,
+            props: vec![(TAG, str(value))],
+        });
+    };
+    let mut t = Turn::new();
+    tagged(&mut t, 30, "target");
+    send(&mut e, &mut host, &t);
+    assert_eq!(host.node(30).unwrap().children, vec![BOX]);
+
+    // A list that reuses its rows gives node 30 to another item, and the
+    // target is now node 31.
+    let mut t = Turn::new();
+    tagged(&mut t, 30, "post");
+    tagged(&mut t, 31, "target");
+    send(&mut e, &mut host, &t);
+    assert!(host.node(30).unwrap().children.is_empty());
+    assert_eq!(host.node(31).unwrap().children, vec![BOX]);
+
+    // No node is the target: the mount is out of the host's tree.
+    let mut t = Turn::new();
+    tagged(&mut t, 31, "post");
+    send(&mut e, &mut host, &t);
+    assert!(host.node(31).unwrap().children.is_empty());
+    assert!(host.node(BOX).is_none());
+}
+
+#[test]
 fn a_mount_stays_when_a_turn_deletes_other_nodes() {
     let (mut e, mut host) = engine(mounts());
     send(&mut e, &mut host, &first());

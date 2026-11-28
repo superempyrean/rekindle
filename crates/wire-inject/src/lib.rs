@@ -1206,6 +1206,59 @@ impl Engine {
         }
     }
 
+    /// The ops that take mount `m` out of `parent`: its root out of the
+    /// parent's children, then its nodes removed.
+    fn take_out(&self, view: &select::View<'_>, m: &Mount, parent: NodeId) -> Vec<NodeOp> {
+        let children = view
+            .children(parent)
+            .iter()
+            .copied()
+            .filter(|c| *c != m.root)
+            .collect();
+        let mut ops = vec![NodeOp::Children {
+            node: parent,
+            children,
+        }];
+        let nodes: Vec<NodeId> = m
+            .nodes
+            .iter()
+            .filter(|n| self.mirror.node(n.id).is_some())
+            .map(|n| n.id)
+            .collect();
+        if !nodes.is_empty() {
+            ops.push(NodeOp::Delete { nodes });
+        }
+        ops
+    }
+
+    /// The ops that take out the mounts whose node no longer matches their
+    /// selector, against the host's tree after the guest's turn: a list
+    /// that reuses its rows gives a row's node to another item, and the
+    /// mount must not go with it. The turn rewrote no list a mount is in,
+    /// or the mount would be out of it already, so the ops go in front of
+    /// the turn's own. The mount is created again under the node its
+    /// selector finds now.
+    fn strays(&mut self) -> Vec<NodeOp> {
+        let mut ops = Vec::new();
+        let mut gone = Vec::new();
+        let view = select::View::new(&self.mirror);
+        for m in &self.work.mounts {
+            if !self.created.contains(&m.root) {
+                continue;
+            }
+            let Some(parent) = view.parent(m.root).filter(|p| !view.matches(*p, &m.under)) else {
+                continue;
+            };
+            ops.append(&mut self.take_out(&view, m, parent));
+            gone.push(m.root);
+        }
+        for root in gone {
+            self.created.remove(&root);
+        }
+        self.mirror.apply(&Turn { ops: ops.clone() });
+        ops
+    }
+
     /// The ops that take out the mounts whose parent `turn` deletes, against
     /// the host's tree before the turn: each root out of its parent's
     /// children, then its nodes removed. The mount is created again the next
@@ -1235,25 +1288,7 @@ impl Engine {
             let Some(parent) = view.parent(m.root).filter(|p| deleted.contains(p)) else {
                 continue;
             };
-            let children = view
-                .children(parent)
-                .iter()
-                .copied()
-                .filter(|c| *c != m.root)
-                .collect();
-            ops.push(NodeOp::Children {
-                node: parent,
-                children,
-            });
-            let nodes: Vec<NodeId> = m
-                .nodes
-                .iter()
-                .filter(|n| self.mirror.node(n.id).is_some())
-                .map(|n| n.id)
-                .collect();
-            if !nodes.is_empty() {
-                ops.push(NodeOp::Delete { nodes });
-            }
+            ops.append(&mut self.take_out(&view, m, parent));
             gone.push(m.root);
         }
         for root in gone {
@@ -1266,7 +1301,7 @@ impl Engine {
     /// The mounts and the cells rekindle writes: the ops to put in front of
     /// the turn and after it.
     fn inject(&mut self, turn: &mut Turn) -> (Vec<NodeOp>, Vec<NodeOp>) {
-        let mut front = Vec::new();
+        let mut front = self.strays();
         let mut back = Vec::new();
         let mut writes = Vec::new();
         for i in 0..self.work.mounts.len() {
