@@ -1,0 +1,571 @@
+//! Loading the host into a client whose own loader never maps a shim.
+//!
+//! The side-load path ([`crate::launch`]) relies on the client resolving
+//! `dwmapi` from beside its exe. A client built with `DependentLoadFlags`
+//! `0x800` resolves every import from `System32`, so a `dwmapi.dll` beside it
+//! is never mapped and rekindle would never load. [`prefers_system32_only`]
+//! reads that flag out of the client's own PE, and [`crate::state::LoadMode`]
+//! records it at install.
+//!
+//! For such a client the launcher is in the launch path. It starts the client
+//! itself, suspended, writes the host's path into it, and queues
+//! `LoadLibraryW` on the main thread before the client's code runs
+//! ([`start`]). The host's own initializer does the rest. There is no shim
+//! beside the client, and nothing to place.
+//!
+//! - [`open`] starts the client with the host loaded, for the user.
+//! - [`check`] does the same off the desktop, reads the host's one-line
+//!   report through the handshake file ([`rekindle_install::env::HANDSHAKE`]),
+//!   and ends the client, so a version can be proven before it is kept, the
+//!   way the shim's check does.
+//! - If the host cannot be loaded at all, the caller starts the client stock
+//!   (no host, no plugins): a bad version never keeps the user from opening
+//!   the client.
+
+use std::path::Path;
+
+use rekindle_install::HOST_DLL;
+
+/// The flag in a client's PE that makes its loader resolve imports only from
+/// `System32` (`IMAGE_DEPENDENT_LOAD_FLAG_SYSTEM32`).
+pub const SYSTEM32_ONLY: u16 = 0x0800;
+
+/// Read `client`'s `DependentLoadFlags`, or `None` if it has no load config or
+/// can't be read as a PE.
+pub fn dependent_load_flags_of(client: &Path) -> Option<u16> {
+    let bytes = std::fs::read(client).ok()?;
+    dependent_load_flags(&bytes)
+}
+
+/// Whether `client`'s loader resolves imports only from `System32`, so a shim
+/// beside it would never be mapped. A client that can't be read is assumed
+/// not to (the shim path is the safe default).
+pub fn prefers_system32_only(client: &Path) -> bool {
+    dependent_load_flags_of(client).is_some_and(|f| f & SYSTEM32_ONLY != 0)
+}
+
+/// `DependentLoadFlags` from a PE image's bytes, or `None` if the image has no
+/// load-config directory or is malformed. Parses just enough of the headers to
+/// reach `IMAGE_LOAD_CONFIG_DIRECTORY64::DependentLoadFlags`.
+pub fn dependent_load_flags(bytes: &[u8]) -> Option<u16> {
+    // Data directory 10 is the load config.
+    const LOAD_CONFIG: usize = 10;
+    let u16_at = |o: usize| {
+        bytes
+            .get(o..o + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    let u32_at = |o: usize| {
+        bytes
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    if u16_at(0)? != 0x5a4d {
+        return None; // not "MZ"
+    }
+    let pe = u32_at(0x3c)?;
+    if bytes.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let file_header = pe + 4;
+    let sections = u16_at(file_header + 2)? as usize;
+    let opt_size = u16_at(file_header + 16)? as usize;
+    let opt = file_header + 20;
+    // PE32+ (0x20b) puts the data directories at optional-header offset 0x70;
+    // PE32 (0x10b) at 0x60. Only the 64-bit client matters here.
+    let (dir_base, load_cfg_width) = match u16_at(opt)? {
+        0x20b => (0x70, 0x50usize),
+        0x10b => (0x60, 0x40usize),
+        _ => return None,
+    };
+    let num_dirs = u32_at(opt + dir_base - 4)?;
+    if num_dirs <= LOAD_CONFIG {
+        return None;
+    }
+    let entry = opt + dir_base + LOAD_CONFIG * 8;
+    let cfg_rva = u32_at(entry)?;
+    let cfg_size = u32_at(entry + 4)?;
+    if cfg_rva == 0 || cfg_size == 0 {
+        return None;
+    }
+    // The section table follows the optional header.
+    let section_table = opt + opt_size;
+    let cfg_off = rva_to_offset(bytes, cfg_rva, section_table, sections)?;
+    // DependentLoadFlags sits at 0x4e in the 64-bit load config, 0x4a in the
+    // 32-bit one. Its own `Size` field (the first DWORD) must reach it.
+    let (flags_off, min_size) = if load_cfg_width == 0x50 {
+        (0x4e, 0x50)
+    } else {
+        (0x4a, 0x4c)
+    };
+    let size = u32_at(cfg_off)?;
+    if size < min_size {
+        return Some(0);
+    }
+    u16_at(cfg_off + flags_off)
+}
+
+/// Map an image RVA to a file offset through the section headers.
+fn rva_to_offset(bytes: &[u8], rva: usize, section_table: usize, sections: usize) -> Option<usize> {
+    for i in 0..sections {
+        let h = section_table + i * 40;
+        let virt_size = u32_le(bytes, h + 8)?;
+        let virt_addr = u32_le(bytes, h + 12)?;
+        let raw_size = u32_le(bytes, h + 16)?;
+        let raw_ptr = u32_le(bytes, h + 20)?;
+        let span = virt_size.max(raw_size);
+        if rva >= virt_addr && rva < virt_addr + span {
+            return Some(raw_ptr + (rva - virt_addr));
+        }
+    }
+    None
+}
+
+fn u32_le(bytes: &[u8], o: usize) -> Option<usize> {
+    bytes
+        .get(o..o + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+
+/// The host library in a version's folder, the file [`start`] loads. The same
+/// name the shim loads, so one bundle serves both paths.
+pub fn host_in(version_dir: &Path) -> std::path::PathBuf {
+    version_dir.join(HOST_DLL)
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn a_non_pe_has_no_flags() {
+        assert_eq!(dependent_load_flags(b"not a PE at all"), None);
+        assert_eq!(dependent_load_flags(&[]), None);
+    }
+
+    /// Build a minimal 64-bit PE with one section and a load-config directory
+    /// whose `DependentLoadFlags` is `flags`, and a `Size` of `cfg_size`.
+    fn minimal_pe(flags: u16, cfg_size: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 0x500];
+        let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        b[0..2].copy_from_slice(b"MZ");
+        put32(&mut b, 0x3c, 0x80); // e_lfanew
+        b[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // File header at 0x84.
+        put16(&mut b, 0x86, 1); // NumberOfSections
+        put16(&mut b, 0x94, 0xc8); // SizeOfOptionalHeader (fixed + 11 data dirs)
+        // Optional header at 0x98.
+        put16(&mut b, 0x98, 0x20b); // PE32+
+        put32(&mut b, 0x98 + 0x6c, 11); // NumberOfRvaAndSizes
+        // Data directory 10 (load config) at 0x98 + 0x70 + 10*8.
+        let entry = 0x98 + 0x70 + 10 * 8;
+        put32(&mut b, entry, 0x1000); // VirtualAddress
+        put32(&mut b, entry + 4, 0x50); // Size of the directory entry
+        // Section table at 0x98 + 0xc8 = 0x160.
+        let sec = 0x160;
+        put32(&mut b, sec + 8, 0x1000); // VirtualSize
+        put32(&mut b, sec + 12, 0x1000); // VirtualAddress
+        put32(&mut b, sec + 16, 0x1000); // SizeOfRawData
+        put32(&mut b, sec + 20, 0x400); // PointerToRawData
+        // Load config at file 0x400 (rva 0x1000).
+        put32(&mut b, 0x400, cfg_size); // its own Size
+        put16(&mut b, 0x400 + 0x4e, flags); // DependentLoadFlags
+        b
+    }
+
+    #[test]
+    fn a_system32_only_image_is_read_from_its_load_config() {
+        let b = minimal_pe(SYSTEM32_ONLY, 0x50);
+        assert_eq!(dependent_load_flags(&b), Some(SYSTEM32_ONLY));
+        assert_eq!(dependent_load_flags(&minimal_pe(0, 0x50)), Some(0));
+    }
+
+    #[test]
+    fn a_load_config_too_small_for_the_field_reads_zero() {
+        // The flag sits at 0x4e; a directory whose `Size` doesn't reach it has
+        // no flag set.
+        assert_eq!(
+            dependent_load_flags(&minimal_pe(SYSTEM32_ONLY, 0x40)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    #[ignore = "reads the disposable test client named by REKINDLE_DESKTOP_EXE"]
+    fn the_desktop_client_resolves_from_system32_only() {
+        let exe = std::env::var("REKINDLE_DESKTOP_EXE").expect("REKINDLE_DESKTOP_EXE");
+        let flags = dependent_load_flags_of(Path::new(&exe)).expect("a load config");
+        assert_eq!(flags & SYSTEM32_ONLY, SYSTEM32_ONLY, "flags {flags:#x}");
+        assert!(prefers_system32_only(Path::new(&exe)));
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::{OsStr, OsString, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result, bail};
+    use rekindle_install::{env, healthy};
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAllocEx,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetExitCodeProcess,
+        PROCESS_INFORMATION, QueueUserAPC, ResumeThread, STARTF_USESHOWWINDOW, STARTUPINFOW,
+        TerminateProcess, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible,
+        SM_CXVIRTUALSCREEN, SM_XVIRTUALSCREEN, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    use super::host_in;
+    use crate::launch::Verdict;
+
+    const STILL_ACTIVE: u32 = 259;
+
+    /// How long [`check`] waits for the host's report before calling it a
+    /// no-report. A cached resolve reports in well under a second; a cold one
+    /// on this client can take most of this.
+    const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+
+    /// Where the window opens.
+    #[derive(Clone, Copy)]
+    pub enum Show {
+        /// Behind the user's windows, without focus. The normal launch.
+        NoActivate,
+        /// Minimized and unfocused.
+        Minimized,
+    }
+
+    /// A client the launcher started with the host loaded. Closing it closes
+    /// the handles; [`Injected::end`] ends the client first.
+    pub struct Injected {
+        process: HANDLE,
+        thread: HANDLE,
+        pid: u32,
+    }
+
+    impl Injected {
+        pub fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        /// Whether the client is still running.
+        fn running(&self) -> bool {
+            let mut code = 0u32;
+            // SAFETY: `self.process` is a live process handle; `code` is a
+            // local the call fills.
+            unsafe { GetExitCodeProcess(self.process, &raw mut code) };
+            code == STILL_ACTIVE
+        }
+
+        /// End the client (the check's client is ours to close).
+        pub fn end(&self) {
+            // SAFETY: `self.process` is a live process handle; ending a process
+            // that has already exited is a no-op.
+            unsafe {
+                TerminateProcess(self.process, 0);
+                WaitForSingleObject(self.process, 2000);
+            }
+        }
+    }
+
+    impl Drop for Injected {
+        fn drop(&mut self) {
+            // SAFETY: both handles were opened by `CreateProcessW` and are
+            // closed once, here.
+            unsafe {
+                CloseHandle(self.thread);
+                CloseHandle(self.process);
+            }
+        }
+    }
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// The current environment with `overrides` applied, as a
+    /// `CREATE_UNICODE_ENVIRONMENT` block (double-NUL terminated). Building it
+    /// explicitly keeps the launcher's own environment clean across the
+    /// several candidates a check tries.
+    fn environment_block(overrides: &[(&str, &OsStr)]) -> Vec<u16> {
+        let mut vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        for (k, v) in overrides {
+            // Variable names are ASCII and compare case-insensitively.
+            vars.retain(|(existing, _)| !existing.to_string_lossy().eq_ignore_ascii_case(k));
+            vars.push((OsString::from(k), v.to_os_string()));
+        }
+        let mut block = Vec::new();
+        for (k, v) in vars {
+            block.extend(k.encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(v.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    /// Start `client` with `host` loaded into it before its own code runs, and
+    /// `overrides` in its environment. The host's initializer starts the rest.
+    pub fn start(
+        client: &Path,
+        host: &Path,
+        overrides: &[(&str, &OsStr)],
+        show: Show,
+    ) -> Result<Injected> {
+        if !host.is_file() {
+            bail!("the host {} is not in the version's folder", host.display());
+        }
+        let exe_w = wide(client.as_os_str());
+        let mut cmd_w = exe_w.clone();
+        let dir_w = client.parent().map(|d| wide(d.as_os_str()));
+        let host_w = wide(host.as_os_str());
+        let mut block = environment_block(overrides);
+
+        let show = match show {
+            Show::NoActivate => SW_SHOWNOACTIVATE,
+            Show::Minimized => SW_SHOWMINNOACTIVE,
+        };
+        // SAFETY: `STARTUPINFOW` and `PROCESS_INFORMATION` are plain C structs
+        // that an all-zero value is a valid, empty instance of.
+        let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        si.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(0);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = show as u16;
+        // SAFETY: as above.
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let dir_ptr = dir_w.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+
+        // SAFETY: the client is started suspended, the host's path is written
+        // into a buffer the client owns, `LoadLibraryW` is queued on its main
+        // thread, and only then is the thread resumed. The handles are closed
+        // on drop. On any failure the half-started client is ended. Every
+        // pointer argument is a local that outlives the call.
+        unsafe {
+            let ok = CreateProcessW(
+                exe_w.as_ptr(),
+                cmd_w.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                FALSE,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                block.as_mut_ptr().cast::<c_void>(),
+                dir_ptr,
+                &raw const si,
+                &raw mut pi,
+            );
+            if ok == 0 {
+                return Err(last_error()).with_context(|| format!("starting {}", client.display()));
+            }
+            let injected = Injected {
+                process: pi.hProcess,
+                thread: pi.hThread,
+                pid: pi.dwProcessId,
+            };
+            if let Err(e) = queue_load(pi.hProcess, pi.hThread, &host_w) {
+                injected.end();
+                return Err(e);
+            }
+            if ResumeThread(pi.hThread) == u32::MAX {
+                let e = last_error();
+                injected.end();
+                return Err(e).context("resuming the client");
+            }
+            Ok(injected)
+        }
+    }
+
+    /// Write `host_w` into the suspended process and queue `LoadLibraryW` on
+    /// its main thread.
+    unsafe fn queue_load(process: HANDLE, thread: HANDLE, host_w: &[u16]) -> Result<()> {
+        let bytes = host_w.len() * 2;
+        // SAFETY: `process` is a live, suspended process handle.
+        let remote = unsafe {
+            VirtualAllocEx(
+                process,
+                std::ptr::null(),
+                bytes,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        if remote.is_null() {
+            return Err(last_error()).context("reserving memory in the client");
+        }
+        let mut written = 0usize;
+        // SAFETY: `remote` holds `bytes` writable bytes in the client, and
+        // `host_w` holds `bytes` to copy; `written` is a local the call fills.
+        let wrote = unsafe {
+            WriteProcessMemory(
+                process,
+                remote,
+                host_w.as_ptr().cast::<c_void>(),
+                bytes,
+                &raw mut written,
+            )
+        };
+        if wrote == 0 || written != bytes {
+            return Err(last_error()).context("writing the host's path into the client");
+        }
+        // SAFETY: kernel32 is always loaded; the name is NUL-terminated.
+        let kernel = unsafe { LoadLibraryW(wide(OsStr::new("kernel32.dll")).as_ptr()) };
+        // SAFETY: `kernel` is kernel32's module handle; the name is a valid C
+        // string.
+        let load = unsafe { GetProcAddress(kernel, c"LoadLibraryW".as_ptr().cast()) };
+        let Some(load) = load else {
+            bail!("LoadLibraryW not found in kernel32");
+        };
+        // SAFETY: `LoadLibraryW` takes one pointer argument, which the APC
+        // passes as the remote path pointer; both are pointer-sized.
+        let apc = unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(usize),
+            >(load)
+        };
+        // SAFETY: `thread` is the client's suspended main thread; `remote` is
+        // the path buffer written above, passed to the queued `LoadLibraryW`.
+        if unsafe { QueueUserAPC(Some(apc), thread, remote as usize) } == 0 {
+            return Err(last_error()).context("queuing LoadLibraryW in the client");
+        }
+        Ok(())
+    }
+
+    /// Start `client` with the host of `version_dir`, for the user. The client
+    /// is left running.
+    pub fn open(client: &Path, version_dir: &Path) -> Result<()> {
+        let overrides = [
+            (env::INSTALLED, OsStr::new("1")),
+            ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
+        ];
+        let _ = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
+        Ok(())
+    }
+
+    /// Start `client` with the host of `version_dir` off the desktop, read the
+    /// host's one-line report, and end the client. Nothing is left running.
+    pub fn check(client: &Path, version_dir: &Path) -> Verdict {
+        match run_check(client, version_dir) {
+            Ok(report) => match healthy(&report) {
+                Ok(()) => Verdict::Up(report),
+                Err(e) => Verdict::Refused(format!("{e:#}")),
+            },
+            Err(e) => Verdict::NoReport(format!("{e:#}")),
+        }
+    }
+
+    fn run_check(client: &Path, version_dir: &Path) -> Result<String> {
+        let handshake = crate::launch::temp_path("inject-handshake");
+        let home = crate::launch::temp_path("inject-home");
+        std::fs::create_dir_all(&home).ok();
+        let overrides = [
+            (env::HANDSHAKE, handshake.as_os_str()),
+            ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
+            // An empty home, so the check loads none of the user's plugins.
+            ("REKINDLE_HOME", home.as_os_str()),
+        ];
+        let injected = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
+
+        let start = Instant::now();
+        let out = loop {
+            // Keep the check window off every monitor while it is up.
+            move_offscreen(injected.pid());
+            if let Ok(text) = std::fs::read_to_string(&handshake)
+                && !text.trim().is_empty()
+            {
+                break Ok(text);
+            }
+            if !injected.running() {
+                break Err(anyhow::anyhow!("the client ended before rekindle reported"));
+            }
+            if start.elapsed() >= CHECK_TIMEOUT {
+                break Err(anyhow::anyhow!(
+                    "rekindle didn't report within {CHECK_TIMEOUT:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        injected.end();
+        let _ = std::fs::remove_file(&handshake);
+        let _ = std::fs::remove_dir_all(&home);
+        out.map(|t| t.trim().to_string())
+            .map_err(|e| anyhow::anyhow!("{e} ({:.1} s)", start.elapsed().as_secs_f32()))
+    }
+
+    /// Move every visible top-level window of `pid` off the left of the
+    /// virtual screen, without activating it. Idempotent: a window already off
+    /// screen is moved to the same place. Honors the rule that no test client
+    /// lights up the user's monitors.
+    fn move_offscreen(pid: u32) {
+        struct Ctx {
+            pid: u32,
+            x: i32,
+        }
+        unsafe extern "system" fn each(hwnd: *mut c_void, lparam: isize) -> i32 {
+            // SAFETY: `lparam` is the `&Ctx` the `EnumWindows` call below
+            // passed, valid for the duration of the enumeration.
+            let ctx = unsafe { &*(lparam as *const Ctx) };
+            let mut owner = 0u32;
+            // SAFETY: `hwnd` is a window handle the enumeration gave; `owner`
+            // is a local the call fills.
+            unsafe { GetWindowThreadProcessId(hwnd, &raw mut owner) };
+            // SAFETY: `hwnd` is a valid window handle.
+            if owner == ctx.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+                // SAFETY: as above; the flags leave the size and Z-order alone
+                // and don't activate the window.
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        ctx.x,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                }
+            }
+            1 // keep enumerating
+        }
+        // SAFETY: the metric indices are valid; the call returns a coordinate.
+        let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        // SAFETY: as above.
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let ctx = Ctx {
+            pid,
+            x: left - width - 2000,
+        };
+        let ctx_ptr: *const Ctx = &raw const ctx;
+        // SAFETY: `each` reads `lparam` back as `&Ctx`, and `ctx` outlives the
+        // synchronous enumeration.
+        unsafe { EnumWindows(Some(each), ctx_ptr as isize) };
+    }
+
+    fn last_error() -> anyhow::Error {
+        anyhow::Error::new(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+pub use imp::{Injected, Show, check, open, start};
+
+#[cfg(not(windows))]
+pub fn open(_client: &Path, _version_dir: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("loading the host by injection is only available on Windows")
+}
+
+#[cfg(not(windows))]
+pub fn check(_client: &Path, _version_dir: &Path) -> crate::launch::Verdict {
+    crate::launch::Verdict::NoReport("injection is only available on Windows".into())
+}

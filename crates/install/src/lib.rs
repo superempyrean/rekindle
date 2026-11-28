@@ -128,6 +128,39 @@ pub struct State {
     /// the host reports whether it came up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trying: Option<String>,
+    /// How rekindle gets into this client ([`LoadMode`]). Recorded at install
+    /// from the client's own loader flags.
+    #[serde(default, skip_serializing_if = "LoadMode::is_default")]
+    pub mode: LoadMode,
+}
+
+/// How rekindle gets into the client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoadMode {
+    /// A `dwmapi.dll` shim beside the client, which the client's own loader
+    /// maps on each launch. The client is not in a launcher's hands.
+    #[default]
+    Shim,
+    /// The launcher starts the client and loads the host into it. For a client
+    /// whose loader resolves imports only from `System32`
+    /// (`DependentLoadFlags` `0x800`), so a shim beside the exe is never
+    /// mapped. The launcher is in the launch path, which is why an installed
+    /// `inject` client gets a shortcut.
+    Inject,
+}
+
+impl LoadMode {
+    /// For `skip_serializing_if`: the default ([`LoadMode::Shim`]) is left out
+    /// of `state.json`, so an install written before this field reads back the
+    /// same. `serde` calls it by reference, so `&self` is required here.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde skip_serializing_if calls it by reference"
+    )]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn one() -> u32 {

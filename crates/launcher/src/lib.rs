@@ -23,6 +23,7 @@
 //! `rekindle.exe` or `rekindle.exe --update` runs. No service, no
 //! auto-start, no background process of our own.
 
+pub mod inject;
 pub mod install;
 pub mod launch;
 pub mod payload;
@@ -37,14 +38,99 @@ pub mod state {
 }
 pub use rekindle_release::update;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use launch::Verdict;
-use state::{Install, State};
+use state::{Install, LoadMode, State};
 
 /// This program's version. The release channel's `launcher` listing names
 /// a newer one to replace it with (`update::launcher`).
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How rekindle should load into `client`: by injection if the client's own
+/// loader resolves imports only from `System32` (so a shim beside it is never
+/// mapped), else by the side-load shim. `REKINDLE_LOAD_MODE` (`inject` or
+/// `shim`) overrides the detection, for tests.
+pub fn mode_for(client: &Path) -> LoadMode {
+    match std::env::var("REKINDLE_LOAD_MODE").as_deref() {
+        Ok("inject") => return LoadMode::Inject,
+        Ok("shim") => return LoadMode::Shim,
+        _ => {}
+    }
+    if inject::prefers_system32_only(client) {
+        LoadMode::Inject
+    } else {
+        LoadMode::Shim
+    }
+}
+
+/// Open the client for the user, with rekindle loaded the way this install
+/// records ([`LoadMode`]).
+///
+/// In shim mode the shim is already beside the client, so this is a plain
+/// launch. In inject mode the launcher starts the client and loads the best
+/// installed host into it; a host that won't load falls back to opening the
+/// client stock (no plugins), so rekindle never keeps the client from
+/// starting.
+pub fn open_client(install: &Install, client: &Path) -> anyhow::Result<()> {
+    let state = install.state()?;
+    match state.mode {
+        LoadMode::Shim => launch::open(client),
+        LoadMode::Inject => {
+            // Bad versions are already out of `candidates`; take the best one
+            // whose host is on disk.
+            let dir = state
+                .candidates()
+                .into_iter()
+                .map(|v| install.version_dir(&v))
+                .find(|d| inject::host_in(d).is_file());
+            let Some(dir) = dir else {
+                install.log("no installed version to load; opening the client without plugins");
+                return launch::open(client);
+            };
+            match inject::open(client, &dir) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    install.log(&format!(
+                        "the host didn't load ({e:#}); opening {} without plugins",
+                        client.display()
+                    ));
+                    launch::open(client)
+                }
+            }
+        }
+    }
+}
+
+/// The Start Menu shortcut that opens the client through rekindle, placed
+/// when rekindle loads by injection. `None` where there is no Start Menu.
+pub fn shortcut_path() -> Option<PathBuf> {
+    win::start_menu_programs().map(|p| p.join("rekindle.lnk"))
+}
+
+/// Put the Start Menu shortcut that opens the client through rekindle. The
+/// shortcut runs the installed `rekindle.exe` with no arguments, which opens
+/// the client with the host loaded. Its icon is the client's, so it looks
+/// like the client it opens.
+pub fn place_shortcut(install: &Install, client: &Path) -> anyhow::Result<()> {
+    let Some(link) = shortcut_path() else {
+        return Ok(());
+    };
+    win::create_shortcut(
+        &link,
+        &install.exe(),
+        "",
+        &format!("Open {} with rekindle", ui::CLIENT),
+        client,
+    )
+}
+
+/// Remove the Start Menu shortcut, if it is there.
+pub fn remove_shortcut() {
+    if let Some(link) = shortcut_path() {
+        let _ = std::fs::remove_file(link);
+    }
+}
 
 /// A version that didn't come up this time.
 #[derive(Debug)]
@@ -77,11 +163,18 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
         placed: None,
         failures: Vec::new(),
     };
+    let mode = state.mode;
     for v in state.candidates() {
         let version_dir = install.version_dir(&v);
-        let check = || match launch::place(client, &version_dir) {
-            Ok(()) => launch::check(client, &version_dir),
-            Err(e) => Verdict::NoReport(format!("{e:#}")),
+        // Shim: copy the shim beside the client, then run the client through
+        // it. Inject: nothing is placed; the launcher starts the client and
+        // loads the host into it.
+        let check = || match mode {
+            LoadMode::Shim => match launch::place(client, &version_dir) {
+                Ok(()) => launch::check(client, &version_dir),
+                Err(e) => Verdict::NoReport(format!("{e:#}")),
+            },
+            LoadMode::Inject => inject::check(client, &version_dir),
         };
         let mut verdict = check();
         if let Verdict::NoReport(why) = &verdict {
@@ -114,10 +207,10 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
             marked_bad,
         });
     }
-    if out.placed.is_none() {
+    if out.placed.is_none() && mode == LoadMode::Shim {
         // Nothing came up: leave the client stock rather than a half-placed
         // shim (the shim would fail safe anyway, but a clean directory is
-        // clearer).
+        // clearer). In inject mode nothing was placed beside the client.
         let _ = launch::unplace(client);
     }
     out

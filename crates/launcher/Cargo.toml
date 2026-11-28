@@ -26,6 +26,17 @@ rekindle-install = { workspace = true }
 # The setup window. Windows only, like the launcher's installing.
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+# Loading the host into a client whose loader won't map a shim: a suspended
+# process and a queued `LoadLibraryW` (`inject.rs`).
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true

@@ -80,8 +80,21 @@ pub fn install(s: &Setup) -> Result<State> {
         state.pending = Some(v);
     }
     state.client = Some(s.client.to_path_buf());
+    // How rekindle gets into this client: a shim beside it, or injected by the
+    // launcher when the client's loader never maps one.
+    state.mode = crate::mode_for(s.client);
     s.install.save(&state)?;
     s.install.gc(&state);
+
+    // An injected client has no shim of its own to map rekindle, so the
+    // launcher is in the launch path: the user opens the client through
+    // rekindle's shortcut.
+    if state.mode == crate::state::LoadMode::Inject
+        && let Err(e) = crate::place_shortcut(s.install, s.client)
+    {
+        s.install
+            .log(&format!("couldn't place the shortcut: {e:#}"));
+    }
 
     if let Some(key) = s.uninstall_key {
         let size: u64 = s
@@ -113,6 +126,10 @@ pub fn uninstall(install: &Install, uninstall_key: Option<&str>) -> Result<()> {
     if let Some(client) = &state.client {
         let _ = launch::unplace(client);
     }
+    // The injected path leaves a shortcut and, if the user turned it on, a
+    // "run at login" value. Both go here.
+    crate::remove_shortcut();
+    let _ = win::set_run_on_login(false, "");
     if let Some(key) = uninstall_key {
         win::remove_uninstall_entry(key);
     }

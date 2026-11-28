@@ -8,12 +8,15 @@
 //! - no arguments, installed: open the client (the shim is already beside
 //!   it). A window shows only if the client can't be opened.
 //! - `--uninstall`: what Settings › Apps runs (the uninstall window).
-//! - `--check [--client <exe>] [--framework <dir>]`: place a version beside
-//!   the client, run the client off the desktop through the shim, report
-//!   whether rekindle comes up, and end it (no window).
+//! - `--check [--client <exe>] [--framework <dir>] [--inject|--shim]`: run the
+//!   client off the desktop with a version's host (placed beside it as a shim,
+//!   or loaded into the client by injection for a client whose loader won't map
+//!   a shim), report whether rekindle comes up, and end it (no window).
 //! - `--update`: check the release channel, download a newer rekindle and a
 //!   newer `rekindle.exe`, and place the best version that comes up beside
 //!   the client.
+//! - `--start-on-login [on|off]`: for the injected path, where rekindle opens
+//!   the client, turn opening the client at login on or off (or print it).
 //! - `--version`: print `rekindle-launcher <version>`.
 //! - `--pack --dir <files> --version <v> --out <setup.exe>`: the release
 //!   step: append rekindle's files to this program.
@@ -31,7 +34,7 @@ use anyhow::{Context, Result, bail};
 use rekindle_launcher::install::{self, Setup};
 use rekindle_launcher::launch;
 use rekindle_launcher::payload::{self, Bundle};
-use rekindle_launcher::state::Install;
+use rekindle_launcher::state::{self, Install};
 #[cfg(windows)]
 use rekindle_launcher::ui::Outcome;
 use rekindle_launcher::ui::{CLIENT, Job, Model};
@@ -106,6 +109,7 @@ fn run(args: &[String]) -> Result<()> {
         Some("--uninstall") => uninstall_flow(&install),
         Some("--check") => check_flow(&install, &args[1..]),
         Some("--update") => update_flow(&install),
+        Some("--start-on-login") => start_on_login_flow(&install, &args[1..]),
         Some("--version") => {
             println!("rekindle-launcher {}", rekindle_launcher::LAUNCHER_VERSION);
             Ok(())
@@ -223,7 +227,7 @@ impl Real {
                     Some(c) => c,
                     None => find_client(install)?,
                 };
-                launch::open(&client)?;
+                rekindle_launcher::open_client(install, &client)?;
                 Ok(None)
             }
             Job::Uninstall { delete_plugins } => {
@@ -314,7 +318,7 @@ fn setup_dialogs(install: &Install, exe: &[u8], bundle: &Bundle) -> Result<()> {
                 false,
             );
             if open == Answer::Yes {
-                launch::open(&client)?;
+                rekindle_launcher::open_client(install, &client)?;
             }
         }
         Some(why) => {
@@ -335,7 +339,8 @@ fn setup_dialogs(install: &Install, exe: &[u8], bundle: &Bundle) -> Result<()> {
 /// of the client loads.
 fn launch_flow(install: &Install) -> Result<()> {
     let client = find_client(install)?;
-    launch::open(&client).with_context(|| format!("opening {CLIENT}"))?;
+    rekindle_launcher::open_client(install, &client)
+        .with_context(|| format!("opening {CLIENT}"))?;
     if let Err(e) = check_for_update(install) {
         install.log(&format!("{e:#}"));
     }
@@ -377,6 +382,30 @@ fn update_flow(install: &Install) -> Result<()> {
         None => println!("rekindle-launcher: placed beside {}", client.display()),
         Some(why) => println!("rekindle-launcher: no version came up ({why}); {CLIENT} runs stock"),
     }
+    Ok(())
+}
+
+/// Turn starting the client at login on or off (the injected path, where
+/// rekindle is what opens the client). With no argument, print the current
+/// setting.
+fn start_on_login_flow(install: &Install, args: &[String]) -> Result<()> {
+    let on = match args.first().map(String::as_str) {
+        Some("on") => true,
+        Some("off") => false,
+        None => {
+            println!(
+                "start on login: {}",
+                if win::runs_on_login() { "on" } else { "off" }
+            );
+            return Ok(());
+        }
+        Some(other) => bail!("expected `on` or `off`, got `{other}`"),
+    };
+    win::set_run_on_login(on, &format!("\"{}\"", install.exe().display()))?;
+    println!(
+        "rekindle-launcher: start on login turned {}",
+        if on { "on" } else { "off" }
+    );
     Ok(())
 }
 
@@ -430,19 +459,41 @@ fn check_flow(install: &Install, args: &[String]) -> Result<()> {
             .client
             .context("no client recorded; pass --client <exe>")?,
     };
+    // The check runs in the mode the install records, unless `--inject` or
+    // `--shim` forces one (the test client is reached by injection).
+    let forced = if args.iter().any(|a| a == "--inject") {
+        Some(state::LoadMode::Inject)
+    } else if args.iter().any(|a| a == "--shim") {
+        Some(state::LoadMode::Shim)
+    } else {
+        None
+    };
     if let Some(dir) = flag(args, "--framework") {
-        launch::place(&client, Path::new(dir))
-            .with_context(|| format!("placing {dir} beside the client"))?;
-        return match launch::check(&client, Path::new(dir)) {
+        let dir = Path::new(dir);
+        let mode = forced.unwrap_or_else(|| rekindle_launcher::mode_for(&client));
+        let verdict = match mode {
+            state::LoadMode::Shim => match launch::place(&client, dir) {
+                Ok(()) => launch::check(&client, dir),
+                Err(e) => launch::Verdict::NoReport(format!("{e:#}")),
+            },
+            state::LoadMode::Inject => rekindle_launcher::inject::check(&client, dir),
+        };
+        return match verdict {
             launch::Verdict::Up(report) => {
                 println!("{report}");
-                println!("rekindle-launcher: ok, rekindle comes up from {dir}");
+                println!(
+                    "rekindle-launcher: ok, rekindle comes up from {}",
+                    dir.display()
+                );
                 Ok(())
             }
             launch::Verdict::Refused(why) | launch::Verdict::NoReport(why) => bail!("{why}"),
         };
     }
     let mut state = install.state()?;
+    if let Some(mode) = forced {
+        state.mode = mode;
+    }
     let placed = place_best(install, &mut state, &client);
     install.save(&state)?;
     for f in &placed.failures {

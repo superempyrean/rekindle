@@ -49,7 +49,7 @@ mod imp {
     use std::ffi::c_void;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    use anyhow::bail;
+    use anyhow::{Context, bail};
 
     type Hkey = *mut c_void;
     /// A COM interface pointer: a pointer to the object's vtable pointer.
@@ -96,6 +96,10 @@ mod imp {
         0x11d2,
         [0x9d, 0xea, 0x00, 0xc0, 0x4f, 0xb1, 0x61, 0x62],
     );
+    const CLSID_SHELL_LINK: Guid = Guid(0x0002_1401, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+    const IID_ISHELL_LINK_W: Guid = Guid(0x0002_14f9, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+    const IID_IPERSIST_FILE: Guid = Guid(0x0000_010b, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+    const CLSCTX_INPROC_SERVER: u32 = 0x1;
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_LOCAL_SERVER: u32 = 0x4;
@@ -174,6 +178,15 @@ mod imp {
         fn RegCloseKey(key: Hkey) -> i32;
         fn RegDeleteTreeW(key: Hkey, sub: *const u16) -> i32;
         fn RegOpenKeyExW(key: Hkey, sub: *const u16, opts: u32, sam: u32, out: *mut Hkey) -> i32;
+        fn RegDeleteValueW(key: Hkey, name: *const u16) -> i32;
+        fn RegQueryValueExW(
+            key: Hkey,
+            name: *const u16,
+            r: *mut u32,
+            kind: *mut u32,
+            data: *mut u8,
+            len: *mut u32,
+        ) -> i32;
     }
     #[link(name = "comdlg32")]
     unsafe extern "system" {
@@ -631,6 +644,152 @@ mod imp {
         };
         check(hr, "IShellDispatch2::ShellExecute")
     }
+
+    /// The per-user Start Menu `Programs` folder, where a shortcut goes.
+    pub fn start_menu_programs() -> Option<PathBuf> {
+        std::env::var_os("APPDATA")
+            .filter(|a| !a.is_empty())
+            .map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Start Menu\Programs"))
+    }
+
+    /// Write a `.lnk` shortcut at `link` that runs `target` with `args`, its
+    /// icon taken from `icon` (the target itself, normally). The parent
+    /// directory is created. Used for the client's shortcut when rekindle
+    /// loads by injection and so is in the launch path.
+    pub fn create_shortcut(
+        link: &Path,
+        target: &Path,
+        args: &str,
+        description: &str,
+        icon: &Path,
+    ) -> Result<()> {
+        type SetString = unsafe extern "system" fn(Obj, *const u16) -> i32;
+        type SetIcon = unsafe extern "system" fn(Obj, *const u16, i32) -> i32;
+        type Qi = unsafe extern "system" fn(Obj, *const Guid, *mut Obj) -> i32;
+        type Save = unsafe extern "system" fn(Obj, *const u16, i32) -> i32;
+        // IShellLinkW slots: SetPath 20, SetArguments 11, SetDescription 7,
+        // SetWorkingDirectory 9, SetIconLocation 17. IPersistFile::Save 6.
+        if let Some(parent) = link.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        co_initialize();
+        let shell_link = Com::take("creating a shell link", |out| {
+            // SAFETY: the CLSID and IID are ShellLink's and IShellLinkW's.
+            unsafe {
+                CoCreateInstance(
+                    &CLSID_SHELL_LINK,
+                    std::ptr::null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &IID_ISHELL_LINK_W,
+                    out,
+                )
+            }
+        })?;
+        let target_w = wide(target);
+        let args_w = wide(args);
+        let desc_w = wide(description);
+        let icon_w = wide(icon);
+        let dir_w = wide(target.parent().unwrap_or(Path::new(".")));
+        // SAFETY: each is a documented IShellLinkW slot taking one
+        // NUL-terminated string that outlives the call.
+        unsafe {
+            check(
+                shell_link.method::<SetString>(20)(shell_link.0, target_w.as_ptr()),
+                "IShellLinkW::SetPath",
+            )?;
+            check(
+                shell_link.method::<SetString>(11)(shell_link.0, args_w.as_ptr()),
+                "IShellLinkW::SetArguments",
+            )?;
+            check(
+                shell_link.method::<SetString>(7)(shell_link.0, desc_w.as_ptr()),
+                "IShellLinkW::SetDescription",
+            )?;
+            check(
+                shell_link.method::<SetString>(9)(shell_link.0, dir_w.as_ptr()),
+                "IShellLinkW::SetWorkingDirectory",
+            )?;
+            check(
+                shell_link.method::<SetIcon>(17)(shell_link.0, icon_w.as_ptr(), 0),
+                "IShellLinkW::SetIconLocation",
+            )?;
+        }
+        let persist = Com::take("IPersistFile", |out| {
+            // SAFETY: `QueryInterface` is slot 0 of every interface.
+            unsafe { shell_link.method::<Qi>(0)(shell_link.0, &IID_IPERSIST_FILE, out) }
+        })?;
+        let link_w = wide(link);
+        // SAFETY: `Save` is slot 6 of IPersistFile; `link_w` is a
+        // NUL-terminated path that outlives the call, remembered (TRUE).
+        let hr = unsafe { persist.method::<Save>(6)(persist.0, link_w.as_ptr(), 1) };
+        check(hr, "IPersistFile::Save")
+    }
+
+    /// The per-user "run at login" key.
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// rekindle's value name under it.
+    const RUN_VALUE: &str = "rekindle";
+
+    /// Turn starting the client at login on or off, by writing or removing
+    /// rekindle's value under the per-user `Run` key. `command` is what runs.
+    pub fn set_run_on_login(on: bool, command: &str) -> Result<()> {
+        let sub = wide(RUN_KEY);
+        let mut h: Hkey = std::ptr::null_mut();
+        // SAFETY: `sub` is NUL-terminated and outlives the call; `h` is an
+        // out-pointer, closed below.
+        let rc = unsafe {
+            RegCreateKeyExW(
+                hkcu(),
+                sub.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null_mut(),
+                &raw mut h,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            bail!("opening the Run key failed ({rc})");
+        }
+        let result = if on {
+            set_str(h, RUN_VALUE, command)
+        } else {
+            let name = wide(RUN_VALUE);
+            // SAFETY: `h` is open for writing; a missing value is the goal.
+            unsafe { RegDeleteValueW(h, name.as_ptr()) };
+            Ok(())
+        };
+        // SAFETY: `h` was opened above and is closed once.
+        unsafe { RegCloseKey(h) };
+        result
+    }
+
+    /// Whether rekindle's "run at login" value is set.
+    pub fn runs_on_login() -> bool {
+        let sub = wide(RUN_KEY);
+        let name = wide(RUN_VALUE);
+        let mut h: Hkey = std::ptr::null_mut();
+        // SAFETY: NUL-terminated strings that outlive the calls; `h` closed if
+        // opened; the value's data is not read, only its presence.
+        unsafe {
+            if RegOpenKeyExW(hkcu(), sub.as_ptr(), 0, KEY_READ, &raw mut h) != 0 {
+                return false;
+            }
+            let rc = RegQueryValueExW(
+                h,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            RegCloseKey(h);
+            rc == 0
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -673,6 +832,28 @@ mod other {
 
     pub fn start_through_explorer(_program: &Path, _args: &str, _show: i32) -> Result<()> {
         bail!("Explorer is Windows-only")
+    }
+
+    pub fn start_menu_programs() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn create_shortcut(
+        _link: &Path,
+        _target: &Path,
+        _args: &str,
+        _description: &str,
+        _icon: &Path,
+    ) -> Result<()> {
+        bail!("shortcuts are Windows-only")
+    }
+
+    pub fn set_run_on_login(_on: bool, _command: &str) -> Result<()> {
+        bail!("the Run key is Windows-only")
+    }
+
+    pub fn runs_on_login() -> bool {
+        false
     }
 }
 
