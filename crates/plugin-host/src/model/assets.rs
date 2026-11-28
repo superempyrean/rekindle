@@ -128,9 +128,12 @@ pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &
     match (platform, kind) {
         (Some(Platform::Preview), _)
         | (Some(Platform::Desktop), AssetKind::Icons | AssetKind::Sounds | AssetKind::Fonts)
-        | (Some(Platform::Android | Platform::Ios), AssetKind::Background | AssetKind::Icons) => {
-            (Support::Full, "")
-        }
+        | (Some(Platform::Android | Platform::Ios), AssetKind::Icons)
+        | (Some(Platform::Ios), AssetKind::Fonts) => (Support::Full, ""),
+        (Some(Platform::Android | Platform::Ios), AssetKind::Background) => (
+            Support::Approximate,
+            "The background image is drawn without its blur.",
+        ),
         (_, AssetKind::Background) => (
             Support::None,
             "The background image isn't drawn on this device yet.",

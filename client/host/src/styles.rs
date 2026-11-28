@@ -294,9 +294,10 @@ pub(crate) fn background(
     under: &Selector,
     uri: &str,
     fit: &str,
+    opacity: f32,
     dim: f32,
 ) -> rekindle_wire_inject::Mount {
-    style::backdrop(under.clone(), BACKDROP_IDS, uri, fit, dim)
+    style::backdrop(under.clone(), BACKDROP_IDS, uri, fit, opacity, dim)
 }
 
 /// What the themes' files make on the phone: the background's mount, the
@@ -376,7 +377,7 @@ pub(crate) fn assets(
             };
             drawn
                 .mounts
-                .push(background(under, &data_uri(image), fit, b.dim));
+                .push(background(under, &data_uri(image), fit, b.opacity, b.dim));
         }
     }
 }

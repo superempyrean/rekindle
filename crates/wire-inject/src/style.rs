@@ -179,10 +179,18 @@ pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
 
 /// A picture behind the client's own nodes: a layer the size of `under`'s
 /// node, put before its first child, holding an image from `uri` (any URI
-/// the platform's image loader takes, a `data:` URI too) and a black
-/// layer over it at `dim` (0 to 1). The ids are `root` and the two after
-/// it. The guest's surfaces over it need translucent fills for it to show.
-pub fn backdrop(under: Selector, root: NodeId, uri: &str, fit: &str, dim: f32) -> Mount {
+/// the platform's image loader takes, a `data:` URI too) at `opacity` and a
+/// black layer over it at `dim` (both 0 to 1). The ids are `root` and the
+/// two after it. The guest's surfaces over it need translucent fills for it
+/// to show.
+pub fn backdrop(
+    under: Selector,
+    root: NodeId,
+    uri: &str,
+    fit: &str,
+    opacity: f32,
+    dim: f32,
+) -> Mount {
     let layer = |id: NodeId, kind: ElementKind, mut extra: Vec<Cell>, children: Vec<NodeId>| {
         let mut cells = vec![
             Cell::new(prop("absolute"), Value::Bool(true)),
@@ -220,6 +228,7 @@ pub fn backdrop(under: Selector, root: NodeId, uri: &str, fit: &str, dim: f32) -
                 vec![
                     Cell::new(prop("uri"), Value::Str(uri.into())),
                     Cell::new(prop("scale"), Value::Str(fit.into())),
+                    Cell::new(prop("opacity"), num(opacity.clamp(0.0, 1.0))),
                 ],
                 Vec::new(),
             ),
@@ -308,6 +317,7 @@ mod tests {
             crate::RESERVED + 0x10,
             "data:image/png;base64,AA",
             "cover",
+            1.0,
             0.35,
         );
         let work = crate::Work {
