@@ -21,7 +21,7 @@
 pub mod cache;
 pub mod fixtures;
 pub mod gateway;
-mod lowered;
+pub mod lowered;
 mod mock;
 
 pub use fixtures::{message as sample_message, sample_world};

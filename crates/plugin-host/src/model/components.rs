@@ -96,9 +96,76 @@ pub fn schema() -> &'static Schema {
     SCHEMA.get_or_init(|| toml::from_str(COMPONENTS_TOML).expect("components.toml parses"))
 }
 
+/// The variant a variant falls back to on a host that doesn't draw it,
+/// before the component's default.
+const FALLBACK: &[(&str, &str, &str)] = &[
+    ("button", "pill", "secondary"),
+    ("button", "ghost", "secondary"),
+    ("button", "icon", "ghost"),
+    ("text", "subheading", "heading"),
+    ("text", "code", "body"),
+    ("row", "card", "tile"),
+    ("row", "tile", "plain"),
+    ("column", "card", "tile"),
+    ("column", "tile", "plain"),
+    ("tabs", "pill", "underline"),
+    ("avatar", "sm", "md"),
+    ("avatar", "lg", "md"),
+];
+
+/// The variant a host that draws `drawn` (`ui-tree.components`) draws for
+/// a node of `component` with `variant`: the variant if it is drawn, else
+/// the nearest that is, else the component's default. `None` for a
+/// component with no variants, or one the host doesn't draw.
+pub fn drawn_variant<'a>(
+    drawn: &'a [(String, Vec<String>)],
+    component: &str,
+    variant: Option<&str>,
+) -> Option<&'a str> {
+    let (_, variants) = drawn.iter().find(|(c, _)| c == component)?;
+    let has = |v: &str| variants.iter().find(|x| *x == v).map(String::as_str);
+    let mut at = variant;
+    while let Some(v) = at {
+        if let Some(found) = has(v) {
+            return Some(found);
+        }
+        at = FALLBACK
+            .iter()
+            .find(|(c, from, _)| *c == component && *from == v)
+            .map(|(_, _, to)| *to);
+    }
+    let default = schema().component(component)?.variants.first()?;
+    has(default).or_else(|| variants.first().map(String::as_str))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variant_a_host_lacks_falls_back_to_the_nearest() {
+        let drawn = vec![
+            (
+                "button".to_string(),
+                vec!["secondary".into(), "ghost".into()],
+            ),
+            ("row".to_string(), vec!["plain".into()]),
+            ("separator".to_string(), vec![]),
+        ];
+        assert_eq!(drawn_variant(&drawn, "button", Some("icon")), Some("ghost"));
+        assert_eq!(
+            drawn_variant(&drawn, "button", Some("pill")),
+            Some("secondary")
+        );
+        assert_eq!(
+            drawn_variant(&drawn, "button", Some("primary")),
+            Some("secondary")
+        );
+        assert_eq!(drawn_variant(&drawn, "button", None), Some("secondary"));
+        assert_eq!(drawn_variant(&drawn, "row", Some("card")), Some("plain"));
+        assert_eq!(drawn_variant(&drawn, "separator", None), None);
+        assert_eq!(drawn_variant(&drawn, "slider", None), None);
+    }
 
     #[test]
     fn the_schema_parses_and_is_consistent() {

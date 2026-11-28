@@ -219,6 +219,8 @@ struct Node {
     children: Vec<NodeId>,
     parent: Option<NodeId>,
     listens: BTreeSet<String>,
+    /// How many times the plugin set an `input`'s `value`.
+    writes: u32,
 }
 
 /// An open root: where it is drawn, and the surface the panel a backend
@@ -388,6 +390,7 @@ impl Tree {
                         children: Vec::new(),
                         parent: None,
                         listens: BTreeSet::new(),
+                        writes: 0,
                     },
                 );
             }
@@ -411,6 +414,9 @@ impl Tree {
                 }
                 let n = self.nodes.get_mut(&node).ok_or(TreeError::NotFound)?;
                 for (name, value) in checked {
+                    if name == "value" && n.component == "input" {
+                        n.writes = n.writes.wrapping_add(1);
+                    }
                     if value == PropValue::Unset {
                         n.props.remove(&name);
                     } else {
@@ -608,6 +614,7 @@ impl Tree {
             props: n.props.clone(),
             text: n.text.clone(),
             listens: n.listens.iter().cloned().collect(),
+            writes: n.writes,
             children: n.children.iter().filter_map(|c| self.view(*c)).collect(),
         })
     }
@@ -672,6 +679,14 @@ pub fn surface_of(kind: &RootKind, root: NodeId, handle: Option<&str>) -> String
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` passes a reference"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// A node and everything under it, as the host keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeView {
@@ -683,6 +698,12 @@ pub struct TreeView {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listens: Vec<String>,
+    /// For an `input`, how many times the plugin set its `value`, a value
+    /// equal to the one the host last reported not counted. A platform with
+    /// a field of its own sets the field's text when this moves, so a
+    /// plugin that clears a field to the value it already held clears it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub writes: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<TreeView>,
 }

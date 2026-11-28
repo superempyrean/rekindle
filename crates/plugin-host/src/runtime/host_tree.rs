@@ -122,6 +122,7 @@ fn tree_root(tree: &model::Tree, root: NodeId, open: OpenRoot) -> TreeRoot {
         props: std::collections::BTreeMap::default(),
         text: String::new(),
         listens: Vec::new(),
+        writes: 0,
         children: Vec::new(),
     });
     TreeRoot {

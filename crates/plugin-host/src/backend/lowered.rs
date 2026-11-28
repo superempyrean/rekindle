@@ -13,7 +13,9 @@ fn panel(root: &TreeRoot) -> Panel {
     }
 }
 
-pub(super) fn show<B: ClientBackend + ?Sized>(
+/// Draw `root` as panel elements, as [`ClientBackend::show_tree`]'s default
+/// does. A backend that draws some roots itself hands it the others.
+pub fn show<B: ClientBackend + ?Sized>(
     b: &mut B,
     plugin: &str,
     root: &TreeRoot,
@@ -57,7 +59,8 @@ pub(super) fn show<B: ClientBackend + ?Sized>(
     Ok(())
 }
 
-pub(super) fn close<B: ClientBackend + ?Sized>(b: &mut B, plugin: &str, root: &TreeRoot) {
+/// Take down what [`show`] drew for `root`.
+pub fn close<B: ClientBackend + ?Sized>(b: &mut B, plugin: &str, root: &TreeRoot) {
     match &root.kind {
         RootKind::Modal | RootKind::Popout { .. } => b.close_modal(plugin),
         RootKind::Page | RootKind::PickerTab { .. } => b.remove_panel(plugin, &root.surface),
