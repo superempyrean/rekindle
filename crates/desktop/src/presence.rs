@@ -6,12 +6,11 @@
 //! The renders that cut the dot out of the avatar, which panic with
 //! `blob_mask.rs` as their location, index that table by the status.
 //!
-//! [`status_colours`] finds it: the target of a `lea` in those functions
-//! that holds five opaque words and then a zero word. A host writes other
-//! colours into it.
+//! [`status_colours`] finds it: an address those functions form (a `lea`,
+//! or an `adrp` and an `add`) in read-only data that holds five opaque words
+//! and then a zero word. A host writes other colours into it.
 
 use anyhow::{Context, Result};
-use iced_x86::{Decoder, DecoderOptions, Mnemonic};
 
 use crate::image::{Image, one_of};
 
@@ -73,18 +72,15 @@ pub fn status_colours(image: &Image<'_>) -> Result<(u64, [u32; STATUSES])> {
     funcs.sort_unstable();
     funcs.dedup();
     let mut found = Vec::new();
-    for (start, end) in funcs {
-        let Some(code) = image.read(start, usize::try_from(end - start)?) else {
+    for (start, _) in funcs {
+        let Some(flow) = image.flow(start) else {
             continue;
         };
-        for insn in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
-            if insn.mnemonic() == Mnemonic::Lea && insn.is_ip_rel_memory_operand() {
-                let target = insn.ip_rel_memory_address();
-                if image.section(target) == Some(".rdata")
-                    && let Some(words) = table_at(image, target)
-                {
-                    found.push((target, words));
-                }
+        for &(_, target) in &flow.addrs {
+            if image.is_constant(target)
+                && let Some(words) = table_at(image, target)
+            {
+                found.push((target, words));
             }
         }
     }

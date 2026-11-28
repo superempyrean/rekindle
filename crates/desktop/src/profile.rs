@@ -16,16 +16,21 @@
 //! ```
 //!
 //! Each profile the user opens is a new view, so a hook on `first_shown`
-//! sees every profile opened once, with its user at `[rcx + user]`. The
+//! sees every profile opened once, with its user at `[view + user]`, the
+//! view its first argument (`rcx` on Windows, `rdi` or `x0` elsewhere,
+//! read with [`crate::flow`]). The
 //! render reaches the call from two branches, a card whose profile was
 //! cached and one fetched, and both call the same function.
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
+use crate::flow::{Flow, Value};
 use crate::image::{Image, one_of};
 
 const LOADING: &[u8] = b"profile-loading";
+
+/// How close before its call the first frame's flag is set.
+const FLAG_REACH: u64 = 0x40;
 
 /// Where the profile card's first frame is seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,77 +41,51 @@ pub struct Profile {
     pub user_at: u32,
 }
 
-fn decode(image: &Image<'_>, start: u64, end: u64) -> Option<Vec<Instruction>> {
-    let code = image.read(start, usize::try_from(end - start).ok()?)?;
-    Some(
-        Decoder::with_ip(64, code, start, DecoderOptions::NONE)
-            .into_iter()
-            .take_while(|i| !i.is_invalid())
-            .collect(),
-    )
-}
-
-/// The calls `call t` in `insns` preceded by `mov byte [view + d], 1` and
-/// `mov rcx, view`, with the arguments in between: each target and `view`.
-fn first_shown_calls(insns: &[Instruction]) -> Vec<(u64, Register)> {
-    let mut out = Vec::new();
-    for (k, i) in insns.iter().enumerate() {
-        if i.mnemonic() != Mnemonic::Call || i.op0_kind() != OpKind::NearBranch64 || k < 4 {
-            continue;
-        }
-        let before = &insns[k.saturating_sub(5)..k];
-        let Some(view) = before.iter().find_map(|b| {
-            (b.mnemonic() == Mnemonic::Mov
-                && b.op0_kind() == OpKind::Register
-                && b.op0_register() == Register::RCX
-                && b.op1_kind() == OpKind::Register
-                && b.op1_register().is_gpr64())
-            .then(|| b.op1_register())
-        }) else {
-            continue;
-        };
-        let flagged = before.iter().any(|b| {
-            matches!(b.code(), Code::Mov_rm8_imm8 | Code::Mov_rm8_r8)
-                && b.op0_kind() == OpKind::Memory
-                && b.memory_base() == view
-                && (b.code() != Code::Mov_rm8_imm8 || b.immediate8() == 1)
-        });
-        if flagged {
-            out.push((i.near_branch_target(), view));
-        }
-    }
-    out
+/// The calls whose first argument is `view`, made right after a byte of
+/// `view` is set to 1: each target.
+fn first_shown_calls(flow: &Flow, view: Value) -> Vec<u64> {
+    flow.calls
+        .iter()
+        .filter(|c| c.arg(0) == view)
+        .filter(|c| {
+            flow.stores.iter().any(|s| {
+                s.base == view
+                    && s.width == 1
+                    && s.value == Value::Imm(1)
+                    && s.at < c.at
+                    && c.at - s.at <= FLAG_REACH
+            })
+        })
+        .filter_map(|c| c.target)
+        .collect()
 }
 
 /// Find the profile card's first frame in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<Profile> {
     let names = image.find(LOADING);
     let mut found = Vec::new();
-    for (lea, _) in image.leas_into(&names) {
-        let (start, end) = image
-            .function(lea)
+    for (site, _) in image.leas_into(&names) {
+        let (start, _) = image
+            .function(site)
             .context("the profile render has no function")?;
-        let insns = decode(image, start, end).context("the profile render unreadable")?;
-        let Some(k) = insns.iter().position(|i| i.ip() == lea) else {
-            continue;
-        };
+        let flow = image.flow(start).context("the profile render unreadable")?;
         // `mov rax, [view + user]` just before the name.
-        let Some(load) = k.checked_sub(1).map(|p| &insns[p]) else {
+        let Some(load) = flow
+            .loads
+            .iter()
+            .filter(|l| l.at < site && site - l.at <= 0x10 && l.width == 8)
+            .max_by_key(|l| l.at)
+        else {
             continue;
         };
-        if load.code() != Code::Mov_r64_rm64
-            || load.op1_kind() != OpKind::Memory
-            || load.memory_index() != Register::None
-        {
+        let view = load.base;
+        if matches!(view, Value::Unknown | Value::Addr(_)) {
             continue;
         }
-        let view = load.memory_base();
-        let user_at = u32::try_from(load.memory_displacement64()).context("a negative offset")?;
-        let mut targets: Vec<u64> = first_shown_calls(&insns)
-            .into_iter()
-            .filter(|(_, v)| *v == view)
-            .map(|(t, _)| t)
-            .collect();
+        let Ok(user_at) = u32::try_from(load.disp) else {
+            continue;
+        };
+        let mut targets = first_shown_calls(&flow, view);
         targets.sort_unstable();
         targets.dedup();
         if let [first_shown] = targets[..] {
