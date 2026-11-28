@@ -1,0 +1,27 @@
+[package]
+name = "game-activity-toggle"
+version = "0.1.0"
+edition = "2024"
+description = "A button beside mute and deafen that turns sharing the game you're playing on and off in one click."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.game-activity-toggle"
+name = "Game Activity Toggle"
+capabilities = ["read-client", "presence", "ui"]
+
+[[package.metadata.rekindle.settings]]
+key = "toast"
+type = "toggle"
+label = "Show a toast when it changes"
+default = true
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true
