@@ -325,6 +325,8 @@ struct State {
     views: Vec<(String, RootKind, View)>,
     /// The surface of the root whose closure is running.
     current: Option<String>,
+    /// What runs the views, once there are any.
+    render: Option<fn(&dyn Any)>,
 }
 
 thread_local! {
@@ -579,6 +581,7 @@ pub fn open<P: 'static>(surface: &str, kind: RootKind, view: impl Fn(&P) -> Node
         let mut st = st.borrow_mut();
         st.views.retain(|(s, _, _)| s != surface);
         st.views.push((surface.to_string(), kind, view));
+        st.render = Some(render_views);
     });
 }
 
@@ -588,8 +591,15 @@ pub fn is_open(surface: &str) -> bool {
 }
 
 /// Runs every open view on `state` and sends what changed. A view whose
-/// root the host refuses is closed.
+/// root the host refuses is closed. It does nothing until the plugin first
+/// opens a view, so a plugin without one doesn't link `ui-tree`.
 pub(crate) fn render(state: &dyn Any) {
+    if let Some(f) = STATE.with(|st| st.borrow().render) {
+        f(state);
+    }
+}
+
+fn render_views(state: &dyn Any) {
     let views: Vec<(String, RootKind, View)> = STATE.with(|st| st.borrow().views.clone());
     for (surface, kind, view) in views {
         let Some(node) = view(state) else { continue };
