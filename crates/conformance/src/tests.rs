@@ -40,6 +40,16 @@ fn ids_are_unique_in_each_root_and_roots_are_named_once() {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), n, "{}", r.name);
+        // The contract's handles.
+        for id in ids {
+            assert!(
+                id.len() <= 64
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')),
+                "{id}"
+            );
+        }
         assert_eq!(r.tree.component, r.kind.root_component());
     }
 }
@@ -225,7 +235,7 @@ fn a_line_reads_back_from_a_log_that_quotes_it() {
     };
     let logged = l.to_log();
     assert_eq!(
-        Line::parse(&format!("[123 plugin] {logged}")),
+        Line::parse(&format!("[123] plugin dev.ui-conformance Info: {logged}")),
         Some(l.clone())
     );
     let quoted = format!("plugin says \"{}\"", logged.replace('"', "\\\""));
@@ -240,5 +250,5 @@ fn node_ids_follow_creation_order() {
     assert_eq!(ids["popout-1"], 10);
     // `text.body` holds a text node before its span.
     let body = ids["text.body"];
-    assert_eq!(ids["text.body/span"], body + 2);
+    assert_eq!(ids["text.body:span"], body + 2);
 }

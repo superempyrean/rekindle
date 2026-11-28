@@ -355,7 +355,7 @@ fn sample(component: &str, variant: Option<&str>, id: &str) -> Node {
             let n = n.child(Node::text_node(&format!("Text, {label}. ")));
             if variant == Some("body") {
                 n.child(
-                    Node::new("span", &format!("{id}/span"))
+                    Node::new("span", &format!("{id}:span"))
                         .set("bold", Prop::Flag(true))
                         .child(Node::text_node("A span"))
                         .listening(),
@@ -385,7 +385,7 @@ fn sample(component: &str, variant: Option<&str>, id: &str) -> Node {
             .into_iter()
             .fold(n.text("value", "a"), |n, t| {
                 n.child(
-                    Node::new("tab", &format!("{id}/{t}"))
+                    Node::new("tab", &format!("{id}:{t}"))
                         .text("value", t)
                         .child(Node::text_node(&format!("Tab {t}"))),
                 )
@@ -471,8 +471,8 @@ fn small(kind: Kind) -> Root {
         name,
         vec![
             Node::new("text", "").child(Node::text_node(&format!("Conformance, {name}"))),
-            sample("button", Some("primary"), &format!("{name}/button")),
-            sample("switch", None, &format!("{name}/switch")),
+            sample("button", Some("primary"), &format!("{name}:button")),
+            sample("switch", None, &format!("{name}:switch")),
         ],
     )
 }
@@ -758,7 +758,8 @@ impl Line {
 
     /// The line in a log line, wherever in it the plugin's message starts.
     pub fn parse(log: &str) -> Option<Line> {
-        let at = log.find(PREFIX)? + PREFIX.len();
+        // The message, not a name that ends in the prefix's word.
+        let at = log.find(&format!("{PREFIX}{{"))? + PREFIX.len();
         let json = log[at..].trim();
         if !json.starts_with('{') {
             return None;
