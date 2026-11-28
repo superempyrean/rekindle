@@ -114,14 +114,13 @@ fn the_platforms_name_real_components_and_root_kinds() {
 fn a_platforms_components_are_checked_against_the_table() {
     let mut got = expected_components("phones").unwrap();
     assert!(component_problems("phones", &got).is_empty());
-    assert!(!got.iter().any(|(c, _)| c == "page"));
-    got.push(("page".into(), Vec::new()));
+    got.push(("nope".into(), Vec::new()));
     let p = component_problems("phones", &got);
     assert_eq!(
         p,
-        ["`page` is reported, but components.toml lists it as missing"]
+        ["`nope` is reported, but the schema has no such component"]
     );
-    got.retain(|(c, _)| c != "page" && c != "slider");
+    got.retain(|(c, _)| c != "nope" && c != "slider");
     let input = got.iter_mut().find(|(c, _)| c == "input").unwrap();
     input.1.push("bogus".into());
     assert_eq!(component_problems("phones", &got).len(), 2);
