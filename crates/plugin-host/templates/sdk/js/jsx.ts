@@ -286,6 +286,8 @@ interface Open {
   root: TreeNode;
   kind: RootKind;
   dispose(): void;
+  /** The surface id. A page's kind carries no discriminant, so it is keyed by this. */
+  id?: string;
 }
 
 const open = new Map<number, Open>();
@@ -317,6 +319,18 @@ const big = (_: string, v: unknown) => (typeof v === 'bigint' ? v.toString() : v
 const sameKind = (a: RootKind, b: RootKind) => JSON.stringify(a, big) === JSON.stringify(b, big);
 
 /**
+ * Whether `o` holds the surface a new root of `kind`/`id` would take, so
+ * opening it replaces `o`. Every kind but `page` carries its surface in the
+ * variant (a popout's anchor, a picker tab's id), so `sameKind` tells them
+ * apart; a page's is its `id`, and matching by kind alone would close every
+ * other page too.
+ */
+function sameSurface(o: Open, kind: RootKind, id?: string): boolean {
+  if (kind.tag === 'page') return o.kind.tag === 'page' && o.id === id;
+  return sameKind(o.kind, kind);
+}
+
+/**
  * Open `view` as a root of `kind`. `id` is the root's `id`, which names its
  * surface in tests. A view returns the root's own component (`<popout>`,
  * `<modal>`, `<page>`) or its content. A picker tab's root is a column, so a
@@ -328,7 +342,7 @@ export function render(kind: RootKind, view: View, id?: string): Root {
     closeKind('modal');
     for (const o of [...open.values()]) if (o.kind.tag === 'modal') close(o);
   }
-  for (const o of [...open.values()]) if (sameKind(o.kind, kind)) close(o);
+  for (const o of [...open.values()]) if (sameSurface(o, kind, id)) close(o);
   let root!: TreeNode;
   let dispose!: () => void;
   const handle: Root = {
@@ -367,7 +381,7 @@ export function render(kind: RootKind, view: View, id?: string): Root {
     flush();
     throw e;
   }
-  open.set(root.id, { root, kind, dispose });
+  open.set(root.id, { root, kind, dispose, id });
   return handle;
 }
 
