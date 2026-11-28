@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use rekindle_plugin_host::model::style::{Fill, Platform, StyleRule};
+use rekindle_plugin_host::model::style::{Fill, StyleRule};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use rekindle_plugin_host::model::style::Platform;
 use rekindle_plugin_host::model::{Color, SurfaceStyle};
 use rekindle_wire_inject::style::{self, Shadow, Style};
 use rekindle_wire_inject::{RowRule, Selector};
