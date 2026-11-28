@@ -268,9 +268,11 @@ impl Dispatch {
                 }
             }
             "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => {
+                // The dispatch carries the whole member. A client whose store
+                // lags its own state still holds the member from before it.
                 if let Some(m) = parse::<wire::Member>(d)
                     && let (Some(g), Some(u)) = (m.guild_id, m.user_id())
-                    && let Some(member) = client.member(g, u)
+                    && let Some(member) = convert::member(g, &m).or_else(|| client.member(g, u))
                 {
                     let updated = b.existed && t == "GUILD_MEMBER_UPDATE";
                     out.push(if updated {
