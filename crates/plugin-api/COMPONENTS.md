@@ -17,7 +17,7 @@ Children: `#text` and `span`.
 
 Desktop: A `Div` in the client's token for the variant, such as `text-muted`.
 
-Phones: The guest's text cell.
+Phones: The guest's `text`, in the styles of the client's row title, subtitle and header.
 
 ## `span`
 
@@ -36,7 +36,7 @@ Events: `press`.
 
 Desktop: A span of the text's rich text.
 
-Phones: A span of the guest's text cell.
+Phones: A `text` of its own in a `flow`, so a span with `press` takes the press.
 
 ## `button`
 
@@ -56,7 +56,7 @@ Events: `press`.
 
 Desktop: The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens.
 
-Phones: The guest's button and chevron rows. `icon` copies the chat bar's button.
+Phones: A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button. `pill` is drawn as `secondary`.
 
 ## `input`
 
@@ -76,7 +76,7 @@ Events: `input`, `submit`.
 
 Desktop: The client's `TextInput` and `FieldState`.
 
-Phones: The guest's `input` kind (`changeText`, `submit`).
+Phones: The guest's `input` kind: `changeText` is `input` and the return key `submit`. `multiline` is drawn as `default`.
 
 ## `switch`
 
@@ -110,7 +110,7 @@ Events: `change`. `change` carries index.
 
 Desktop: A row of pills, the selected one filled.
 
-Phones: A value row and a sheet.
+Phones: A row of chips, as `tabs` draws them.
 
 ## `slider`
 
@@ -130,7 +130,7 @@ Events: `change`. `change` carries number.
 
 Desktop: Its value with a step down and a step up.
 
-Phones: To find. Drawn as a panel's slider for now.
+Phones: To find. Left out of a tree the phones draw.
 
 ## `color-picker`
 
@@ -146,7 +146,7 @@ Events: `change`. `change` carries color.
 
 Desktop: A panel's colour picker.
 
-Phones: Read-only on Android for now.
+Phones: Left out of a tree the phones draw.
 
 ## `tabs`
 
@@ -162,7 +162,7 @@ Events: `change`. `change` carries text.
 
 Desktop: A row of tabs in the client's tokens, underlined or as pills.
 
-Phones: Chips, as the iOS picker tab draws them.
+Phones: Chips in a row that scrolls sideways, the selected one filled. `underline` is drawn as `pill`.
 
 ## `tab`
 
@@ -195,7 +195,7 @@ Events: `press`.
 
 Desktop: A flex `Div`.
 
-Phones: A `view`.
+Phones: A `view`, or a `flow` with `wrap`. `tile` and `card` take the client's row fill and card.
 
 ## `column`
 
@@ -214,7 +214,7 @@ Events: `press`.
 
 Desktop: A flex `Div`.
 
-Phones: A `view`.
+Phones: A `view`, or a `flow` with `wrap`. `tile` and `card` take the client's row fill and card.
 
 ## `scroll`
 
@@ -229,7 +229,7 @@ Children: any.
 
 Desktop: A `Div` that scrolls past `max-height`, with its children in rows of `columns`.
 
-Phones: A scroll view. `columns` lets the host virtualize.
+Phones: A `scroll` no taller than `max-height`, its children in rows of `columns`.
 
 ## `separator`
 
@@ -255,7 +255,7 @@ Events: `press`.
 
 Desktop: Not drawn yet. The client's `Avatar` is seen in its element tree.
 
-Phones: The guest's avatar.
+Phones: Left out of a tree the phones draw.
 
 ## `icon`
 
@@ -287,7 +287,7 @@ Children: none.
 
 Desktop: The plugin's image.
 
-Phones: The plugin's image.
+Phones: Left out of a tree the phones draw.
 
 ## `badge`
 
@@ -298,7 +298,7 @@ Children: `#text` only.
 
 Desktop: A `Div` in the client's badge tokens.
 
-Phones: To find.
+Phones: A `view` in the client's danger fill (`mention`) or brand fill (`new`).
 
 ## `field`
 
@@ -313,7 +313,7 @@ Children: none.
 
 Desktop: A panel's field row.
 
-Phones: A value row.
+Phones: The label and the value in a row.
 
 ## `table`
 
@@ -330,7 +330,7 @@ Events: `change`. `change` carries texts.
 
 Desktop: A panel's table.
 
-Phones: A panel's table.
+Phones: Left out of a tree the phones draw.
 
 ## `string-list`
 
@@ -347,7 +347,7 @@ Events: `change`. `change` carries texts.
 
 Desktop: A panel's string list.
 
-Phones: A panel's string list.
+Phones: Left out of a tree the phones draw.
 
 ## `popout`
 
@@ -362,7 +362,7 @@ Events: `dismiss`.
 
 Desktop: A card beside the chat-bar button the user clicked, over a layer whose click dismisses it.
 
-Phones: A bottom sheet; drawn as a modal for now.
+Phones: A bottom sheet over a scrim, which hangs from the top of the screen while one of its fields has the keyboard.
 
 ## `modal`
 
@@ -377,7 +377,7 @@ Events: `dismiss`.
 
 Desktop: The client's `Modal` over a scrim.
 
-Phones: A layer over the navigator.
+Phones: A card over a scrim on a layer over the navigator.
 
 ## `page`
 

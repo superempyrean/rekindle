@@ -58,6 +58,8 @@ mod picker;
 mod profile;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod rows;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod tree;
 mod verify;
 mod wire;
 

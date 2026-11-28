@@ -16,7 +16,9 @@
 //! mounted where the wire map (`wire.json`) puts the slot, and a plugin's
 //! modal goes over the screen. The plugins' tabs go in the client's emoji
 //! picker ([`crate::picker`]), and a tab the user picks shows its plugin's
-//! panel there.
+//! panel there. A plugin's `ui-tree` popouts and modals, and a tree in its
+//! picker tab, are drawn node by node in the guest's own element kinds
+//! ([`crate::tree`]).
 //!
 //! A press on any of them reaches the runtime as the click the same control
 //! reports on the desktop: a row of the menu or a page as an interaction
@@ -41,7 +43,7 @@ use rekindle_plugin_host::api::{ChannelRef, CommandReply};
 use rekindle_plugin_host::home::Home;
 use rekindle_plugin_host::manager;
 use rekindle_plugin_host::model::{
-    SLOT_CHANNEL_MENU, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU,
+    RootKind, SLOT_CHANNEL_MENU, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU,
     SLOT_MESSAGE_MENU, SLOT_USER_MENU,
 };
 use rekindle_ui_hook::panel::rows as model;
@@ -105,6 +107,9 @@ pub(crate) struct State {
     pub(crate) presses: Vec<rekindle_wire_inject::PressRule>,
     /// The `wire-raw` plugins' own work.
     pub(crate) raw: rekindle_wire_inject::Work,
+    /// The field of a plugin's tree that takes the keyboard focus, once,
+    /// when its root opens.
+    pub(crate) focus: Option<rekindle_wire::NodeId>,
 }
 
 /// What the guest's thread hands the runtime.
@@ -212,6 +217,7 @@ pub(crate) fn handles(p: &PluginPress) -> bool {
         crate::elements::PRESS,
         rows::INSERT,
         rekindle_plugin_host::model::RAW_SURFACE,
+        crate::tree::SURFACE,
     ]
     .contains(&p.surface.as_str())
 }
@@ -393,6 +399,8 @@ struct Surfaces {
     /// The page shown, and which block of ids it has.
     page: Option<Mount>,
     block: usize,
+    /// The mount ids of the plugins' open tree roots.
+    tree_ids: crate::tree::Ids,
     /// The toasts shown, by id, and how many sets of them were shown.
     toasts: Vec<u64>,
     toast_sets: u32,
@@ -470,6 +478,7 @@ impl Surfaces {
             menu: Vec::new(),
             page: None,
             block: 0,
+            tree_ids: crate::tree::Ids::default(),
             toasts: Vec::new(),
             toast_sets: 0,
             seeded: None,
@@ -602,7 +611,11 @@ fn run(rx: &mpsc::Receiver<Request>) {
     loop {
         match rx.recv_timeout(TICK) {
             Ok(Request::Text { typed, done }) => {
-                serve(&mut driver, &mut surfaces, &typed.press, Some(&typed.text));
+                // Only a tree's field reports its submit.
+                if !typed.submit || typed.press.surface == crate::tree::SURFACE {
+                    let text = (typed.text.as_str(), typed.submit);
+                    serve(&mut driver, &mut surfaces, &typed.press, Some(text));
+                }
                 let _ = done.send(());
             }
             Ok(Request::Press { press, done }) => {
@@ -676,8 +689,23 @@ fn deliver_events(driver: &mut Driver, passed: Vec<Passed>, received: &mut u64) 
 
 /// Run one press: queue the click it reports, let the Driver take it, and
 /// hand the engine what changed.
-fn serve(driver: &mut Driver, surfaces: &mut Surfaces, p: &PluginPress, text: Option<&str>) {
+fn serve(
+    driver: &mut Driver,
+    surfaces: &mut Surfaces,
+    p: &PluginPress,
+    text: Option<(&str, bool)>,
+) {
     let at = Instant::now();
+    if p.surface == crate::tree::SURFACE {
+        let line = crate::tree::deliver(&p.plugin, &p.element, text);
+        driver.pump();
+        publish(driver, surfaces);
+        if !line.is_empty() {
+            log(&format!("{line} in {} us", at.elapsed().as_micros()));
+        }
+        return;
+    }
+    let text = text.map(|(t, _)| t);
     let before = running(driver);
     match p.surface.as_str() {
         crate::picker::TAB => surfaces.picker_shown = Some((p.plugin.clone(), p.element.clone())),
@@ -873,6 +901,10 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     // to detour, only the names count: they are the tokens plugins can set.
     let tokens: Vec<&String> = names.iter().collect();
     let map = wire_map();
+    let picker = map
+        .as_ref()
+        .and_then(crate::wire::WireMap::picker)
+        .is_some();
     // The decorations and accessories the map has places for, before the
     // plugins start and ask.
     if let Some(m) = &map {
@@ -895,10 +927,7 @@ fn up() -> anyhow::Result<(Driver, Home)> {
         surfaces: Vec::new(),
         slash_commands: true,
         wire_menus: true,
-        wire_picker_tabs: map
-            .as_ref()
-            .and_then(crate::wire::WireMap::picker)
-            .is_some(),
+        wire_picker_tabs: picker,
         elements: map
             .map(|m| {
                 m.elements
@@ -919,6 +948,14 @@ fn up() -> anyhow::Result<(Driver, Home)> {
         wait_for_client: false,
         home: Some(home.clone()),
     };
+    // The plugins' popouts and modals are drawn as trees where the look has
+    // a layer over the screen for them, before the plugins start and ask
+    // what is drawn.
+    let layer = std::fs::read_to_string(super::config_file(LOOK))
+        .ok()
+        .and_then(|json| Look::from_json(&json).ok())
+        .is_some_and(|l| l.modal_under.is_some());
+    rekindle_extension::trees::draw(layer.then(|| crate::tree::drawing(picker)));
     // SAFETY: the profile has no addresses, so the Driver installs nothing.
     let mut driver = unsafe { Driver::start(args, profile) }.map_err(|e| anyhow::anyhow!(e))?;
     driver.use_framework_theme(palettes);
@@ -1008,7 +1045,31 @@ fn picker(driver: &mut Driver, surfaces: &mut Surfaces) -> crate::picker::Drawn 
             .iter()
             .find(|p| p.plugin == tabs[i].plugin && p.id == tabs[i].id)
     });
-    let draw = |block| crate::picker::draw(&map, &colors, &tabs, shown.map(|i| (i, panel)), block);
+    // A tab whose body is a tree of the plugin's is drawn from the tree, and
+    // the engine changes it in place.
+    let tree = shown.and_then(|i| {
+        rekindle_extension::trees::roots().into_iter().find(|r| {
+            r.plugin == tabs[i].plugin
+                && matches!(&r.root.kind, RootKind::PickerTab { item } if *item == tabs[i].id)
+        })
+    });
+    let body = match (&tree, &surfaces.look) {
+        (Some(r), Some(look)) => {
+            let cells = crate::picker::tree_body_cells(&map, &r.plugin, &r.root.surface);
+            crate::tree::picker_body(look, r, &mut surfaces.tree_ids, cells)
+        }
+        _ => {
+            crate::tree::picker_closed(&mut surfaces.tree_ids);
+            None
+        }
+    };
+    if body.is_some() {
+        let drawn = crate::picker::draw(&map, &colors, &tabs, shown.map(|i| (i, None)), body, 0);
+        surfaces.picker_body = None;
+        return drawn;
+    }
+    let draw =
+        |block| crate::picker::draw(&map, &colors, &tabs, shown.map(|i| (i, panel)), None, block);
     let mut drawn = draw(surfaces.picker_block);
     // A body of another shape goes under the other block of ids, so the
     // old one is taken out before the new one is made.
@@ -1148,6 +1209,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     let running = running(driver);
     let mut mounts = Vec::new();
     let mut back = None;
+    let mut focus = None;
     if let Some(look) = &surfaces.look {
         let panels = rekindle_ui_hook::panels();
         let widgets = panels
@@ -1190,6 +1252,19 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
             (None, None) => None,
         };
         let modal = modal.map(|(plugin, panel)| rows::modal(look, &plugin, &panel));
+        // The plugins' trees go over the rest, and the back dismisses the
+        // one on top first.
+        let focused = super::with_engine(|e| e.own_focus()).flatten();
+        let trees = crate::tree::draw(
+            look,
+            &rekindle_extension::trees::roots(),
+            &mut surfaces.tree_ids,
+            focused,
+        );
+        if trees.back.is_some() {
+            back.clone_from(&trees.back);
+        }
+        focus = trees.focus;
         let up = rekindle_ui_hook::live_toasts();
         let ids: Vec<u64> = up.iter().map(|t| t.id).collect();
         if ids != surfaces.toasts {
@@ -1213,6 +1288,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
                 .chain(std::iter::once(toasts)),
         );
         mounts = rendered.mounts;
+        mounts.extend(trees.mounts);
         surfaces.presses = rendered.presses;
     }
     if let Some(slot) = &surfaces.chat_bar {
@@ -1300,6 +1376,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         rows,
         presses,
         raw,
+        focus,
     };
     super::set_plugins(state.clone());
     state

@@ -574,10 +574,16 @@ fn set_plugins(state: runtime::State) {
             state.recolors.len(),
             state.rows.len()
         ));
+        let focus = state.focus;
         panel.plugins = Some(state);
-        panel.work()
+        (panel.work(), focus)
     };
+    let (work, focus) = work;
     set_work(work);
+    // After the work that creates the field, so the focus follows it.
+    if let Some(node) = focus {
+        with_engine(|e| e.focus(node));
+    }
 }
 
 /// The guest named a palette: recolour the plugins' theme for it, from
@@ -985,7 +991,9 @@ fn insert_queued() {
 /// second and clears it. The press reaches the engine in
 /// the next dispatch, on the guest's thread, as a press the host raised on
 /// that node would, so a run can check the press path without input on the
-/// device.
+/// device. `@label <label>` presses the node with that accessibility label,
+/// `@type <label>` and a tab before the text types in the field with that
+/// label, and `@submit <label>` submits it.
 const TEST_PRESS: &str = "press.txt";
 /// What [`TEST_PRESS`] holds to raise the system back.
 const TEST_BACK: &str = "@back";
@@ -1016,24 +1024,59 @@ fn poll_test_press() {
         *lock_press() = Some(back);
         return;
     }
+    // `@type <label>\t<text>` types in a field, `@submit <label>` submits
+    // it, and `@label <label>` presses a node, each found by its
+    // accessibility label.
+    let (verb, element) = match element.split_once(' ') {
+        Some((v @ ("@type" | "@submit" | "@label"), rest)) => (v, rest),
+        _ => ("", element),
+    };
+    let (element, typed) = match verb {
+        "@type" => element.split_once('\t').unwrap_or((element, "")),
+        _ => (element, ""),
+    };
     let node = with_engine(|e| {
+        let label = |n: &rekindle_wire_inject::MountNode| {
+            n.cells.iter().any(|c| {
+                c.prop == rekindle_wire::a11y::ids::LABEL
+                    && c.value == rekindle_wire::Value::Str(element.into())
+            })
+        };
         e.work()
             .mounts
             .iter()
             .flat_map(|m| &m.nodes)
-            .find(|n| {
-                matches!(&n.on_press, Some(Handler::Plugin { element: el, .. }) if el == element)
+            .find(|n| match &n.on_press {
+                Some(Handler::Plugin { element: el, .. }) if verb.is_empty() => el == element,
+                Some(_) => !verb.is_empty() && label(n),
+                None => false,
             })
             .map(|n| n.id)
     })
     .flatten();
-    match node {
-        Some(node) => {
-            log(&format!("test press {element} on node {node:#x}"));
-            *lock_press() = Some(rekindle_wire::event::Event::press(node).to_bytes());
-        }
-        None => log(&format!("test press {element}: no node has that handler")),
-    }
+    let Some(node) = node else {
+        log(&format!("test press {element}: no node has that handler"));
+        return;
+    };
+    let id = |n: &str| rekindle_wire::PropId::from_name(n).expect("a PropId of the table");
+    let event = match verb {
+        "@type" => rekindle_wire::event::Event {
+            node,
+            name: rekindle_wire_inject::CHANGE_TEXT,
+            value: rekindle_wire::Value::Object(vec![(
+                id("text"),
+                rekindle_wire::Value::Str(typed.into()),
+            )]),
+        },
+        "@submit" => rekindle_wire::event::Event {
+            node,
+            name: rekindle_wire::event::names::SUBMIT,
+            value: rekindle_wire::Value::Null,
+        },
+        _ => rekindle_wire::event::Event::press(node),
+    };
+    log(&format!("test press {verb} {element} on node {node:#x}"));
+    *lock_press() = Some(event.to_bytes());
 }
 
 fn lock_press() -> std::sync::MutexGuard<'static, Option<Vec<u8>>> {

@@ -24,6 +24,8 @@ pub enum Kind {
     Popout,
     Modal,
     Page,
+    /// The body of a plugin's tab in the client's emoji picker.
+    PickerTab,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
             RootKind::Popout { .. } => Some(Kind::Popout),
             RootKind::Modal => Some(Kind::Modal),
             RootKind::Page => Some(Kind::Page),
+            RootKind::PickerTab { .. } => Some(Kind::PickerTab),
             _ => None,
         }
     }

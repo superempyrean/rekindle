@@ -43,7 +43,7 @@ variants = ["body", "muted", "heading", "subheading", "code", "danger"]
 children = "inline"
 events = []
 desktop = "A `Div` in the client's token for the variant, such as `text-muted`."
-phones = "The guest's text cell."
+phones = "The guest's `text`, in the styles of the client's row title, subtitle and header."
 [component.props]
 lines = { type = "number", doc = "At most this many lines, then an ellipsis." }
 
@@ -54,7 +54,7 @@ variants = []
 children = "text"
 events = ["press"]
 desktop = "A span of the text's rich text."
-phones = "A span of the guest's text cell."
+phones = "A `text` of its own in a `flow`, so a span with `press` takes the press."
 [component.props]
 bold = { type = "flag", doc = "Bold." }
 italic = { type = "flag", doc = "Italic." }
@@ -69,7 +69,7 @@ variants = ["secondary", "primary", "danger", "ghost", "pill", "icon"]
 children = "text"
 events = ["press"]
 desktop = "The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens."
-phones = "The guest's button and chevron rows. `icon` copies the chat bar's button."
+phones = "A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button. `pill` is drawn as `secondary`."
 [component.props]
 label = { type = "text", doc = "The text, and the tooltip of an `icon` button." }
 icon = { type = "icon", doc = "One of `icons()`." }
@@ -84,7 +84,7 @@ variants = ["default", "search", "multiline"]
 children = "none"
 events = ["input", "submit"]
 desktop = "The client's `TextInput` and `FieldState`."
-phones = "The guest's `input` kind (`changeText`, `submit`)."
+phones = "The guest's `input` kind: `changeText` is `input` and the return key `submit`. `multiline` is drawn as `default`."
 [component.props]
 value = { type = "text", doc = "The text. A value equal to the last one the host reported is ignored, so a controlled field never fights the user's typing." }
 placeholder = { type = "text", doc = "Shown while it is empty." }
@@ -114,7 +114,7 @@ children = "none"
 events = ["change"]
 change = "index"
 desktop = "A row of pills, the selected one filled."
-phones = "A value row and a sheet."
+phones = "A row of chips, as `tabs` draws them."
 [component.props]
 options = { type = "texts", doc = "The choices." }
 selected = { type = "number", doc = "The index of the chosen one." }
@@ -128,7 +128,7 @@ children = "none"
 events = ["change"]
 change = "number"
 desktop = "Its value with a step down and a step up."
-phones = "To find. Drawn as a panel's slider for now."
+phones = "To find. Left out of a tree the phones draw."
 [component.props]
 min = { type = "number", doc = "The lowest value." }
 max = { type = "number", doc = "The highest value." }
@@ -145,7 +145,7 @@ children = "none"
 events = ["change"]
 change = "color"
 desktop = "A panel's colour picker."
-phones = "Read-only on Android for now."
+phones = "Left out of a tree the phones draw."
 [component.props]
 value = { type = "color", doc = "The colour." }
 label = { type = "text", doc = "A label beside it." }
@@ -158,7 +158,7 @@ children = "nodes"
 events = ["change"]
 change = "text"
 desktop = "A row of tabs in the client's tokens, underlined or as pills."
-phones = "Chips, as the iOS picker tab draws them."
+phones = "Chips in a row that scrolls sideways, the selected one filled. `underline` is drawn as `pill`."
 [component.props]
 value = { type = "text", doc = "The `value` of the selected tab." }
 
@@ -180,7 +180,7 @@ variants = ["plain", "tile", "card"]
 children = "nodes"
 events = ["press"]
 desktop = "A flex `Div`."
-phones = "A `view`."
+phones = "A `view`, or a `flow` with `wrap`. `tile` and `card` take the client's row fill and card."
 [component.props]
 gap = { type = "choice", values = ["xs", "sm", "md", "lg", "xl"], doc = "Space between the children." }
 align = { type = "choice", values = ["start", "center", "end", "stretch"], doc = "Across the row." }
@@ -194,7 +194,7 @@ variants = ["plain", "tile", "card"]
 children = "nodes"
 events = ["press"]
 desktop = "A flex `Div`."
-phones = "A `view`."
+phones = "A `view`, or a `flow` with `wrap`. `tile` and `card` take the client's row fill and card."
 [component.props]
 gap = { type = "choice", values = ["xs", "sm", "md", "lg", "xl"], doc = "Space between the children." }
 align = { type = "choice", values = ["start", "center", "end", "stretch"], doc = "Across the column." }
@@ -208,7 +208,7 @@ variants = []
 children = "nodes"
 events = []
 desktop = "A `Div` that scrolls past `max-height`, with its children in rows of `columns`."
-phones = "A scroll view. `columns` lets the host virtualize."
+phones = "A `scroll` no taller than `max-height`, its children in rows of `columns`."
 [component.props]
 max-height = { type = "number", doc = "In logical pixels." }
 columns = { type = "number", doc = "Lays the children out in this many columns." }
@@ -229,7 +229,7 @@ variants = ["md", "sm", "lg"]
 children = "none"
 events = ["press"]
 desktop = "Not drawn yet. The client's `Avatar` is seen in its element tree."
-phones = "The guest's avatar."
+phones = "Left out of a tree the phones draw."
 [component.props]
 user = { type = "text", doc = "The user's id." }
 
@@ -253,7 +253,7 @@ variants = []
 children = "none"
 events = []
 desktop = "The plugin's image."
-phones = "The plugin's image."
+phones = "Left out of a tree the phones draw."
 [component.props]
 asset = { type = "text", doc = "The image's id." }
 width = { type = "number", doc = "In logical pixels." }
@@ -266,7 +266,7 @@ variants = ["mention", "new"]
 children = "text"
 events = []
 desktop = "A `Div` in the client's badge tokens."
-phones = "To find."
+phones = "A `view` in the client's danger fill (`mention`) or brand fill (`new`)."
 
 [[component]]
 name = "field"
@@ -275,7 +275,7 @@ variants = []
 children = "none"
 events = []
 desktop = "A panel's field row."
-phones = "A value row."
+phones = "The label and the value in a row."
 [component.props]
 label = { type = "text", doc = "The key." }
 value = { type = "text", doc = "The value." }
@@ -288,7 +288,7 @@ children = "none"
 events = ["change"]
 change = "texts"
 desktop = "A panel's table."
-phones = "A panel's table."
+phones = "Left out of a tree the phones draw."
 [component.props]
 label = { type = "text", doc = "A label above it." }
 columns = { type = "texts", doc = "The column headings." }
@@ -302,7 +302,7 @@ children = "none"
 events = ["change"]
 change = "texts"
 desktop = "A panel's string list."
-phones = "A panel's string list."
+phones = "Left out of a tree the phones draw."
 [component.props]
 label = { type = "text", doc = "A label above it." }
 items = { type = "texts", doc = "The strings." }
@@ -315,7 +315,7 @@ variants = []
 children = "nodes"
 events = ["dismiss"]
 desktop = "A card beside the chat-bar button the user clicked, over a layer whose click dismisses it."
-phones = "A bottom sheet; drawn as a modal for now."
+phones = "A bottom sheet over a scrim, which hangs from the top of the screen while one of its fields has the keyboard."
 [component.props]
 title = { type = "text", doc = "Its title." }
 
@@ -326,7 +326,7 @@ variants = []
 children = "nodes"
 events = ["dismiss"]
 desktop = "The client's `Modal` over a scrim."
-phones = "A layer over the navigator."
+phones = "A card over a scrim on a layer over the navigator."
 [component.props]
 title = { type = "text", doc = "Its title." }
 

@@ -216,12 +216,14 @@ pub(crate) struct Drawn {
 }
 
 /// The plugins' `tabs` in the picker, with `shown` (an index into `tabs`)
-/// shown with `panel` as its body. `block` picks the body's ids.
+/// shown with `panel` as its body, or with `tree`, the root and nodes of a
+/// body drawn from the plugin's tree. `block` picks a panel body's ids.
 pub(crate) fn draw(
     map: &PickerMap,
     colors: &Colors,
     tabs: &[Tab],
     shown: Option<(usize, Option<&PanelItem>)>,
+    tree: Option<(NodeId, Vec<MountNode>)>,
     block: usize,
 ) -> Drawn {
     let mut out = Drawn::default();
@@ -306,25 +308,44 @@ pub(crate) fn draw(
         select: map.tab.clone(),
         action: guest_tab_press(&tab.plugin),
     });
-    let mut b = Body {
-        map,
-        colors,
-        plugin: &tab.plugin,
-        panel: &tab.id,
-        next: BODY_IDS[block % 2],
-        nodes: Vec::new(),
-        clicks: BTreeMap::new(),
-    };
-    let root = b.body(panel.map_or(&[][..], |p| &p.widgets));
+    let (root, nodes) = tree.unwrap_or_else(|| {
+        let mut b = Body::new(map, colors, tab, block);
+        let root = b.body(panel.map_or(&[][..], |p| &p.widgets));
+        out.clicks = b.clicks;
+        (root, b.nodes)
+    });
     out.mounts.push(Mount {
         under: map.content.clone(),
         after: Some(map.strip.clone()),
         before: None,
         root,
-        nodes: b.nodes,
+        nodes,
     });
-    out.clicks = b.clicks;
     out
+}
+
+/// The cells of a tab's body drawn from a plugin's tree: the look's body,
+/// with the tree's own padding.
+pub(crate) fn tree_body_cells(map: &PickerMap, plugin: &str, tab: &str) -> Vec<Cell> {
+    let mut cells = vec![Cell::new(
+        a11y::ID,
+        Value::Str(format!("rekindle.{plugin}.picker-body.{tab}")),
+    )];
+    cells.extend(map.look.body.iter().cloned());
+    push_cells(
+        &mut cells,
+        &[
+            Cell::new(
+                PropId::from_name("padding").expect("the PropId table has `padding`"),
+                Value::Quad([12., 8., 12., 8.]),
+            ),
+            Cell::new(
+                PropId::from_name("gap").expect("the PropId table has `gap`"),
+                Value::F64(8.0),
+            ),
+        ],
+    );
+    cells
 }
 
 /// Add the cells of `extra` to `cells`, each replacing one of the same prop.
@@ -421,7 +442,20 @@ struct Body<'a> {
     clicks: BTreeMap<(String, String), Press>,
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    /// The body of `tab`, with the ids of `block`.
+    fn new(map: &'a PickerMap, colors: &'a Colors, tab: &'a Tab, block: usize) -> Self {
+        Body {
+            map,
+            colors,
+            plugin: &tab.plugin,
+            panel: &tab.id,
+            next: BODY_IDS[block % 2],
+            nodes: Vec::new(),
+            clicks: BTreeMap::new(),
+        }
+    }
+
     fn node(&mut self, kind: ElementKind, cells: Vec<Cell>, children: Vec<NodeId>) -> NodeId {
         let id = self.next;
         self.next += 1;
@@ -615,6 +649,32 @@ mod tests {
         }]
     }
 
+    #[test]
+    fn a_tree_body_takes_the_panel_bodys_place() {
+        let root = RESERVED + 0x0A00_0000;
+        let body = MountNode {
+            id: root,
+            kind: ElementKind::VIEW,
+            cells: tree_body_cells(&map(), "dev.k", "faces"),
+            children: Vec::new(),
+            on_press: None,
+        };
+        let d = draw(
+            &map(),
+            &Colors::default(),
+            &tabs(),
+            Some((0, None)),
+            Some((root, vec![body])),
+            0,
+        );
+        let m = d.mounts.last().unwrap();
+        assert_eq!(m.root, root);
+        assert_eq!(m.after, Some(map().strip));
+        assert!(d.clicks.is_empty());
+        // The guest's search field and body are dropped as for a panel.
+        assert!(!d.rows.is_empty());
+    }
+
     fn panel() -> PanelItem {
         PanelItem {
             plugin: "dev.k".into(),
@@ -736,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_hidden_tab_is_mounted_with_a_spacer_and_changes_nothing_else() {
-        let d = draw(&map(), &Colors::default(), &tabs(), None, 0);
+        let d = draw(&map(), &Colors::default(), &tabs(), None, None, 0);
         assert_eq!(d.mounts.len(), 2);
         assert_eq!(
             d.mounts[0].nodes[0].on_press,
@@ -754,9 +814,9 @@ mod tests {
             off: Some(Value::color(0xff99_9999)),
             fill: None,
         };
-        assert_eq!(draw(&map(), &colors, &tabs(), None, 0).rows.len(), 2);
+        assert_eq!(draw(&map(), &colors, &tabs(), None, None, 0).rows.len(), 2);
         assert!(
-            draw(&map(), &Colors::default(), &[], None, 0)
+            draw(&map(), &Colors::default(), &[], None, None, 0)
                 .mounts
                 .is_empty()
         );
@@ -770,7 +830,7 @@ mod tests {
             fill: Some(Value::color(0x3d97_979f)),
         };
         let p = panel();
-        let d = draw(&map(), &colors, &tabs(), Some((0, Some(&p))), 1);
+        let d = draw(&map(), &colors, &tabs(), Some((0, Some(&p))), None, 1);
         // The tab, then the body after the strip.
         assert_eq!(d.mounts.len(), 2);
         let tab = &d.mounts[0].nodes[0];
