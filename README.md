@@ -39,7 +39,9 @@ GPUI like Zed and test applications of our own.
 | **Plugins** | | |
 | `crates/plugin-api`   | `rekindle-plugin-api` | The `wit/` interface contract and generated Rust bindings. The stable boundary plugins target. |
 | `crates/sdk`          | `rekindle-sdk` | The API plugin authors use. |
+| `crates/sdk-macros`   | `rekindle-sdk-macros` | `settings!()`: a typed `Settings` struct from the plugin's manifest. |
 | `crates/test-client`  | `rekindle-test` | What a Rust plugin's tests use under `rekindle test`. |
+| `crates/conformance`  | `rekindle-conformance` | The `ui-tree` conformance suite: a fixture tree for every component, variant and root kind, the events a platform must send back, and the check of a run. |
 | `crates/plugin-host`  | `rekindle-plugin-host` | Embeds wasmtime, loads plugin components and enforces per-plugin capabilities; first-party signing, the community index and store, developer mode and the install screen; the test harness. |
 | `crates/cli`          | `rekindle-cli` | The `rekindle` command: scaffold, build, preview, test, sign, install, submit to the community index. |
 | `playground/`         | `rekindle-playground` | The theme playground: the client's screens from wire captures, recoloured in the browser by `rekindle-wire-inject` built to wasm as a theme's tokens are edited ([playground/README.md](playground/README.md)). |
@@ -50,6 +52,9 @@ GPUI like Zed and test applications of our own.
 | `crates/launcher`     | `rekindle-launcher` | The setup program and the installed `rekindle.exe`: installs, repairs and updates rekindle beside the client. |
 | `crates/wire`         | `rekindle-wire` | The wire a split GPUI client speaks between guest and host, as read from Phoenix's Android host: the value codec, the PropId table, the turn's ten ops, UI events and host frames ([crates/wire/README.md](crates/wire/README.md)). |
 | `crates/wire-inject`  | `rekindle-wire-inject` | rekindle's transforms on that wire, which the host runs from its detours: subtrees of its own mounted under the client's nodes, cells written by PropId, the guest's nodes dropped or rewritten, presses intercepted, and colours recoloured where the guest writes them, as a `Work` value says. |
+| `crates/ui`           | `rekindle-ui` | One plugin UI and theme model, lowered to the wire on the phones and to native GPUI elements on desktop. |
+| `crates/desktop`      | `rekindle-desktop` | The desktop client's own GPUI types and offsets, resolved at run time, and native elements built with them. |
+| `crates/phoenix-guest` | `phoenix-guest` | Loads the guest compiled into a Discord Android `x86_64` host library, on Windows or Linux, and drives it through the library's C platform API. It runs against a binary the user supplies. |
 | `client/`             | | What rekindle ships into the client (separate workspace): the side-load shim, the host DLL and the in-client runtime. [client/README.md](client/README.md). |
 | **Finding hook points** | | |
 | `crates/hook`         | `rekindle-hook` | The attach gate and reversible x64 inline detours. |
