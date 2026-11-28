@@ -146,7 +146,7 @@ pub(crate) fn glyph(icon: Icon) -> &'static str {
         Icon::Pin => "📌",
         Icon::Puzzle => "🧩",
         Icon::EyeOff => "🙈",
-        Icon::Translate => "🌐",
+        Icon::Translate | Icon::Browser => "🌐",
         Icon::Microphone => "🎤",
         Icon::Headphones => "🎧",
         Icon::Camera => "📷",
@@ -176,7 +176,6 @@ pub(crate) fn glyph(icon: Icon) -> &'static str {
         Icon::Pause => "⏸",
         Icon::Screen => "🖥",
         Icon::Mobile => "📱",
-        Icon::Browser => "🌐",
         Icon::Controller => "🎮",
     }
 }

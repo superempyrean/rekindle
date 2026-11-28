@@ -70,9 +70,18 @@ impl Toggle {
     }
 }
 
+/// The host feature of a client where the plugin can change the setting.
+/// The phones' clients send the change with a request of their own, so
+/// they draw no button.
+const CAN_SET: &str = "presence.set-activity-sharing";
+
 impl Plugin for Toggle {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         let mut t = Toggle { shown: None };
+        if !rekindle_sdk::has_feature(CAN_SET) {
+            info!("this client can't change Share my activity, so there's no button");
+            return Ok(t);
+        }
         t.draw(presence::activity_sharing());
         ui::register_command(
             BUTTON,

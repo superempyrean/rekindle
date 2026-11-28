@@ -97,6 +97,7 @@ impl Combo {
 
     /// Whether a key press is this combo: `key` as [`Combo::key`] names it,
     /// and the modifiers held.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the four modifiers")]
     pub fn matches(&self, key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool {
         self.key == key
             && self.ctrl == ctrl
@@ -253,6 +254,7 @@ pub fn all() -> Vec<Keybind> {
 }
 
 /// The plugin keybind bound to a key press, as (plugin, id).
+#[expect(clippy::fn_params_excessive_bools, reason = "the four modifiers")]
 pub fn bound(
     key: &str,
     ctrl: bool,

@@ -254,6 +254,9 @@ pub struct OwnSettings {
 
 static OWN_SETTINGS: Mutex<Option<OwnSettings>> = Mutex::new(None);
 
+/// The feature a platform with [`OwnSettings`] reports.
+const SET_ACTIVITY_SHARING: &str = "presence.set-activity-sharing";
+
 /// Answer `my-setting` and `set-activity-sharing` with `s` from now on.
 pub fn own_settings(s: OwnSettings) {
     *OWN_SETTINGS
@@ -750,6 +753,7 @@ impl ClientBackend for DetourBackend {
         slots
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each slot")]
     fn add_slot_item(&mut self, plugin: &str, slot: &str, item: SlotItem) -> Result<(), SlotError> {
         match (slot, item) {
             (
@@ -1031,6 +1035,7 @@ impl ClientBackend for DetourBackend {
         self.shared.elements.lock().unwrap().set_raw(plugin, work)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each operation")]
     fn ui_update(&mut self, plugin: &str, op: UiOp) -> Result<(), UiError> {
         match op {
             UiOp::RegisterSlashCommand { command } => {
@@ -1197,6 +1202,15 @@ impl ClientBackend for DetourBackend {
 
     fn available_decorations(&self) -> Vec<String> {
         rekindle_ui_hook::decor::decoration_kinds()
+    }
+
+    /// `presence.set-activity-sharing`, when the platform can change the
+    /// user's "Share my activity" in the client.
+    fn extra_features(&self) -> Vec<String> {
+        settings_access()
+            .map(|_| SET_ACTIVITY_SHARING.to_string())
+            .into_iter()
+            .collect()
     }
 
     fn tweaks(&self) -> Vec<Tweak> {

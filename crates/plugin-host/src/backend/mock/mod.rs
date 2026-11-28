@@ -707,6 +707,7 @@ impl ClientBackend for MockBackend {
             "inspect.raw-json",
             "history.query",
             "view",
+            "presence.set-activity-sharing",
         ]
         .map(String::from)
         .to_vec()
