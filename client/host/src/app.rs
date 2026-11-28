@@ -60,7 +60,9 @@
 
 mod database;
 mod menus;
+mod player;
 mod runtime;
+mod sounds;
 mod theme;
 mod typing;
 
@@ -233,6 +235,9 @@ pub fn host_call(buf: &[u8]) -> Call {
     // A panic can't unwind into the guest's frame.
     let _ = std::panic::catch_unwind(database::serve);
     if typing::drops(buf) {
+        return Call::Drop;
+    }
+    if sounds::drops(buf, Some(player::play)) {
         return Call::Drop;
     }
     match crate::http::on_call(buf) {

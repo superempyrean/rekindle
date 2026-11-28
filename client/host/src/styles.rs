@@ -62,6 +62,7 @@ fn of_rule(r: &StyleRule) -> Style {
             color: argb(s.color),
         }),
         opacity: p.opacity,
+        color: None,
         hidden: p.hidden,
     }
 }
@@ -104,7 +105,7 @@ pub(crate) fn rows(
         if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
             out.push(stack_opacity(select, o));
         }
-        out.extend(style::rule(select.clone(), &s));
+        out.extend(style::rules(select.clone(), &s));
     }
     out
 }
