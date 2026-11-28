@@ -26,7 +26,7 @@ use crate::model::{Card, Element, SURFACES};
 use crate::store;
 use crate::theme::{self, Theme};
 use crate::theme_export;
-use crate::theme_import::{self, Fetched, LOCAL_NAMESPACE};
+use crate::theme_import::{self, Fetches, LOCAL_NAMESPACE};
 use crate::theme_preview::{self, Preview};
 use crate::tokens::{self, TokenKind};
 
@@ -614,10 +614,10 @@ impl Manager {
     /// The stylesheets of an import were fetched ([`Effect::Import`]):
     /// make the theme, keep it among the user's own, use it and open its
     /// page with what didn't carry over.
-    pub fn imported(&mut self, text: &str, fetched: &[Fetched]) -> Vec<Effect> {
+    pub fn imported(&mut self, text: &str, fetched: &Fetches) -> Vec<Effect> {
         self.notice = None;
         let result = (|| -> Result<Vec<Effect>> {
-            let i = theme_import::import(text, fetched)?;
+            let i = theme_import::import_with(text, fetched)?;
             let id = i.id().to_string();
             self.write_local(&id, &i.bytes())?;
             self.import_report = Some((id.clone(), i.report.lines()));

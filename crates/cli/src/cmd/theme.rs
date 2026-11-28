@@ -22,7 +22,7 @@ pub(crate) enum Commands {
 pub(crate) enum Theme {
     /// Read a Discord theme's CSS, from a file or an https link, as a
     /// rekindle theme file, and say what didn't carry over. The
-    /// stylesheets it imports are fetched.
+    /// stylesheets it imports and its background picture are fetched.
     Import {
         /// A `.css` or `.theme.css` file, or an https URL of one.
         from: String,
@@ -84,11 +84,11 @@ fn import(from: &str, out: Option<PathBuf>, offline: bool) -> Result<()> {
         std::fs::read_to_string(from).with_context(|| format!("reading {from}"))?
     };
     let fetched = if offline {
-        Vec::new()
+        theme_import::Fetches::default()
     } else {
-        theme_import::fetch_imports(&text, &UreqClient)
+        theme_import::fetch_all(&text, &UreqClient)
     };
-    let imported = theme_import::import(&text, &fetched)?;
+    let imported = theme_import::import_with(&text, &fetched)?;
     let out = out.unwrap_or_else(|| PathBuf::from(format!("{}.theme.json", imported.id())));
     let bytes = if out.to_string_lossy().ends_with(".theme.css") {
         let t = theme::parse(&imported.bytes())?;

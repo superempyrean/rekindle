@@ -246,7 +246,7 @@ fn an_imported_theme_is_the_users_own_and_in_use() {
     let [Effect::Import { text }] = fx.as_slice() else {
         panic!("{fx:?}")
     };
-    let fx = m.imported(text, &[]);
+    let fx = m.imported(text, &Default::default());
     assert!(fx.contains(&Effect::ThemesChanged));
     let file = home.themes_dir().join("local.driftwood.theme.json");
     assert!(file.exists());
@@ -254,14 +254,17 @@ fn an_imported_theme_is_the_users_own_and_in_use() {
     let text = shown(&m);
     assert!(text.contains("What the import carried over"), "{text}");
     assert!(text.contains("[on:local.driftwood=true]"), "{text}");
-    assert!(text.contains("Background images"), "{text}");
+    assert!(text.contains("--background-image"), "{text}");
     assert!(
         text.contains("<theme-preview:local.driftwood:light>"),
         "{text}"
     );
 
     // A second theme of the user's: using it turns Driftwood off.
-    m.imported(":root { --background-primary: #000000; }", &[]);
+    m.imported(
+        ":root { --background-primary: #000000; }",
+        &Default::default(),
+    );
     assert!(
         home.themes_dir()
             .join("local.imported-theme.theme.json")

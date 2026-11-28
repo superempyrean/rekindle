@@ -96,11 +96,7 @@ fn discords_older_variables_carry_over_in_both_modes() {
         .unwrap()
         .contains("web fonts")
     );
-    assert!(
-        note(r, "--background-image")
-            .unwrap()
-            .contains("Background images")
-    );
+    assert!(note(r, "--background-image").unwrap().contains("picture"));
     assert!(note(r, "--elevation-high").is_some());
     assert!(note(r, "rules").unwrap().starts_with("3 rules"));
     let lines = r.lines();
@@ -296,7 +292,7 @@ fn a_discord_theme_loads_as_a_theme_file_and_a_rekindle_css_theme_doesnt_import(
     let t = theme::parse(css.as_bytes()).unwrap();
     assert_eq!(t.id, "local.driftwood");
     // The report's notes are the theme file's warnings.
-    assert!(t.warnings.iter().any(|w| w.contains("Background images")));
+    assert!(t.warnings.iter().any(|w| w.contains("--background-image")));
 
     let ours = "/* @id dev.test.x\n@name X\n@version 1 */\n:root { --palette-base: #000000; }";
     assert!(!theme_import::is_discord_theme(ours.as_bytes()));
@@ -307,4 +303,42 @@ fn a_discord_theme_loads_as_a_theme_file_and_a_rekindle_css_theme_doesnt_import(
     assert!(format!("{:#}", theme::parse(no_id.as_bytes()).unwrap_err()).contains("@id"));
     assert!(!theme_import::is_discord_theme(b"\0asm\x01\0\0\0"));
     assert!(!theme_import::is_discord_theme(b"{\"rekindle-theme\": 2}"));
+}
+
+#[test]
+fn a_fetched_background_picture_is_in_the_theme() {
+    let net = MockNet::new();
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F'];
+    net.route(
+        Method::Get,
+        "https://example.com/wood.jpg",
+        200,
+        jpeg.to_vec(),
+    );
+    let css = fixture("driftwood.theme.css");
+    let fetches = theme_import::fetch_all(&css, &net);
+    assert_eq!(fetches.pictures.len(), 1);
+    let i = theme_import::import_with(&css, &fetches).unwrap();
+    assert_eq!(i.json["background"]["image"], "images/background.jpg");
+    assert_eq!(i.json["background"]["under"], "chat");
+    assert!(i.json["assets"]["images/background.jpg"].is_string());
+    assert!(
+        note(&i.report, "--background-image")
+            .unwrap()
+            .contains("under the messages")
+    );
+    let t = theme::parse(&i.bytes()).unwrap();
+    assert!(t.resolved(None).background.is_some());
+
+    // Something that isn't a picture isn't taken.
+    let net = MockNet::new();
+    net.route(Method::Get, "https://example.com/wood.jpg", 200, "<html>");
+    let fetches = theme_import::fetch_all(&css, &net);
+    let i = theme_import::import_with(&css, &fetches).unwrap();
+    assert!(i.json.get("background").is_none());
+    assert!(
+        note(&i.report, "--background-image")
+            .unwrap()
+            .contains("couldn't be fetched")
+    );
 }

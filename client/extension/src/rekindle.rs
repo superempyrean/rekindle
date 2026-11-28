@@ -117,7 +117,7 @@ pub struct Rekindle {
 
 /// What fetching a theme to import gives: its CSS and the stylesheets it
 /// imports.
-type Fetching = Result<(String, Vec<theme_import::Fetched>)>;
+type Fetching = Result<(String, theme_import::Fetches)>;
 
 /// A theme of the catalog's, fetched for its thumbnail.
 type Fetched = (String, Result<Download>);
@@ -613,7 +613,7 @@ impl Rekindle {
         let (tx, rx) = mpsc::channel();
         let net = self.import_net.clone();
         std::thread::spawn(move || {
-            let result = (|| -> Result<(String, Vec<theme_import::Fetched>)> {
+            let result = (|| -> Fetching {
                 let css = match manager::import_link(&text) {
                     Some(url) => {
                         let req = HttpRequest {
@@ -632,7 +632,7 @@ impl Rekindle {
                     }
                     None => text,
                 };
-                let fetched = theme_import::fetch_imports(&css, net.as_ref());
+                let fetched = theme_import::fetch_all(&css, net.as_ref());
                 Ok((css, fetched))
             })();
             // The receiver is gone only when rekindle is.

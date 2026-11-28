@@ -19,6 +19,9 @@
 //! Many themes are a header and an `@import` of the stylesheet that does
 //! the work. [`fetch_imports`] fetches those (https only, size-capped) for
 //! the import to read; without them, the report names each file left out.
+//! [`fetch_all`] also fetches the picture the theme's variables name as its
+//! background, which [`import_with`] keeps in the theme's `assets` and sets
+//! as its `background`, under the messages.
 
 mod color;
 mod css;
@@ -210,6 +213,78 @@ pub struct Fetched {
     pub text: Result<String, String>,
 }
 
+/// A picture [`fetch_all`] fetched for the theme's background, or why it
+/// couldn't.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub url: String,
+    pub bytes: Result<Vec<u8>, String>,
+}
+
+/// Everything an import reads from the web: the stylesheets a theme
+/// imports, and its background picture.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fetches {
+    pub sheets: Vec<Fetched>,
+    pub pictures: Vec<Picture>,
+}
+
+/// The stylesheets `text` imports ([`fetch_imports`]), then the picture its
+/// variables name as the background, which the import embeds. Blocking.
+pub fn fetch_all(text: &str, net: &dyn NetClient) -> Fetches {
+    let sheets = fetch_imports(text, net);
+    let (_, v, _) = read(text, &sheets);
+    let pictures = background_url(&v)
+        .filter(|(_, url)| fetchable(url).is_ok())
+        .map(|(_, url)| {
+            let bytes = fetch_bytes(&url, net, crate::theme::MAX_ASSET_BYTES).and_then(|b| {
+                picture_ext(&b)
+                    .map(|_| b)
+                    .ok_or_else(|| "it isn't a PNG, JPEG, GIF or WebP picture".to_string())
+            });
+            Picture { url, bytes }
+        })
+        .into_iter()
+        .collect();
+    Fetches { sheets, pictures }
+}
+
+/// The file extension of a picture's bytes, if they are one rekindle draws.
+fn picture_ext(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG") {
+        Some("png")
+    } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else if b.starts_with(b"GIF8") {
+        Some("gif")
+    } else if b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// The variable that holds the theme's background picture, and its URL, in
+/// the client's dark themes.
+fn background_url(v: &Variables) -> Option<(String, String)> {
+    vars::IMAGES.iter().find_map(|n| {
+        let val = v
+            .raw(Scope::Dark, n)
+            .and_then(|raw| v.resolve(Scope::Dark, raw, 0))?;
+        let url = url_in(&val)?;
+        Some(((*n).to_string(), url))
+    })
+}
+
+/// The URL of the first `url(...)` in `value`, if it isn't empty.
+fn url_in(value: &str) -> Option<String> {
+    let at = value.find("url(")?;
+    let rest = &value[at + 4..];
+    let end = rest.find(')')?;
+    let url = rest[..end].trim().trim_matches(['"', '\'']).trim();
+    (!url.is_empty()).then(|| url.to_string())
+}
+
 /// Fetch the stylesheets `text` imports, and theirs, at most
 /// [`MAX_IMPORTS`] of them, in the order CSS applies them: a file's own
 /// imports before it. Blocking.
@@ -253,14 +328,19 @@ fn visit(
 }
 
 fn fetch(url: &str, net: &dyn NetClient) -> Result<String, String> {
+    let body = fetch_bytes(url, net, MAX_IMPORT_BYTES)?;
+    String::from_utf8(body).map_err(|_| "it isn't text".to_string())
+}
+
+fn fetch_bytes(url: &str, net: &dyn NetClient, max: usize) -> Result<Vec<u8>, String> {
     let req = HttpRequest {
         method: Method::Get,
         url: url.to_string(),
-        headers: vec![("accept".into(), "text/css,*/*".into())],
+        headers: vec![("accept".into(), "text/css,image/*,*/*".into())],
         body: None,
     };
     let limits = NetLimits {
-        max_response_bytes: MAX_IMPORT_BYTES,
+        max_response_bytes: max,
         timeout: std::time::Duration::from_secs(15),
         ..NetLimits::default()
     };
@@ -286,7 +366,7 @@ fn fetch(url: &str, net: &dyn NetClient) -> Result<String, String> {
         if resp.status != 200 {
             return Err(format!("the host answered {}", resp.status));
         }
-        return String::from_utf8(resp.body).map_err(|_| "it isn't text".to_string());
+        return Ok(resp.body);
     }
     Err("too many redirects".into())
 }
@@ -721,23 +801,24 @@ fn map_mode(
     out
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the import, then its report: one block per kind of note"
-)]
 /// Read a Discord theme's CSS as a rekindle theme. `fetched` holds the
 /// stylesheets it imports ([`fetch_imports`]), applied before the theme's
 /// own rules as CSS applies them.
 pub fn import(text: &str, fetched: &[Fetched]) -> Result<Imported> {
+    import_with(
+        text,
+        &Fetches {
+            sheets: fetched.to_vec(),
+            pictures: Vec::new(),
+        },
+    )
+}
+
+/// The header, the variables and the `@import`s of `text` and the
+/// stylesheets fetched for it.
+fn read(text: &str, fetched: &[Fetched]) -> (BTreeMap<String, String>, Variables, Vec<String>) {
     let text = text.trim_start_matches('\u{feff}');
     let meta = css::first_comment(text).map(header).unwrap_or_default();
-    let name = meta
-        .get("name")
-        .filter(|n| !n.trim().is_empty())
-        .cloned()
-        .unwrap_or_else(|| "Imported theme".into());
-    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-
     let mut v = Variables::default();
     let mut import_urls: Vec<String> = Vec::new();
     for f in fetched {
@@ -750,6 +831,24 @@ pub fn import(text: &str, fetched: &[Fetched]) -> Result<Imported> {
     let own = css::parse(text);
     import_urls.extend(own.imports.iter().cloned());
     v.read(&own);
+    (meta, v, import_urls)
+}
+
+/// [`import`] with what [`fetch_all`] fetched: the stylesheets, and the
+/// background picture, which goes into the theme's `assets`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the import, then its report: one block per kind of note"
+)]
+pub fn import_with(text: &str, fetches: &Fetches) -> Result<Imported> {
+    let fetched = fetches.sheets.as_slice();
+    let (meta, v, import_urls) = read(text, fetched);
+    let name = meta
+        .get("name")
+        .filter(|n| !n.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| "Imported theme".into());
+    let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
 
     let vocabularies: Vec<&vars::Vocabulary> = vars::VOCABULARIES
         .iter()
@@ -903,8 +1002,46 @@ pub fn import(text: &str, fetched: &[Fetched]) -> Result<Imported> {
             "Values for Discord's Darker and Midnight themes are drawn in every dark theme, under the Dark theme's own.".into(),
         );
     }
+    // The background picture, embedded when it was fetched.
+    let background = background_url(&v);
+    let mut embedded = None;
+    if let Some((var, url)) = &background {
+        match fetches.pictures.iter().find(|p| p.url == *url) {
+            Some(Picture { bytes: Ok(b), .. }) => {
+                use base64::Engine as _;
+                let ext = picture_ext(b).unwrap_or("png");
+                let path = format!("images/background.{ext}");
+                theme.insert(
+                    "assets".into(),
+                    json!({ path.clone(): base64::engine::general_purpose::STANDARD.encode(b) }),
+                );
+                // Under the messages: the client's own surfaces are opaque,
+                // where the theme's web rules made them clear, so a picture
+                // under the whole window wouldn't show.
+                theme.insert(
+                    "background".into(),
+                    json!({ "image": path, "under": "chat", "fit": "cover", "dim": shading(&v) }),
+                );
+                note(
+                    format!("--{var}"),
+                    Support::Approximate,
+                    "The background picture is drawn under the messages. The rest of the client keeps its own surfaces, which the theme made clear with rules on the web client's classes.".into(),
+                );
+                embedded = Some(var.clone());
+            }
+            Some(Picture {
+                bytes: Err(why), ..
+            }) => note(
+                format!("--{var}"),
+                Support::None,
+                format!("The background picture couldn't be fetched ({why})."),
+            ),
+            None => {}
+        }
+    }
     let images: BTreeSet<String> = vars::IMAGES
         .iter()
+        .filter(|n| embedded.as_deref() != Some(**n))
         .filter(|n| {
             [Scope::Dark, Scope::Light].iter().any(|m| {
                 v.raw(*m, n)
@@ -920,11 +1057,12 @@ pub fn import(text: &str, fetched: &[Fetched]) -> Result<Imported> {
         .chain(v.images.iter().cloned())
         .collect();
     for i in images {
-        note(
-            i,
-            Support::None,
-            "Background images aren't drawn yet. The theme's colours are drawn without it.".into(),
-        );
+        let why = if embedded.is_some() {
+            "rekindle draws one background picture, under the whole window, and this isn't it."
+        } else {
+            "The background picture wasn't fetched. Import the theme with its files fetched to bring it in."
+        };
+        note(i, Support::None, why.into());
     }
     // Variables of Discord's own that set nothing here, and the theme's
     // own colours that nothing maps.
@@ -1014,6 +1152,21 @@ pub fn import(text: &str, fetched: &[Fetched]) -> Result<Imported> {
     crate::theme::parse(&serde_json::to_vec(&json)?)
         .context("the imported theme doesn't load (this is a bug in the import)")?;
     Ok(Imported { json, report })
+}
+
+/// How dark the theme lays a colour over its background picture, 0-1: the
+/// alpha of a translucent black it calls its shading, else none.
+fn shading(v: &Variables) -> f64 {
+    ["background-shading", "background-overlay", "bg-overlay"]
+        .iter()
+        .find_map(|n| {
+            let val = v
+                .raw(Scope::Dark, n)
+                .and_then(|raw| v.resolve(Scope::Dark, raw, 0))?;
+            let (c, _) = color::parse(&val)?;
+            (c.r + c.g + c.b < 0.3).then_some((c.a * 100.0).round() / 100.0)
+        })
+        .unwrap_or(0.0)
 }
 
 fn dedup(urls: &[String]) -> Vec<String> {

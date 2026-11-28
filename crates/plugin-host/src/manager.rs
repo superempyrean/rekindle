@@ -102,7 +102,8 @@ pub enum Effect {
     UpdateRekindle,
     /// Import a Discord theme: fetch `text` first if it is a link
     /// ([`import_link`]), then the stylesheets it imports
-    /// ([`crate::theme_import::fetch_imports`]), off the UI thread, and
+    /// and its background picture ([`crate::theme_import::fetch_all`]), off
+    /// the UI thread, and
     /// pass the CSS and what was fetched to [`Manager::imported`].
     Import { text: String },
     /// The user's own themes in the home's `themes` folder changed: load
