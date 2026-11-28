@@ -1428,7 +1428,11 @@ impl Engine {
         &self,
         ruled: &BTreeSet<(NodeId, PropId)>,
     ) -> Vec<(NodeId, Vec<(PropId, Value)>)> {
-        if self.work.recolors.is_empty() && self.work.prop_recolors.is_empty() {
+        let scale = self
+            .work
+            .radius_scale
+            .filter(|s| (*s - 1.0).abs() > f32::EPSILON);
+        if self.work.recolors.is_empty() && self.work.prop_recolors.is_empty() && scale.is_none() {
             return Vec::new();
         }
         let to = self.recolor_map();
@@ -1491,6 +1495,15 @@ impl Engine {
                 && let Some(w) = self.recolored_worklet(n.id, &to)
             {
                 cells.push((WORKLET, w));
+            }
+            if let Some(scale) = scale {
+                for p in radius_props() {
+                    if !ruled.contains(&(n.id, p))
+                        && let Some(Value::F64(r)) = self.guest.props().get(n.id, p)
+                    {
+                        cells.push((p, Value::F64(r * f64::from(scale))));
+                    }
+                }
             }
             if !cells.is_empty() {
                 writes.push((n.id, cells));
@@ -1576,6 +1589,18 @@ impl RecolorMap {
 /// The value a recolour gives cell `prop` holding `value`, if it gives one:
 /// `prop` is a colour cell and `value` a colour the map names for the
 /// cell's role.
+/// `radius` and each corner's.
+fn radius_props() -> [PropId; 5] {
+    [
+        "radius",
+        "radiusTopLeft",
+        "radiusTopRight",
+        "radiusBottomLeft",
+        "radiusBottomRight",
+    ]
+    .map(|n| PropId::from_name(n).expect("a radius is a PropId"))
+}
+
 fn recolor_cell(prop: PropId, value: &Value, to: &RecolorMap) -> Option<Value> {
     let role = ColorRole::of(prop)?;
     let c = value.as_color()?;

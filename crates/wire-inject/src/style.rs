@@ -59,6 +59,9 @@ pub struct Style {
     pub radius: Option<f32>,
     pub shadow: Option<Shadow>,
     pub opacity: Option<f32>,
+    /// The text's colour, `0xAARRGGBB`: on the node, and on every text
+    /// node under it.
+    pub color: Option<u32>,
     pub hidden: bool,
 }
 
@@ -137,24 +140,41 @@ impl Style {
         if let Some(o) = self.opacity {
             cell("opacity", num(o.clamp(0.0, 1.0)));
         }
+        if let Some(c) = self.color {
+            cell("color", Value::color(c));
+        }
         out
     }
 }
 
-/// The rule that draws `style` on the guest's nodes `select` finds: drops
-/// them when hidden, else writes the style's cells. `None` for a style
-/// that sets nothing.
-pub fn rule(select: Selector, style: &Style) -> Option<RowRule> {
-    let action = if style.hidden {
-        RowAction::Drop
-    } else {
-        let cells = style.cells();
-        if cells.is_empty() {
-            return None;
-        }
-        RowAction::Cells(cells)
-    };
-    Some(RowRule { select, action })
+/// The rules that draw `style` on the guest's nodes `select` finds: drop
+/// them when hidden, else write the style's cells, and the text colour on
+/// the text under them too. Empty for a style that sets nothing.
+pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
+    if style.hidden {
+        return vec![RowRule {
+            select,
+            action: RowAction::Drop,
+        }];
+    }
+    let mut out = Vec::new();
+    if let Some(c) = style.color {
+        out.push(RowRule {
+            select: Selector::All(vec![
+                Selector::Kind(ElementKind::TEXT),
+                Selector::Within(Box::new(select.clone())),
+            ]),
+            action: RowAction::Cells(vec![Cell::new(prop("color"), Value::color(c))]),
+        });
+    }
+    let cells = style.cells();
+    if !cells.is_empty() {
+        out.push(RowRule {
+            select,
+            action: RowAction::Cells(cells),
+        });
+    }
+    out
 }
 
 /// A picture behind the client's own nodes: a layer the size of `under`'s
@@ -238,6 +258,7 @@ mod tests {
                 color: 0x6600_0000,
             }),
             opacity: Some(0.9),
+            color: None,
             hidden: false,
         };
         let cells = style.cells();
@@ -310,7 +331,13 @@ mod tests {
             opacity: Some(0.5),
             ..Style::default()
         };
-        assert_eq!(rule(sel.clone(), &hidden).unwrap().action, RowAction::Drop);
-        assert!(rule(sel, &Style::default()).is_none());
+        assert_eq!(rules(sel.clone(), &hidden)[0].action, RowAction::Drop);
+        assert!(rules(sel.clone(), &Style::default()).is_empty());
+        let coloured = Style {
+            color: Some(0xffff_0000),
+            ..Style::default()
+        };
+        // The text under the node, then the node.
+        assert_eq!(rules(sel, &coloured).len(), 2);
     }
 }

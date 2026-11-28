@@ -2808,3 +2808,22 @@ fn a_long_press_opens_a_hint_in_a_popover_and_its_dismiss_closes_it() {
     assert!(host.node(pop).is_none());
     assert!(!host.node(PLUGIN).unwrap().children.contains(&pop));
 }
+
+#[test]
+fn a_radius_scale_multiplies_the_guests_radii() {
+    let radius = PropId::from_name("radius").unwrap();
+    let corner = PropId::from_name("radiusTopLeft").unwrap();
+    let (mut e, mut host) = engine(Work {
+        radius_scale: Some(1.5),
+        ..Work::default()
+    });
+    let mut t = first();
+    t.push(NodeOp::Update {
+        node: PAGE,
+        props: vec![(radius, Value::F64(8.0)), (corner, Value::F64(4.0))],
+    });
+    send(&mut e, &mut host, &t);
+    assert_eq!(host.props().get(PAGE, radius), Some(&Value::F64(12.0)));
+    assert_eq!(host.props().get(PAGE, corner), Some(&Value::F64(6.0)));
+    assert_eq!(e.guest().props().get(PAGE, radius), Some(&Value::F64(8.0)));
+}

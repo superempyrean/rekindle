@@ -43,6 +43,10 @@ pub struct Work {
     /// a node would be. Only a [`Handler::Plugin`] is allowed here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<Handler>,
+    /// Every corner radius the guest writes, times this. A cell a rule
+    /// writes keeps the rule's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_scale: Option<f32>,
 }
 
 /// One cell: a `PropId` and its value.
@@ -462,6 +466,7 @@ impl Work {
             && self.recolors.is_empty()
             && self.prop_recolors.is_empty()
             && self.back.is_none()
+            && self.radius_scale.is_none()
     }
 
     /// Check that the mounts' ids are rekindle's, unique, and refer to each
