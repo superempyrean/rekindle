@@ -404,6 +404,12 @@ impl CacheStore {
         (members, total)
     }
 
+    /// The user's relationship with `user`: one row, by its key.
+    pub fn relationship(&self, user: u64) -> Option<api::RelationshipKind> {
+        let r: wire::Relationship = self.row("relationships", &key(user))?;
+        convert::relationship(&r).map(|r| r.kind)
+    }
+
     pub fn relationships(&self) -> Vec<api::Relationship> {
         self.reader
             .scan("relationships", "")

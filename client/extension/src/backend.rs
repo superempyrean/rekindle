@@ -17,9 +17,10 @@ use rekindle_plugin_host::backend::cache::CacheStore;
 use rekindle_plugin_host::backend::{ClientBackend, lowered};
 use rekindle_plugin_host::model::{
     Action, ActionError, Element, Icon, OverlaySprite, Panel, Platform, SLOT_CHANNEL_MENU,
-    SLOT_CHANNEL_TOOLBAR, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
-    SLOT_PROFILE_SECTION, SLOT_USER_AREA_BUTTON, SLOT_USER_MENU, SlotError, SlotItem, StyleRule,
-    SurfaceStyle, ThemeValue, Tint, ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
+    SLOT_CHANNEL_TOOLBAR, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU,
+    SLOT_MESSAGE_MENU, SLOT_PROFILE_SECTION, SLOT_USER_AREA_BUTTON, SLOT_USER_MENU, SlotError,
+    SlotItem, StyleRule, SurfaceStyle, ThemeValue, Tint, ToastKind, TreeRoot, Tweak, TweakError,
+    UiError, UiOp,
 };
 use rekindle_plugin_host::tokens::{self, ThemeError, TokenInfo};
 use rekindle_ui_hook::registry::Surfaces;
@@ -602,6 +603,10 @@ impl ClientBackend for DetourBackend {
 
     fn relationships(&self) -> Vec<api::Relationship> {
         cache().map_or_else(Vec::new, |c| c.relationships())
+    }
+
+    fn relationship(&self, user: u64) -> Option<api::RelationshipKind> {
+        cache()?.relationship(user)
     }
 
     fn message(&self, channel: u64, id: u64) -> Option<api::Message> {

@@ -278,6 +278,14 @@ pub trait ClientBackend: Send {
     fn relationships(&self) -> Vec<api::Relationship> {
         Vec::new()
     }
+    /// The user's relationship with `user`, if any. A backend that can
+    /// read one without the whole list answers it directly.
+    fn relationship(&self, user: u64) -> Option<api::RelationshipKind> {
+        self.relationships()
+            .into_iter()
+            .find(|r| r.user == user)
+            .map(|r| r.kind)
+    }
     fn note(&self, _user: u64) -> Option<String> {
         None
     }

@@ -318,14 +318,7 @@ impl wit::users::Host for PluginState {
 
     fn get_relationship(&mut self, user: u64) -> wasmtime::Result<Option<api::RelationshipKind>> {
         self.require(Capability::ReadUsers)?;
-        Ok(self
-            .backend
-            .lock()
-            .unwrap()
-            .relationships()
-            .into_iter()
-            .find(|r| r.user == user)
-            .map(|r| r.kind))
+        Ok(self.backend.lock().unwrap().relationship(user))
     }
 
     fn note(&mut self, user: u64) -> wasmtime::Result<Option<String>> {

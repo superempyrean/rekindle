@@ -213,6 +213,8 @@ fn relationships_and_messages() {
     let r = s.relationships();
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].user, FRIEND);
+    assert_eq!(s.relationship(FRIEND), Some(r[0].kind));
+    assert_eq!(s.relationship(FRIEND + 1000), None);
     let m = s.message(GENERAL, 400).unwrap();
     assert_eq!((m.content.as_str(), m.author.id), ("first", FRIEND));
     assert_eq!(s.message_in_selected(401).unwrap().author.id, ME);
