@@ -484,6 +484,10 @@ pub(crate) struct Drawn {
     /// The field to focus: the `autofocus` field of a root drawn for the
     /// first time.
     pub(crate) focus: Option<NodeId>,
+    /// The close of each modal drawn in the guest's open sheet. The
+    /// platform dismisses that sheet itself on the system back, and such a
+    /// modal closes with it.
+    pub(crate) in_sheet: Vec<Handler>,
 }
 
 /// Draw the open popouts and modals in `roots`, the last on top. Picker
@@ -539,15 +543,17 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
         if fresh {
             out.focus = autofocus.or(out.focus);
         }
-        out.back = Some(handler(
+        let close = handler(
             &r.plugin,
             &element(&r.root.surface, r.root.root, &Action::Close),
-        ));
+        );
+        out.back = Some(close.clone());
         // A popout is the guest's own sheet. The platform draws the guest's
         // sheets over the rest of its screen, so while one is open, such as
         // the profile a menu was opened from, a modal goes in its stack.
         let under = if matches!(r.root.kind, RootKind::Modal) && ctx.guest_sheet {
             use rekindle_wire_inject::Selector;
+            out.in_sheet.push(close);
             Selector::All(vec![
                 Selector::Kind(ElementKind::STACK),
                 Selector::Kind(ElementKind::SHEET).child_of(),
@@ -2751,6 +2757,27 @@ mod tests {
         let scrim = m.nodes.iter().find(|n| n.id == m.root).unwrap();
         let [_, _, _, bottom] = Look::edges(&scrim.cells, "padding").unwrap();
         assert!(bottom >= 300.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_modal_in_the_guests_sheet_reports_its_close() {
+        let mut modal = picker(&["(^_^)"]);
+        modal.root.kind = RootKind::Modal;
+        let open = Context {
+            guest_sheet: true,
+            ..Context::default()
+        };
+        let mut ids = Ids::default();
+        let d = draw(&look(), std::slice::from_ref(&modal), &mut ids, &open);
+        assert_eq!(d.in_sheet, vec![d.back.clone().unwrap()]);
+        assert_ne!(&d.mounts[0].under, look().modal_under.as_ref().unwrap());
+        let d = draw(
+            &look(),
+            std::slice::from_ref(&modal),
+            &mut ids,
+            &Context::default(),
+        );
+        assert!(d.in_sheet.is_empty());
     }
 
     #[test]

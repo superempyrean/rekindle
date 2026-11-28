@@ -439,6 +439,8 @@ struct Surfaces {
     /// had sent when its images were last read.
     media: Vec<rekindle_wire_inject::RowRule>,
     media_read_at: Option<u64>,
+    /// The closes of the modals last drawn in the guest's open sheet.
+    in_sheet: Vec<rekindle_wire_inject::Handler>,
 }
 
 impl Surfaces {
@@ -517,6 +519,7 @@ impl Surfaces {
             authors_read_at: None,
             media: Vec::new(),
             media_read_at: None,
+            in_sheet: Vec::new(),
         }
     }
 
@@ -1439,6 +1442,20 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         let roots = rekindle_extension::trees::roots();
         let ctx = tree_context(&roots);
         let trees = crate::tree::draw(look, &roots, &mut surfaces.tree_ids, &ctx);
+        // The sheet a modal was drawn in went away, as the system back takes
+        // it: the modal closes with it.
+        if !ctx.guest_sheet {
+            for close in std::mem::take(&mut surfaces.in_sheet) {
+                if let rekindle_wire_inject::Handler::Plugin {
+                    plugin, element, ..
+                } = close
+                {
+                    let line = crate::tree::deliver(&plugin, &element, None);
+                    log(&format!("tree: the sheet went, {line}"));
+                }
+            }
+        }
+        surfaces.in_sheet.clone_from(&trees.in_sheet);
         // The trees of the plugin whose page is shown, on that page.
         let page_trees = match (&surfaces.page, shown.as_deref()) {
             (Some(_), Some(plugin)) => {
