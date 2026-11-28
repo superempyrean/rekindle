@@ -376,6 +376,9 @@ struct Surfaces {
     named: BTreeMap<String, rekindle_wire_inject::Selector>,
     /// What the themes' files made, kept while they stay the same.
     assets: crate::styles::Drawn,
+    /// The theme's faces and how many font files were registered, as last
+    /// set.
+    fonts: Option<(super::fonts::Faces, usize)>,
     insert_slots: crate::elements::Slots,
     raw_slots: crate::elements::RawSlots,
     /// The plugin's tab shown in the picker, as (plugin, tab id).
@@ -479,6 +482,7 @@ impl Surfaces {
             elements,
             named,
             assets: crate::styles::Drawn::default(),
+            fonts: None,
             insert_slots: crate::elements::Slots::default(),
             raw_slots: crate::elements::RawSlots::default(),
             picker_shown: None,
@@ -1526,6 +1530,25 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         },
     );
     rows.extend(surfaces.assets.rows.iter().cloned());
+    let faces = super::fonts::faces(
+        &driver
+            .theme_values()
+            .into_iter()
+            .filter_map(|(t, v)| match v {
+                rekindle_plugin_host::model::ThemeValue::Font(f) => Some((t, f)),
+                _ => None,
+            })
+            .collect(),
+    );
+    let files = driver.fonts();
+    if surfaces.fonts.as_ref() != Some(&(faces.clone(), files.len())) {
+        let drawn = super::fonts::set(&faces, &files);
+        log(&format!(
+            "fonts: {faces:?} files={} drawn={drawn}",
+            files.len()
+        ));
+        surfaces.fonts = Some((faces, files.len()));
+    }
     mounts.extend(surfaces.assets.mounts.iter().cloned());
     let mut presses = drawn.presses;
     presses.extend(named.presses);

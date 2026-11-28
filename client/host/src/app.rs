@@ -59,6 +59,7 @@
 //! over what the guest sends and receives.
 
 mod database;
+mod fonts;
 mod menus;
 mod player;
 mod runtime;
