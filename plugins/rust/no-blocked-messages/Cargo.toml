@@ -1,0 +1,27 @@
+[package]
+name = "no-blocked-messages"
+version = "0.1.0"
+edition = "2024"
+description = "Messages from people you blocked never show up, not even as a blocked-message row. Optionally the people you ignore too."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.no-blocked-messages"
+name = "No Blocked Messages"
+capabilities = ["read-messages", "intercept"]
+
+[[package.metadata.rekindle.settings]]
+key = "ignored"
+type = "toggle"
+label = "Hide messages from people you ignore too"
+default = false
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true
