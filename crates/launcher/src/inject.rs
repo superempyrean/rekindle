@@ -267,7 +267,7 @@ mod imp {
     /// test machine, depending on what else ran. A check that ends
     /// the client before the resolve finishes leaves nothing cached, so the
     /// next check would be cold again.
-    const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+    const CHECK_TIMEOUT: Duration = Duration::from_mins(10);
 
     /// Where the window opens.
     #[derive(Clone, Copy)]

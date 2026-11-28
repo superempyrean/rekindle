@@ -1358,6 +1358,10 @@ pub struct Applied {
 /// Make `backend` show `want` for `plugin`, resetting whatever of `prev` it
 /// no longer sets. Returns what is now applied, and what this client build
 /// didn't take (a token or surface it doesn't have).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one block per theme facet applied and reset"
+)]
 pub fn apply(
     backend: &mut dyn ClientBackend,
     plugin: &str,

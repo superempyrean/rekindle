@@ -243,43 +243,46 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Command::Check { exe, json } => {
-            let bytes = std::fs::read(&exe).with_context(|| format!("read {}", exe.display()))?;
-            let image = Image::parse(&bytes).context("parse the client image")?;
-            let symbols = Symbols::resolve(&image)?;
-            let menu = rekindle_desktop::Menu::resolve(&image)?;
-            let div = rekindle_desktop::div::resolve(&image)?;
-            let text = rekindle_desktop::text::resolve(&image)?;
-            let report = symbols.report();
-            if json {
-                let out = serde_json::json!({ "symbols": report, "menu": menu, "div": div, "text": text });
-                println!("{}", serde_json::to_string_pretty(&out)?);
-            } else {
-                print(&symbols, false);
-                print_menu(&menu, image.base());
-                print_div(&div, image.base());
-                print_text(&text, image.base());
-            }
-            let failed: Vec<_> = report.checks.iter().filter(|c| !c.ok).collect();
-            if failed.is_empty() {
-                if !json {
-                    println!(
-                        "check: ok ({} fields, StyleRefinement {} bytes)",
-                        report.style.len(),
-                        report.style_size
-                    );
-                }
-                Ok(())
-            } else {
-                for check in failed {
-                    eprintln!("check: {} failed: {}", check.name, check.detail);
-                }
-                anyhow::bail!(
-                    "{} check(s) failed",
-                    report.checks.iter().filter(|c| !c.ok).count()
-                )
-            }
+        Command::Check { exe, json } => check(&exe, json),
+    }
+}
+
+/// Resolve a build and fail if a required shape is missing or changed.
+fn check(exe: &std::path::Path, json: bool) -> Result<()> {
+    let bytes = std::fs::read(exe).with_context(|| format!("read {}", exe.display()))?;
+    let image = Image::parse(&bytes).context("parse the client image")?;
+    let symbols = Symbols::resolve(&image)?;
+    let menu = rekindle_desktop::Menu::resolve(&image)?;
+    let div = rekindle_desktop::div::resolve(&image)?;
+    let text = rekindle_desktop::text::resolve(&image)?;
+    let report = symbols.report();
+    if json {
+        let out = serde_json::json!({ "symbols": report, "menu": menu, "div": div, "text": text });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        print(&symbols, false);
+        print_menu(&menu, image.base());
+        print_div(&div, image.base());
+        print_text(&text, image.base());
+    }
+    let failed: Vec<_> = report.checks.iter().filter(|c| !c.ok).collect();
+    if failed.is_empty() {
+        if !json {
+            println!(
+                "check: ok ({} fields, StyleRefinement {} bytes)",
+                report.style.len(),
+                report.style_size
+            );
         }
+        Ok(())
+    } else {
+        for c in failed {
+            eprintln!("check: {} failed: {}", c.name, c.detail);
+        }
+        anyhow::bail!(
+            "{} check(s) failed",
+            report.checks.iter().filter(|c| !c.ok).count()
+        )
     }
 }
 

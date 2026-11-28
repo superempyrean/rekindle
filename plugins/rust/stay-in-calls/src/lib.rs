@@ -17,7 +17,7 @@ impl Plugin for StayInCalls {
         match tweaks::set(TWEAK, "true") {
             Ok(()) => info!("call idle timers off"),
             Err(e) => {
-                warn!("the disable-call-idle tweak isn't available on this client build: {e:?}")
+                warn!("the disable-call-idle tweak isn't available on this client build: {e:?}");
             }
         }
         Ok(StayInCalls)

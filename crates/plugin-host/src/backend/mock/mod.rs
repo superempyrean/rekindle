@@ -1209,13 +1209,16 @@ impl ClientBackend for MockBackend {
     fn ui_update(&mut self, plugin: &str, op: UiOp) -> Result<(), UiError> {
         let p = plugin.to_string();
         match op {
-            // The preview draws neither plugin images nor these looks.
+            // The preview draws neither plugin images, these looks, nor a
+            // theme's post-processing effects. The desktop host stores and
+            // draws effects (`client/extension`, `shader_draw`).
             UiOp::RegisterImage { .. }
             | UiOp::SetBackground { .. }
             | UiOp::SetProfileArt { .. }
             | UiOp::SetWindowOnTop { .. }
             | UiOp::SetWindowOpacity { .. }
-            | UiOp::SetString { .. } => {}
+            | UiOp::SetString { .. }
+            | UiOp::SetEffects { .. } => {}
             UiOp::SetActive { slot, id, active } => {
                 if !self
                     .slot_items
@@ -1312,9 +1315,6 @@ impl ClientBackend for MockBackend {
                     self.style_rules.push((p, rules));
                 }
             }
-            // The mock draws no post-processing; the desktop host stores and
-            // draws a theme's effects (`client/extension`, `shader_draw`).
-            UiOp::SetEffects { .. } => {}
             op @ (UiOp::SetDecoration { .. }
             | UiOp::SetDecorations { .. }
             | UiOp::ClearDecorations { .. }

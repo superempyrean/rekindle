@@ -10,6 +10,7 @@ use rekindle_plugin_host::home::{Home, TrustContext};
 use rekindle_plugin_host::manager::{Effect, Inspected, Manager, PANEL};
 use rekindle_plugin_host::model::{Element, UiEvent, UiValue};
 use rekindle_plugin_host::signing::{self, Keypair};
+use rekindle_plugin_host::theme_import::Fetches;
 use rekindle_plugin_host::{store, theme, updates};
 
 #[expect(dead_code, reason = "these tests need no plugin")]
@@ -246,7 +247,7 @@ fn an_imported_theme_is_the_users_own_and_in_use() {
     let [Effect::Import { text }] = fx.as_slice() else {
         panic!("{fx:?}")
     };
-    let fx = m.imported(text, &Default::default());
+    let fx = m.imported(text, &Fetches::default());
     assert!(fx.contains(&Effect::ThemesChanged));
     let file = home.themes_dir().join("local.driftwood.theme.json");
     assert!(file.exists());
@@ -263,7 +264,7 @@ fn an_imported_theme_is_the_users_own_and_in_use() {
     // A second theme of the user's: using it turns Driftwood off.
     m.imported(
         ":root { --background-primary: #000000; }",
-        &Default::default(),
+        &Fetches::default(),
     );
     assert!(
         home.themes_dir()
