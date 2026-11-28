@@ -726,6 +726,10 @@ fn tree_context(roots: &[rekindle_extension::trees::Drawn]) -> crate::tree::Cont
         } else {
             Default::default()
         },
+        guest_sheet: e
+            .guest()
+            .nodes()
+            .any(|n| n.kind == rekindle_wire::ElementKind::SHEET),
     })
     .unwrap_or_default()
 }

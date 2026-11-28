@@ -85,6 +85,8 @@ pub(crate) struct Context {
     pub(crate) top: f32,
     /// The `uri` the guest gives each user's avatar, by the user's id.
     pub(crate) avatars: BTreeMap<String, String>,
+    /// The guest shows a sheet of its own, such as a profile's.
+    pub(crate) guest_sheet: bool,
 }
 
 /// The avatars in `tree`, by user id: the CDN URLs of its images that hold
@@ -541,13 +543,17 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
             &r.plugin,
             &element(&r.root.surface, r.root.root, &Action::Close),
         ));
-        // A popout is the guest's own sheet. A modal goes in the layer
-        // that holds the modal layer and the guest's sheets, after them, so
-        // it opens over a sheet it was opened from, such as a profile's.
-        let under = if matches!(r.root.kind, RootKind::Popout { .. }) {
-            under.clone()
+        // A popout is the guest's own sheet. The platform draws the guest's
+        // sheets over the rest of its screen, so while one is open, such as
+        // the profile a menu was opened from, a modal goes in its stack.
+        let under = if matches!(r.root.kind, RootKind::Modal) && ctx.guest_sheet {
+            use rekindle_wire_inject::Selector;
+            Selector::All(vec![
+                Selector::Kind(ElementKind::STACK),
+                Selector::Kind(ElementKind::SHEET).child_of(),
+            ])
         } else {
-            under.clone().parent_of()
+            under.clone()
         };
         out.mounts.push(Mount {
             under,
