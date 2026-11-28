@@ -20,7 +20,9 @@ pub mod div;
 pub mod field;
 pub mod fonts;
 pub mod gate;
+pub mod idle;
 pub mod image;
+pub mod keys;
 pub mod media;
 pub mod menu;
 pub mod native;
@@ -34,6 +36,7 @@ pub mod slider;
 pub mod surfaces;
 pub mod symbols;
 pub mod text;
+pub mod toolbar;
 
 pub use debug::StyleOffsets;
 pub use div::Div;

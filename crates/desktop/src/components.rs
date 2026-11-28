@@ -103,7 +103,7 @@ fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
 }
 
 /// The instructions from `va`, `len` bytes of them.
-fn code_at(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction>> {
+pub(crate) fn code_at(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction>> {
     let code = image
         .read(va, usize::try_from(len)?)
         .with_context(|| format!("{va:#x} is unmapped"))?;
@@ -112,7 +112,7 @@ fn code_at(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction>> {
 
 /// The function at `va`, to its unwind entry's end, or `len` bytes of it if
 /// it has none.
-fn function_code(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction>> {
+pub(crate) fn function_code(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction>> {
     match image.function(va) {
         Some((start, end)) if start == va => code_at(image, va, end - va),
         _ => code_at(image, va, len),
@@ -120,7 +120,7 @@ fn function_code(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<Instruction
 }
 
 /// The direct calls in `insns`, as `(site, target)`.
-fn calls(insns: &[Instruction]) -> Vec<(u64, u64)> {
+pub(crate) fn calls(insns: &[Instruction]) -> Vec<(u64, u64)> {
     insns
         .iter()
         .filter(|i| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
@@ -130,7 +130,7 @@ fn calls(insns: &[Instruction]) -> Vec<(u64, u64)> {
 
 /// The one `lea r, [rip + string]` of the string `text`, which must occur
 /// once.
-fn only_load(image: &Image<'_>, text: &[u8]) -> Result<u64> {
+pub(crate) fn only_load(image: &Image<'_>, text: &[u8]) -> Result<u64> {
     let name = String::from_utf8_lossy(text);
     let at = one_of(&format!("the string {name:?}"), &image.find(text))?;
     let leas: Vec<u64> = image.leas_into(&[at]).iter().map(|l| l.0).collect();
@@ -190,7 +190,7 @@ pub(crate) fn rc_field(insns: &[Instruction]) -> Option<usize> {
 
 /// The size a builder returns its value with: the largest `mov ecx, n`
 /// before a `rep movsb`, or `mov r8d, n` before a call (`memcpy`).
-fn return_size(insns: &[Instruction]) -> Option<usize> {
+pub(crate) fn return_size(insns: &[Instruction]) -> Option<usize> {
     insns
         .windows(4)
         .filter_map(|w| {
