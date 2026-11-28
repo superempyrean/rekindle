@@ -44,6 +44,7 @@ mod gateway;
 mod hooks;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub mod http;
+mod icons;
 mod image;
 mod install;
 mod layout;

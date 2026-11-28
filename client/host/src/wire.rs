@@ -723,7 +723,7 @@ pub(crate) fn slot_button_mounts(
                 cells.extend(slot.active.iter().cloned());
             }
             let icon = (!slot.icon.is_empty())
-                .then(|| crate::tree::icon_uri(&b.icon))
+                .then(|| crate::icons::icon_uri(&b.icon))
                 .flatten();
             let glyph = if let Some(image) = slot.images.get(&b.glyph) {
                 MountNode {

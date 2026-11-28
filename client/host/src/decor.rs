@@ -104,7 +104,7 @@ const ICON: f64 = 14.0;
 /// has no image for shows its glyph.
 fn badge(root: NodeId, d: &DecorationItem) -> Vec<MountNode> {
     let color = Some(d.color).filter(|c| *c != 0);
-    let Some(uri) = d.icon.as_deref().and_then(crate::tree::icon_uri) else {
+    let Some(uri) = d.icon.as_deref().and_then(crate::icons::icon_uri) else {
         let shown = if d.text.is_empty() { &d.glyph } else { &d.text };
         return vec![text(root, shown, color)];
     };
@@ -145,6 +145,7 @@ fn badge(root: NodeId, d: &DecorationItem) -> Vec<MountNode> {
 }
 
 /// The prefixes of the nodes of the kinds keyed by a message's author.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn author_prefixes(map: &DecorMap) -> Vec<String> {
     map.values()
         .filter(|k| k.by_author)
