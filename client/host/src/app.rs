@@ -1209,7 +1209,7 @@ fn test_tree_press(rest: &str) {
         let ours = mounts.iter().flat_map(|m| &m.nodes).filter(
             |n| matches!(&n.on_press, Some(Handler::Plugin { plugin: p, .. }) if p == plugin),
         );
-        tree::tree_handler(ours, node, what, index).map(|(n, el)| (n.id, el))
+        crate::tree::tree_handler(ours, node, what, index).map(|(n, el)| (n.id, el))
     })
     .flatten();
     let Some((id, element)) = found else {
