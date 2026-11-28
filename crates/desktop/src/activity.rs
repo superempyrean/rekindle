@@ -3,29 +3,31 @@
 //! rest of the Activity Privacy page's switches.
 //!
 //! Each switch of that page is a row built with a kind byte, an index into
-//! the client's own enum of boolean settings. Its click handler calls one
-//! function with the kind and the new value, which logs the change under
-//! the setting's analytics name (a `&str` table indexed by the kind,
-//! `activity_privacy_setting` for "Share my activity") and then calls the
-//! client's setter with its client `Arc`, the kind and the value. The
-//! setter stores the change and sends it to Discord, as the switch does.
+//! the client's own enum of boolean settings, and a weak handle to the
+//! entity that holds the user's settings. Its click handler calls the
+//! client's `set_toggle(kind, value, weak, cx)`, which logs the change
+//! under the setting's analytics name (a `&str` table indexed by the kind,
+//! `activity_privacy_setting` for "Share my activity"), then stores the
+//! change and sends it to Discord.
 //!
 //! [`resolve`] finds:
 //!
-//! - `set`, the setter: in the function that loads the names table, the
-//!   call whose arguments are the kind and the value, `mov edx, r32; mov
-//!   r8d, r32; call`.
+//! - `set`, `set_toggle`: the function that loads the names table and
+//!   calls the analytics builder with the kind and the value, `mov edx,
+//!   r32; mov r8d, r32; call`.
 //! - `kind`, the "Share my activity" switch's kind: the index of
 //!   `activity_privacy_setting` in the table.
 //! - `get`, the reader the page's rows call for their switch's state,
-//!   `get(entity, &kind) -> bool`, where the client `Arc` is at
-//!   `entity + 0x20`: the first call of the row builder that the page
-//!   calls after loading the `ap-share` row's id.
-//! - `lock`, the client's store guard the reader takes, `lock(out,
-//!   &Arc<Client>, location)`: `mov rax, [rdx]; mov rdx, [rax + disp32];
-//!   add rdx, 0x10; jmp`. The page calls it, and so do many renders, so a
-//!   host that hooks its entry soon has the client `Arc` to call the
-//!   setter with.
+//!   `get(view, &kind) -> bool`, where the view holds the settings entity
+//!   at `+0x20`: the first call of the row builder that the page calls
+//!   after loading the `ap-share` row's id.
+//! - `downgrade`, the row builder's call that makes the weak handle from
+//!   the view: `mov rax, [rcx + 0x28]; lea rdx, [rcx + 0x20]; mov rcx,
+//!   rax; jmp`.
+//! - `lock`, the read of the settings entity the reader takes, `lock(out,
+//!   &Entity, location)`: `mov rax, [rdx]; mov rdx, [rax + disp32]; add
+//!   rdx, 0x10; jmp`. The page calls it, and so do many renders, so a host
+//!   that hooks its entry soon has the entity's two words.
 
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -44,6 +46,10 @@ pub struct Activity {
     pub set: u64,
     pub get: u64,
     pub lock: u64,
+    pub downgrade: u64,
+    /// `set_toggle`'s first call, the upgrade of its weak handle,
+    /// `upgrade(id, weak, cx) -> Option<&View>`.
+    pub upgrade: u64,
     /// The "Share my activity" switch's kind.
     pub kind: u8,
 }
@@ -122,8 +128,18 @@ fn calls(f: &[Instruction]) -> impl Iterator<Item = (u64, u64)> + '_ {
         .map(|i| (i.ip(), i.near_branch_target()))
 }
 
-/// The page builder's lock and the reader its rows call.
-fn page(image: &Image<'_>) -> Result<(u64, u64)> {
+/// The downgrade's shape: `mov rax, [rcx + 0x28]; lea rdx, [rcx + 0x20];
+/// mov rcx, rax; jmp`.
+fn is_downgrade(image: &Image<'_>, va: u64) -> bool {
+    image.read(va, 12).is_some_and(|b| {
+        b == [
+            0x48, 0x8b, 0x41, 0x28, 0x48, 0x8d, 0x51, 0x20, 0x48, 0x89, 0xc1, 0xe9,
+        ]
+    })
+}
+
+/// The page builder's lock, and the reader and downgrade its rows call.
+fn page(image: &Image<'_>) -> Result<(u64, u64, u64)> {
     // "ap-share" exactly: the id is a `&str` of 8 bytes, so only a lea of
     // its start counts.
     let ids = image.find(ROW_ID);
@@ -137,17 +153,24 @@ fn page(image: &Image<'_>) -> Result<(u64, u64)> {
         // The row builder is the first call after the id's lea; its first
         // call reads the switch's state.
         let row = calls(&f).find(|&(at, _)| at > lea).map(|(_, t)| t);
-        let get = row
+        let row = row
             .and_then(|r| image.function(r))
             .and_then(|r| decode(image, r).ok())
-            .and_then(|r| calls(&r).next().map(|(_, t)| t));
-        if let (Some(lock), Some(get)) = (lock, get) {
-            found.push((lock, get));
+            .unwrap_or_default();
+        let get = calls(&row).next().map(|(_, t)| t);
+        let downgrade = calls(&row)
+            .map(|(_, t)| t)
+            .find(|&t| is_downgrade(image, t));
+        if let (Some(lock), Some(get), Some(downgrade)) = (lock, get, downgrade) {
+            found.push((lock, get, downgrade));
         }
     }
     found.sort_unstable();
     found.dedup();
-    one_of("the Activity Privacy page's lock and reader", &found)
+    one_of(
+        "the Activity Privacy page's lock, reader and downgrade",
+        &found,
+    )
 }
 
 pub fn resolve(image: &Image<'_>) -> Result<Activity> {
@@ -173,14 +196,16 @@ pub fn resolve(image: &Image<'_>) -> Result<Activity> {
         };
         let f = decode(image, range)?;
         let after: Vec<Instruction> = f.into_iter().filter(|i| i.ip() > lea).collect();
-        if let Some(set) = setter_call(&after) {
-            found.push((set, u8::try_from((slot - table) / 8)?));
+        if setter_call(&after).is_some()
+            && let Some((_, upgrade)) = calls(&decode(image, range)?).next()
+        {
+            found.push((range.0, upgrade, u8::try_from((slot - table) / 8)?));
         }
     }
     found.sort_unstable();
     found.dedup();
-    let (set, kind) = one_of("the boolean settings' setter", &found)?;
-    let (lock, get) = page(image)?;
+    let (set, upgrade, kind) = one_of("set_toggle", &found)?;
+    let (lock, get, downgrade) = page(image)?;
     if !is_lock(image, lock) {
         bail!("the lock at {lock:#x} isn't the store's guard");
     }
@@ -188,6 +213,8 @@ pub fn resolve(image: &Image<'_>) -> Result<Activity> {
         set,
         get,
         lock,
+        downgrade,
+        upgrade,
         kind,
     })
 }
@@ -207,8 +234,15 @@ mod tests {
         let a = resolve(&image).unwrap();
         let rva = |va: u64| va - image.base();
         assert_eq!(
-            (rva(a.set), rva(a.get), rva(a.lock), a.kind),
-            (0x6ed8110, 0x19e2fc, 0x6e09090, 22)
+            (
+                rva(a.set),
+                rva(a.get),
+                rva(a.lock),
+                rva(a.downgrade),
+                rva(a.upgrade),
+                a.kind
+            ),
+            (0x5c29ac3, 0x19e2fc, 0x6e09090, 0x8de698f, 0x8de7c77, 22)
         );
     }
 }
