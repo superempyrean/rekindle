@@ -3,9 +3,9 @@
 //!
 //! Each test reads one executable named by an environment variable and is
 //! skipped without it. `REKINDLE_DESKTOP_<PLATFORM>` names a desktop client
-//! build; `REKINDLE_STANDIN_<PLATFORM>` names another GPUI application
-//! built for that platform (Zed's release builds are the ones used), which
-//! checks the container and pointer formats before a client build exists.
+//! build; `REKINDLE_ZED_<PLATFORM>` names Zed's release build for that
+//! platform, a GPUI application of the client's size, which checks the
+//! container and pointer formats before a client build exists.
 //! `<PLATFORM>` is `LINUX_X64`, `LINUX_ARM64`, `MACOS_ARM64` or `MACOS_X64`.
 
 use rekindle_analysis::gpui_stack::{self, Renderer};
@@ -73,25 +73,25 @@ fn check(var: &str, renderer: Renderer) {
 #[test]
 fn linux_x64() {
     check("REKINDLE_DESKTOP_LINUX_X64", Renderer::Wgpu);
-    check("REKINDLE_STANDIN_LINUX_X64", Renderer::Wgpu);
+    check("REKINDLE_ZED_LINUX_X64", Renderer::Wgpu);
 }
 
 #[test]
 fn linux_arm64() {
     check("REKINDLE_DESKTOP_LINUX_ARM64", Renderer::Wgpu);
-    check("REKINDLE_STANDIN_LINUX_ARM64", Renderer::Wgpu);
+    check("REKINDLE_ZED_LINUX_ARM64", Renderer::Wgpu);
 }
 
 #[test]
 fn macos_arm64() {
     check("REKINDLE_DESKTOP_MACOS_ARM64", Renderer::Metal);
-    check("REKINDLE_STANDIN_MACOS_ARM64", Renderer::Metal);
+    check("REKINDLE_ZED_MACOS_ARM64", Renderer::Metal);
 }
 
 #[test]
 fn macos_x64() {
     check("REKINDLE_DESKTOP_MACOS_X64", Renderer::Metal);
-    check("REKINDLE_STANDIN_MACOS_X64", Renderer::Metal);
+    check("REKINDLE_ZED_MACOS_X64", Renderer::Metal);
 }
 
 #[test]

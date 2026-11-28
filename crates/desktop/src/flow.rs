@@ -153,10 +153,11 @@ pub enum Value {
     Entry(Reg, i64),
     /// The stack pointer at entry plus an offset: a local's address.
     Stack(i64),
-    /// What load `n` of [`Flow::loads`] read.
-    Load(u32),
-    /// What call `n` of [`Flow::calls`] returned.
-    Ret(u32),
+    /// What load `n` of [`Flow::loads`] read, plus an offset: a pointer
+    /// the code read and the address of one of its fields.
+    Load(u32, i64),
+    /// What call `n` of [`Flow::calls`] returned, plus an offset.
+    Ret(u32, i64),
 }
 
 impl Value {
@@ -166,7 +167,9 @@ impl Value {
             Self::Addr(a) => Self::Addr(a.wrapping_add_signed(by)),
             Self::Entry(r, o) => Self::Entry(r, o.wrapping_add(by)),
             Self::Stack(o) => Self::Stack(o.wrapping_add(by)),
-            _ => Self::Unknown,
+            Self::Load(n, o) => Self::Load(n, o.wrapping_add(by)),
+            Self::Ret(n, o) => Self::Ret(n, o.wrapping_add(by)),
+            Self::Unknown => Self::Unknown,
         }
     }
 
@@ -265,11 +268,29 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// The value load `n` read, as the `(base, disp)` it read from.
+    /// The load whose result `value` is, at any offset.
     #[must_use]
     pub fn load(&self, value: Value) -> Option<&Load> {
         match value {
-            Value::Load(n) => self.loads.get(n as usize),
+            Value::Load(n, _) => self.loads.get(n as usize),
+            _ => None,
+        }
+    }
+
+    /// Where `value` points, relative to the function's argument `n`:
+    /// `Some(off)` for the argument plus `off`, or for what the argument
+    /// points to plus `off` (a `&&T` the code dereferences, as the `Debug`
+    /// of a reference does before it reaches `T`'s).
+    #[must_use]
+    pub fn arg_offset(&self, value: Value, n: usize) -> Option<i64> {
+        let arg = self.abi.arg(n)?;
+        match value {
+            Value::Entry(r, off) if r == arg => Some(off),
+            Value::Load(_, off) => {
+                let load = self.load(value)?;
+                (load.base == Value::Entry(arg, 0) && load.disp == 0 && load.width == 8)
+                    .then_some(off)
+            }
             _ => None,
         }
     }
@@ -278,7 +299,7 @@ impl Flow {
     #[must_use]
     pub fn call(&self, value: Value) -> Option<&Call> {
         match value {
-            Value::Ret(n) => self.calls.get(n as usize),
+            Value::Ret(n, _) => self.calls.get(n as usize),
             _ => None,
         }
     }
@@ -379,7 +400,7 @@ impl State {
             disp,
             width,
         });
-        Value::Load(n)
+        Value::Load(n, 0)
     }
 
     fn store(
@@ -432,7 +453,7 @@ impl State {
             }
         }
         self.outgoing.clear();
-        self.set(self.abi.ret(), Value::Ret(n));
+        self.set(self.abi.ret(), Value::Ret(n, 0));
     }
 
     /// An unconditional branch or a return ends the block.
@@ -990,7 +1011,7 @@ mod tests {
             (st.base, st.disp, st.value),
             (Value::Entry(Reg(0), 0), 8, Value::Imm(0))
         );
-        assert_eq!(f.returns[0].1, Value::Ret(0));
+        assert_eq!(f.returns[0].1, Value::Ret(0, 0));
     }
 
     #[test]
@@ -1006,6 +1027,6 @@ mod tests {
         let f = read(Abi::Aapcs64, &code, 0);
         assert_eq!(f.calls[1].arg(1), Value::Entry(Reg(0), 0));
         assert_eq!(f.calls[1].arg(2), Value::Unknown);
-        assert_eq!(f.calls[1].arg(0), Value::Ret(0));
+        assert_eq!(f.calls[1].arg(0), Value::Ret(0, 0));
     }
 }

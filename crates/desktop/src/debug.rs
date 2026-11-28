@@ -27,13 +27,14 @@
 //!
 //! Nested structs (`text`, `padding`, `gap`, ...) have their own derived
 //! `Debug::fmt`, reached through the field's `&dyn Debug` vtable at `+0x18`.
+//! The macOS builds pass that `fmt` itself in the vtable's place.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
 
-use crate::flow::{Flow, Value};
+use crate::flow::Flow;
 use crate::image::Image;
 
 /// A style field's byte offset, keyed by the name its `Debug::fmt` prints.
@@ -160,7 +161,16 @@ pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
         }
     }
     for (key, vtable) in nested {
-        let Some(fmt) = image.qword(vtable as u64 + 0x18) else {
+        // The field's `&dyn Debug` vtable, whose `fmt` is at `+0x18`, or,
+        // where the compiler specialized `field` for one type, that `fmt`
+        // itself.
+        let vtable = vtable as u64;
+        let fmt = if image.is_code(vtable) {
+            Some(vtable)
+        } else {
+            image.qword(vtable + 0x18)
+        };
+        let Some(fmt) = fmt else {
             continue;
         };
         let Some((start, _)) = image.function(fmt) else {
@@ -263,28 +273,27 @@ fn scan(image: &Image<'_>, start: u64, depth: u8) -> BTreeMap<String, usize> {
 /// [`scan`] over `flow`, reading field names with `read`. Each field is a
 /// call of `DebugStruct::field(&mut builder, name, len, &self.field,
 /// vtable)`: the name an address the code formed, its length a constant,
-/// the field the function's own first argument plus the field's offset.
+/// the field `self` plus the field's offset, where `self` is the
+/// function's first argument or, when the function is the `Debug` of a
+/// reference with `T`'s inlined, what that argument points to.
 fn scan_flow<'a>(
     flow: &Flow,
     depth: u8,
     read: impl Fn(u64, usize) -> Option<&'a [u8]>,
 ) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    let Some(Value::Entry(this, _)) = flow.entry_arg(0) else {
-        return out;
-    };
     for call in &flow.calls {
         let (Some(name_va), Some(name_len)) = (call.arg(1).addr(), call.arg(2).imm()) else {
             continue;
         };
-        let Value::Entry(base, offset) = call.arg(3) else {
+        let Some(offset) = flow.arg_offset(call.arg(3), 0) else {
             continue;
         };
         let (Ok(offset), Ok(name_len)) = (usize::try_from(offset), usize::try_from(name_len))
         else {
             continue;
         };
-        if base != this || !(1..=64).contains(&name_len) {
+        if !(1..=64).contains(&name_len) {
             continue;
         }
         let Some(text) = read(name_va, name_len).and_then(|t| std::str::from_utf8(t).ok()) else {

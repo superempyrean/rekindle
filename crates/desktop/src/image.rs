@@ -143,6 +143,18 @@ impl<'a> Image<'a> {
         Some(flow::read(self.abi(), code, start))
     }
 
+    /// [`Image::flow`] for a function the table may not list, such as a
+    /// Windows leaf function, which needs no unwind data: the function's
+    /// extent if it has one, else the `len` bytes at `start`.
+    #[must_use]
+    pub fn flow_leaf(&self, start: u64, len: usize) -> Option<Flow> {
+        if let Some(flow) = self.flow(start) {
+            return Some(flow);
+        }
+        let code = self.read(start, len)?;
+        Some(flow::read(self.abi(), code, start))
+    }
+
     fn extents(
         &self,
         keep: impl Fn(&rekindle_sigmatch::short::Section) -> bool,

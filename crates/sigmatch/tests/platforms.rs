@@ -3,9 +3,10 @@
 //!
 //! Each test reads one executable named by an environment variable and is
 //! skipped without it: `REKINDLE_DESKTOP_<PLATFORM>` for a desktop client
-//! build, `REKINDLE_STANDIN_<PLATFORM>` for another GPUI application built
-//! for that platform, `<PLATFORM>` being `LINUX_X64`, `LINUX_ARM64`,
-//! `MACOS_ARM64` or `MACOS_X64`. `REKINDLE_DESKTOP_EXE` is the Windows build.
+//! build, `REKINDLE_ZED_<PLATFORM>` for Zed's release build for that
+//! platform, a GPUI application of the client's size. `<PLATFORM>` is
+//! `LINUX_X64`, `LINUX_ARM64`, `MACOS_ARM64` or `MACOS_X64`, and
+//! `REKINDLE_DESKTOP_EXE` is the Windows build.
 
 use rekindle_sigmatch::short::{Format, Machine, PeImage};
 
@@ -71,7 +72,7 @@ fn check(var: &str, format: Format, machine: Machine) {
 #[test]
 fn linux_x64() {
     check("REKINDLE_DESKTOP_LINUX_X64", Format::Elf, Machine::X86_64);
-    check("REKINDLE_STANDIN_LINUX_X64", Format::Elf, Machine::X86_64);
+    check("REKINDLE_ZED_LINUX_X64", Format::Elf, Machine::X86_64);
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn linux_arm64() {
         Machine::Aarch64,
     );
     check(
-        "REKINDLE_STANDIN_LINUX_ARM64",
+        "REKINDLE_ZED_LINUX_ARM64",
         Format::Elf,
         Machine::Aarch64,
     );
@@ -96,7 +97,7 @@ fn macos_arm64() {
         Machine::Aarch64,
     );
     check(
-        "REKINDLE_STANDIN_MACOS_ARM64",
+        "REKINDLE_ZED_MACOS_ARM64",
         Format::MachO,
         Machine::Aarch64,
     );
@@ -105,7 +106,7 @@ fn macos_arm64() {
 #[test]
 fn macos_x64() {
     check("REKINDLE_DESKTOP_MACOS_X64", Format::MachO, Machine::X86_64);
-    check("REKINDLE_STANDIN_MACOS_X64", Format::MachO, Machine::X86_64);
+    check("REKINDLE_ZED_MACOS_X64", Format::MachO, Machine::X86_64);
 }
 
 #[test]

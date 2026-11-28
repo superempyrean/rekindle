@@ -19,9 +19,9 @@
 //! tags from `0x19`. Its vtable's `inner_element` entry returns the element
 //! 24 bytes before the end of the `Drawable`.
 
-use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use anyhow::{Result, bail};
 
+use crate::flow::Flow;
 use crate::image::Image;
 
 const ARENA_PANIC: &[u8] = b"arena callback produces a result";
@@ -43,19 +43,6 @@ pub struct Text {
     pub element_at: usize,
 }
 
-fn decode(image: &Image<'_>, start: u64, end: u64) -> Result<Vec<Instruction>> {
-    let len = usize::try_from(end - start)?;
-    let code = image.read(start, len).context("function is unmapped")?;
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut out = Vec::new();
-    while decoder.can_decode() {
-        let mut insn = Instruction::default();
-        decoder.decode_out(&mut insn);
-        out.push(insn);
-    }
-    Ok(out)
-}
-
 /// The out-of-line `AnyElement::new` functions: the ones that load the
 /// arena panic message.
 fn arena_conversions(image: &Image<'_>) -> Vec<u64> {
@@ -72,44 +59,27 @@ fn arena_conversions(image: &Image<'_>) -> Vec<u64> {
     out
 }
 
-/// The vtable a conversion stores at `[sret + 0x10]`: `lea rax, [rip + V]`
-/// followed by `mov [reg + 0x10], rax`.
-fn stored_vtable(instructions: &[Instruction]) -> Option<u64> {
-    instructions.windows(2).find_map(|pair| {
-        let (lea, mov) = (&pair[0], &pair[1]);
-        (lea.mnemonic() == Mnemonic::Lea
-            && lea.is_ip_rel_memory_operand()
-            && mov.mnemonic() == Mnemonic::Mov
-            && mov.op0_kind() == OpKind::Memory
-            && mov.memory_displacement64() == 0x10
-            && mov.op1_kind() == OpKind::Register
-            && mov.op1_register() == lea.op0_register())
-        .then(|| lea.ip_rel_memory_address())
-    })
+/// The vtable a conversion stores at `[sret + 0x10]`: an image address
+/// the code formed, stored at that displacement.
+fn stored_vtable(flow: &Flow) -> Option<u64> {
+    flow.stores
+        .iter()
+        .find(|s| s.disp == 0x10 && s.width == 8 && s.value.addr().is_some())
+        .and_then(|s| s.value.addr())
 }
 
-/// Whether the function compares `cl` with `imm`.
-fn compares_cl(instructions: &[Instruction], imm: u8) -> bool {
-    instructions.iter().any(|insn| {
-        insn.mnemonic() == Mnemonic::Cmp
-            && insn.op0_kind() == OpKind::Register
-            && insn.op0_register() == Register::CL
-            && insn.op1_kind() == OpKind::Immediate8
-            && insn.immediate8() == imm
-    })
+/// Whether the function compares a byte with `imm`: `cmp cl, imm` on
+/// x86-64, `cmp w8, #imm` on AArch64.
+fn compares(flow: &Flow, imm: u64) -> bool {
+    flow.cmps.iter().any(|c| c.imm == imm)
 }
 
-/// The offset `inner_element` returns: its first instruction is
-/// `lea rax, [rcx + X]`.
+/// The offset `inner_element` returns: `self` plus that offset, as `lea
+/// rax, [rcx + X]` or `add x0, x0, #X` and a return.
 fn inner_element_offset(image: &Image<'_>, entry: u64) -> Option<usize> {
-    let code = image.read(entry, 16)?;
-    let mut decoder = Decoder::with_ip(64, code, entry, DecoderOptions::NONE);
-    let insn = decoder.decode();
-    (insn.mnemonic() == Mnemonic::Lea
-        && insn.op0_register() == Register::RAX
-        && insn.memory_base() == Register::RCX
-        && insn.memory_index() == Register::None)
-        .then(|| insn.memory_displacement64() as usize)
+    let flow = image.flow_leaf(entry, 16)?;
+    let (_, value) = flow.returns.first()?;
+    usize::try_from(flow.arg_offset(*value, 0)?).ok()
 }
 
 /// Resolve `AnyElement::new::<SharedString>` and its vtable.
@@ -118,17 +88,15 @@ pub fn resolve(image: &Image<'_>) -> Result<Text> {
     if conversions.is_empty() {
         bail!("no AnyElement::new loads the arena panic message");
     }
+    // The conversions whose element is 24 bytes, as a `SharedString` is,
+    // and whether each drops a `SharedString` (`None` is 0xFF, an
+    // `Arc<str>` from 0x19), itself or in a function it calls.
     let mut found = Vec::new();
     for start in conversions {
-        let Some((_, end)) = image.function(start) else {
+        let Some(flow) = image.flow(start) else {
             continue;
         };
-        let instructions = decode(image, start, end)?;
-        // A SharedString's drop: `None` is 0xFF, an Arc<str> from 0x19.
-        if !compares_cl(&instructions, 0xFF) || !compares_cl(&instructions, 0x19) {
-            continue;
-        }
-        let Some(vtable) = stored_vtable(&instructions) else {
+        let Some(vtable) = stored_vtable(&flow) else {
             continue;
         };
         let Some(size) = image
@@ -137,27 +105,41 @@ pub fn resolve(image: &Image<'_>) -> Result<Text> {
         else {
             continue;
         };
-        let Some(inner) = image.qword(vtable + 0x18) else {
+        let Some(element_at) = image
+            .qword(vtable + 0x18)
+            .and_then(|inner| inner_element_offset(image, inner))
+        else {
             continue;
         };
-        let Some(element_at) = inner_element_offset(image, inner) else {
+        if element_at + SHARED_STRING != size {
             continue;
-        };
-        if element_at + SHARED_STRING == size {
-            found.push(Text {
+        }
+        let drops = |f: &Flow| compares(f, 0xFF) && compares(f, 0x19);
+        let drops_string = drops(&flow)
+            || flow
+                .calls
+                .iter()
+                .filter_map(|c| image.flow(c.target?))
+                .any(|f| drops(&f));
+        found.push((
+            Text {
                 into_any: start,
                 vtable,
                 drawable_size: size,
                 element_at,
-            });
-        }
+            },
+            drops_string,
+        ));
+    }
+    if found.len() > 1 {
+        found.retain(|(_, drops_string)| *drops_string);
     }
     match found.len() {
-        1 => Ok(found.remove(0)),
+        1 => Ok(found.remove(0).0),
         0 => bail!("no AnyElement::new for a 24-byte SharedString element"),
         n => bail!(
             "{n} SharedString AnyElement::new candidates: {:x?}",
-            found.iter().map(|t| t.into_any).collect::<Vec<_>>()
+            found.iter().map(|t| t.0.into_any).collect::<Vec<_>>()
         ),
     }
 }
