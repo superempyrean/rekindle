@@ -57,6 +57,26 @@ struct Entry {
 }
 
 impl Bundle {
+    /// Why neither load path can start this version, or `None`. A shim client
+    /// needs the shim and the host it loads ([`crate::launch::SHIM_DLL`],
+    /// [`crate::launch::HOST_DLL`]); an injected client needs the injected
+    /// host ([`crate::state::INJECT_HOST_DLL`]). A bundle may hold both.
+    pub fn missing_host(&self) -> Option<String> {
+        use crate::launch::{HOST_DLL, SHIM_DLL};
+        use crate::state::INJECT_HOST_DLL;
+        let has = |name: &str| self.files.iter().any(|(n, _)| n == name);
+        if (has(SHIM_DLL) && has(HOST_DLL)) || has(INJECT_HOST_DLL) {
+            return None;
+        }
+        Some(if has(SHIM_DLL) {
+            format!("has the shim but not the host it loads ({HOST_DLL})")
+        } else {
+            format!(
+                "has no host: neither the shim and its host ({SHIM_DLL}, {HOST_DLL}) nor the injected host ({INJECT_HOST_DLL})"
+            )
+        })
+    }
+
     /// The files as a framework listing (what the release channel lists).
     pub fn framework(&self) -> Framework {
         Framework {
@@ -237,6 +257,39 @@ mod tests {
                 ("anchors.json".into(), b"{}".to_vec()),
             ],
         }
+    }
+
+    #[test]
+    fn a_bundle_needs_a_host_one_load_path_can_start() {
+        let with = |names: &[&str]| Bundle {
+            version: "0.9.0".into(),
+            files: names
+                .iter()
+                .map(|n| ((*n).to_string(), Vec::new()))
+                .collect(),
+        };
+        assert!(
+            with(&["dwmapi.dll", "rekindle_host.dll"])
+                .missing_host()
+                .is_none()
+        );
+        assert!(
+            with(&["rekindle_phoenix_host.dll", "rekindle_phoenix_runtime.dll"])
+                .missing_host()
+                .is_none()
+        );
+        assert!(
+            with(&["dwmapi.dll"])
+                .missing_host()
+                .unwrap()
+                .contains("rekindle_host.dll")
+        );
+        assert!(
+            with(&["rekindle_host.dll", "anchors.json"])
+                .missing_host()
+                .unwrap()
+                .contains("injected host")
+        );
     }
 
     #[test]

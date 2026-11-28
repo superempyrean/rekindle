@@ -42,7 +42,7 @@
 //! on disk is caught at the next start. A file on the release channel's
 //! blocklist (`updates`) is never loaded.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -374,6 +374,23 @@ pub struct LoadReport {
     pub result: Result<(), String>,
 }
 
+/// What [`Home::install_bundled`] did with the plugins in a version's folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bundled {
+    /// Installed or updated, as `<id> <version>`.
+    pub installed: Vec<String>,
+    /// Left as they are: installed at that version or a newer one, or
+    /// uninstalled by the user.
+    pub kept: Vec<String>,
+    /// File names that weren't installed, and why.
+    pub refused: Vec<(String, String)>,
+}
+
+enum BundledStep {
+    Installed(String),
+    Kept(String),
+}
+
 /// The user's rekindle home directory.
 ///
 /// Plugin ids are directory names here, so every method that takes an id
@@ -579,6 +596,90 @@ impl Home {
         }
         self.write_record(&record)?;
         Ok((path, record))
+    }
+
+    /// The plugins a version of rekindle offered, by id, with the version
+    /// it offered ([`Home::install_bundled`]).
+    fn bundled_path(&self) -> PathBuf {
+        self.root.join("bundled.json")
+    }
+
+    /// Install the plugins a version of rekindle ships. `dir` is the version's
+    /// folder, which is flat: each `*.wasm` or `*.theme.json` in it is a
+    /// plugin, with its signature beside it as `<file>.sig`. Other files are
+    /// skipped.
+    ///
+    /// A plugin is installed when the home doesn't have it, and installed
+    /// again when the home's copy is an older version. One the user
+    /// uninstalled after it came from a version's folder is not installed
+    /// again. Each goes through [`Home::install`], so a first-party plugin
+    /// starts off and reinstalling keeps the user's on/off choice. An
+    /// unsigned one is third-party and needs developer mode.
+    pub fn install_bundled(&self, dir: &Path) -> Result<Bundled> {
+        let mut seen: BTreeMap<String, String> =
+            read_json(&self.bundled_path())?.unwrap_or_default();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .with_context(|| format!("reading {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                p.is_file() && (name.ends_with(".wasm") || name.ends_with(".theme.json"))
+            })
+            .collect();
+        files.sort();
+        let mut out = Bundled::default();
+        for path in files {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            match self.install_one_bundled(&path, &mut seen) {
+                Ok(BundledStep::Installed(id)) => out.installed.push(id),
+                Ok(BundledStep::Kept(id)) => out.kept.push(id),
+                Err(e) => out.refused.push((name, format!("{e:#}"))),
+            }
+        }
+        write_json(&self.bundled_path(), &seen)?;
+        Ok(out)
+    }
+
+    fn install_one_bundled(
+        &self,
+        path: &Path,
+        seen: &mut BTreeMap<String, String>,
+    ) -> Result<BundledStep> {
+        let wasm = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let m = manifest::extract(&wasm)?.context("not a rekindle plugin (no manifest)")?;
+        let older = |have: &str| match (
+            semver::Version::parse(have),
+            semver::Version::parse(&m.version),
+        ) {
+            (Ok(have), Ok(ships)) => have < ships,
+            _ => have != m.version,
+        };
+        let installed = self.get(&m.id)?;
+        let label = format!("{} {}", m.id, m.version);
+        // `None`: not installed; `Some(None)`: installed but unreadable.
+        match installed.map(|i| i.manifest.map(|im| im.version)) {
+            None if seen.contains_key(&m.id) => {
+                return Ok(BundledStep::Kept(format!("{label} (uninstalled)")));
+            }
+            Some(Some(have)) if !older(&have) => {
+                seen.insert(m.id.clone(), m.version.clone());
+                return Ok(BundledStep::Kept(label));
+            }
+            _ => {}
+        }
+        let sig_path = signing::sig_path_for(path);
+        let sig = if sig_path.exists() {
+            Some(Signature::load(&sig_path)?)
+        } else {
+            None
+        };
+        self.install(&wasm, sig.as_ref())?;
+        seen.insert(m.id.clone(), m.version.clone());
+        Ok(BundledStep::Installed(label))
     }
 
     /// Turn an installed plugin on or off.
@@ -895,6 +996,63 @@ mod tests {
             TrustContext::default().resolve(wasm, None).unwrap().trust,
             Trust::ThirdParty
         );
+    }
+
+    #[test]
+    fn a_versions_plugins_install_once_update_and_stay_uninstalled() {
+        let root =
+            std::env::temp_dir().join(format!("rekindle-home-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, home_dir) = (root.join("version"), root.join("home"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Keypair::from_seed([1; 32], "Project");
+        let home = Home::new(&home_dir).with_trust(TrustContext::with_keys(vec![project.public()]));
+        let midnight = include_str!("../../../plugins/themes/midnight.theme.json");
+        let ship = |version: &str| {
+            let bytes = midnight.replacen("\"1.0.0\"", &format!("\"{version}\""), 1);
+            let path = dir.join("dev.rekindle.midnight-file.theme.json");
+            std::fs::write(&path, &bytes).unwrap();
+            project
+                .sign_plugin(bytes.as_bytes())
+                .save(&signing::sig_path_for(&path))
+                .unwrap();
+        };
+        ship("1.0.0");
+        std::fs::write(
+            dir.join("dev.rekindle.nebula.theme.json"),
+            include_str!("../../../plugins/themes/nebula.theme.json"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("rekindle_phoenix_host.dll"), b"MZ").unwrap();
+
+        let got = home.install_bundled(&dir).unwrap();
+        assert_eq!(got.installed, ["dev.rekindle.midnight-file 1.0.0"]);
+        assert_eq!(got.refused.len(), 1, "{got:?}");
+        assert!(got.refused[0].1.contains("developer mode"), "{got:?}");
+        let inst = home.get("dev.rekindle.midnight-file").unwrap().unwrap();
+        assert_eq!(inst.state, InstallState::Off, "first-party starts off");
+
+        home.set_enabled("dev.rekindle.midnight-file", true)
+            .unwrap();
+        let got = home.install_bundled(&dir).unwrap();
+        assert!(got.installed.is_empty(), "{got:?}");
+        assert_eq!(got.kept, ["dev.rekindle.midnight-file 1.0.0"]);
+
+        ship("1.1.0");
+        let got = home.install_bundled(&dir).unwrap();
+        assert_eq!(got.installed, ["dev.rekindle.midnight-file 1.1.0"]);
+        let inst = home.get("dev.rekindle.midnight-file").unwrap().unwrap();
+        assert_eq!(
+            (inst.manifest.unwrap().version, inst.state),
+            ("1.1.0".to_string(), InstallState::Ready),
+            "the update keeps the user's on"
+        );
+
+        home.uninstall("dev.rekindle.midnight-file", false).unwrap();
+        let got = home.install_bundled(&dir).unwrap();
+        assert!(got.installed.is_empty(), "{got:?}");
+        assert_eq!(got.kept, ["dev.rekindle.midnight-file 1.1.0 (uninstalled)"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

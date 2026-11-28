@@ -568,12 +568,10 @@ fn pack_flow(args: &[String]) -> Result<()> {
         }
     }
     files.sort();
-    for needed in [launch::SHIM_DLL, launch::HOST_DLL] {
-        if !files.iter().any(|(n, _)| n == needed) {
-            bail!("{} has no {}", dir.display(), needed);
-        }
-    }
     let bundle = Bundle { version, files };
+    if let Some(why) = bundle.missing_host() {
+        bail!("{} {why}", dir.display());
+    }
     std::fs::write(&out, payload::pack(&exe, &bundle)?)
         .with_context(|| format!("writing {}", out.display()))?;
     println!(

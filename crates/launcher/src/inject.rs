@@ -13,6 +13,11 @@
 //! ([`start`]). The host's own initializer does the rest. There is no shim
 //! beside the client, and nothing to place.
 //!
+//! The host is the version folder's [`INJECT_HOST_DLL`], else its
+//! [`HOST_DLL`] ([`host_in`]). Its environment names the folder
+//! ([`rekindle_install::env::HOST_DIR`]), where it finds its logic library
+//! and the plugins the version ships.
+//!
 //! - [`open`] starts the client with the host loaded, for the user.
 //! - [`check`] does the same off the desktop, reads the host's one-line
 //!   report through the handshake file ([`rekindle_install::env::HANDSHAKE`]),
@@ -24,7 +29,7 @@
 
 use std::path::Path;
 
-use rekindle_install::HOST_DLL;
+use rekindle_install::{HOST_DLL, INJECT_HOST_DLL};
 
 /// The flag in a client's PE that makes its loader resolve imports only from
 /// `System32` (`IMAGE_DEPENDENT_LOAD_FLAG_SYSTEM32`).
@@ -127,15 +132,35 @@ fn u32_le(bytes: &[u8], o: usize) -> Option<usize> {
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
 }
 
-/// The host library in a version's folder, the file [`start`] loads. The same
-/// name the shim loads, so one bundle serves both paths.
+/// The host library in a version's folder, the file [`start`] loads: the
+/// injected host ([`INJECT_HOST_DLL`]) if the folder holds one, else the one
+/// the shim loads ([`HOST_DLL`]). A folder can hold both, so one version
+/// serves a shim client and an injected one.
 pub fn host_in(version_dir: &Path) -> std::path::PathBuf {
-    version_dir.join(HOST_DLL)
+    let injected = version_dir.join(INJECT_HOST_DLL);
+    if injected.is_file() {
+        injected
+    } else {
+        version_dir.join(HOST_DLL)
+    }
 }
 
 #[cfg(test)]
 mod parse_tests {
     use super::*;
+
+    #[test]
+    fn the_injected_host_is_preferred_to_the_shims() {
+        let dir = std::env::temp_dir().join(format!("rekindle-inject-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(host_in(&dir), dir.join(HOST_DLL), "nothing there");
+        std::fs::write(dir.join(HOST_DLL), b"MZ").unwrap();
+        assert_eq!(host_in(&dir), dir.join(HOST_DLL));
+        std::fs::write(dir.join(INJECT_HOST_DLL), b"MZ").unwrap();
+        assert_eq!(host_in(&dir), dir.join(INJECT_HOST_DLL));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_non_pe_has_no_flags() {
@@ -233,9 +258,12 @@ mod imp {
     const STILL_ACTIVE: u32 = 259;
 
     /// How long [`check`] waits for the host's report before calling it a
-    /// no-report. A cached resolve reports in well under a second; a cold one
-    /// on this client can take most of this.
-    const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+    /// no-report. A cached resolve reports in about a second. The first launch
+    /// after a client update resolves cold, which took 85 to 370 s on the
+    /// test machine, depending on what else ran. A check that ends
+    /// the client before the resolve finishes leaves nothing cached, so the
+    /// next check would be cold again.
+    const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 
     /// Where the window opens.
     #[derive(Clone, Copy)]
@@ -447,6 +475,7 @@ mod imp {
     pub fn open(client: &Path, version_dir: &Path) -> Result<()> {
         let overrides = [
             (env::INSTALLED, OsStr::new("1")),
+            (env::HOST_DIR, version_dir.as_os_str()),
             ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
         ];
         let _ = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
@@ -471,6 +500,7 @@ mod imp {
         std::fs::create_dir_all(&home).ok();
         let overrides = [
             (env::HANDSHAKE, handshake.as_os_str()),
+            (env::HOST_DIR, version_dir.as_os_str()),
             ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
             // An empty home, so the check loads none of the user's plugins.
             ("REKINDLE_HOME", home.as_os_str()),

@@ -7,7 +7,7 @@
 //!   rekindle.exe.old              the program it replaced, until the next run deletes it
 //!   launcher-update\              a newer program while it downloads and is checked
 //!   state.json                    State
-//!   versions\<version>\           rekindle's own files (the host library, recovered data)
+//!   versions\<version>\           rekindle's own files: the host library, recovered data, plugins
 //!   launcher.log                  what the last launches did
 //!   launcher.log.old              the log before it, once it passed 1 MB
 //! ```
@@ -45,8 +45,13 @@ pub const EXE_NAME: &str = "rekindle.exe";
 /// Checks in a row with no report before a version that never started is
 /// marked bad.
 pub const NO_REPORT_LIMIT: u32 = 3;
-/// The host library in a version's folder.
+/// The host library in a version's folder, which the shim loads.
 pub const HOST_DLL: &str = "rekindle_host.dll";
+/// The host the launcher injects into a client whose loader maps no shim
+/// ([`LoadMode::Inject`]), when the version's folder holds one. It loads its
+/// logic library from the same folder ([`env::HOST_DIR`]). A version without
+/// it is injected with [`HOST_DLL`].
+pub const INJECT_HOST_DLL: &str = "rekindle_phoenix_host.dll";
 
 /// The environment variables the launcher, the shim and the host pass each
 /// other. Each is read by name in more than one of them.
@@ -72,7 +77,9 @@ pub mod env {
     /// The file the host writes its one-line report to.
     pub const HANDSHAKE: &str = "REKINDLE_ATTACH_HANDSHAKE";
     /// The folder the shim loads the host and its data from, in place of the
-    /// one `state.json` names.
+    /// one `state.json` names. For a host it injects, the launcher sets it
+    /// to the version's folder the host came from, which also holds the
+    /// host's logic library and the plugins the version ships.
     pub const HOST_DIR: &str = "REKINDLE_PROXY_DIR";
     /// Turns a launch into the launcher's check: the shim keeps the client
     /// off the desktop, copies the host's report to this file, and ends the
