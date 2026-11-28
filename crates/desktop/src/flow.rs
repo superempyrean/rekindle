@@ -202,6 +202,14 @@ pub struct Call {
     /// An indirect call through a pointer at an image address: an import's
     /// slot or a vtable entry the code addressed directly.
     pub slot: Option<u64>,
+    /// The value called: the target's address, or what the register or
+    /// the memory an indirect call goes through held, such as a load from
+    /// a vtable.
+    pub callee: Value,
+    /// On Windows, `rax` at an indirect call through an image slot. A
+    /// virtual call compiled with Control Flow Guard calls the guard's
+    /// dispatch that way, with the real target in `rax`.
+    pub guard_target: Value,
     /// The first eight arguments, from registers and then the stack.
     pub args: [Value; 8],
     /// A jump to another function in place of a call and a return.
@@ -244,7 +252,8 @@ pub struct Store {
     pub width: u8,
 }
 
-/// A comparison of a value with a constant.
+/// A comparison of a value with a constant: `cmp`, and the comparisons
+/// with zero of `test r, r`, `cbz` and `cbnz`.
 #[derive(Clone, Copy, Debug)]
 pub struct Cmp {
     pub at: u64,
@@ -424,7 +433,13 @@ impl State {
         });
     }
 
-    fn call(&mut self, at: u64, target: Option<u64>, slot: Option<u64>, tail: bool) {
+    fn call(&mut self, at: u64, callee: Value, slot: Option<u64>, tail: bool) {
+        let target = callee.addr();
+        let guard_target = if self.abi == Abi::Win64 && slot.is_some() {
+            self.get(RAX)
+        } else {
+            Value::Unknown
+        };
         let mut args = [Value::Unknown; 8];
         let regs = self.abi.args();
         let stack = self.abi.stack_args_at();
@@ -444,6 +459,8 @@ impl State {
             at,
             target,
             slot,
+            callee,
+            guard_target,
             args,
             tail,
         });
@@ -651,6 +668,18 @@ fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
                 zero_xmm |= 1 << ((insn.op0_register() as u32 - Register::XMM0 as u32) & 31);
                 true
             }
+            // `test r, r` compares `r` with zero.
+            Mnemonic::Test
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op1_kind() == OpKind::Register
+                    && insn.op0_register() == insn.op1_register() =>
+            {
+                if let Some(r) = op_reg(0) {
+                    let value = s.get(r);
+                    s.flow.cmps.push(Cmp { at, value, imm: 0 });
+                }
+                true
+            }
             Mnemonic::Xor
                 if insn.op0_kind() == OpKind::Register
                     && insn.op1_kind() == OpKind::Register
@@ -714,16 +743,22 @@ fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
             }
             Mnemonic::Call => {
                 match insn.op0_kind() {
-                    OpKind::NearBranch64 => s.call(at, Some(insn.near_branch64()), None, false),
+                    OpKind::NearBranch64 => {
+                        s.call(at, Value::Addr(insn.near_branch64()), None, false);
+                    }
                     OpKind::Register => {
-                        let t = op_reg(0).and_then(|r| s.get(r).addr());
-                        s.call(at, t, None, false);
+                        let v = op_reg(0).map_or(Value::Unknown, |r| s.get(r));
+                        s.call(at, v, None, false);
                     }
-                    OpKind::Memory => {
-                        let slot = mem(&s).and_then(|(_, b, d)| b.offset(d).addr());
-                        s.call(at, None, slot, false);
-                    }
-                    _ => s.call(at, None, None, false),
+                    OpKind::Memory => match mem(&s) {
+                        Some((_, base, disp)) => {
+                            let slot = base.offset(disp).addr();
+                            let v = s.load(at, base, disp, 8);
+                            s.call(at, v, slot, false);
+                        }
+                        None => s.call(at, Value::Unknown, None, false),
+                    },
+                    _ => s.call(at, Value::Unknown, None, false),
                 }
                 true
             }
@@ -733,12 +768,14 @@ fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
                     if (start..end).contains(&t) {
                         s.branch(at, t);
                     } else {
-                        s.call(at, Some(t), None, true);
+                        s.call(at, Value::Addr(t), None, true);
                     }
                 } else if insn.op0_kind() == OpKind::Memory
-                    && let Some(slot) = mem(&s).and_then(|(_, b, d)| b.offset(d).addr())
+                    && let Some((_, base, disp)) = mem(&s)
+                    && let Some(slot) = base.offset(disp).addr()
                 {
-                    s.call(at, None, Some(slot), true);
+                    let v = s.load(at, base, disp, 8);
+                    s.call(at, v, Some(slot), true);
                 }
                 s.end_block();
                 true
@@ -758,7 +795,14 @@ fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
         if handled {
             continue;
         }
-        // Anything else: forget what it writes.
+        // Anything else: record a read of memory, and forget what it
+        // writes.
+        if insn.op0_kind() != OpKind::Memory
+            && (1..insn.op_count()).any(|i| insn.op_kind(i) == OpKind::Memory)
+            && let Some((_, base, disp)) = mem(&s)
+        {
+            s.load(at, base, disp, width);
+        }
         let used = info.info(&insn);
         for r in used.used_registers() {
             if matches!(
@@ -902,17 +946,17 @@ fn read_a64(code: &[u8], start: u64) -> Flow {
                 let v = s.load(at, Value::Addr(target), 0, width);
                 s.set(Reg(rt), v);
             }
-            Insn::Bl { target } => s.call(at, Some(target), None, false),
+            Insn::Bl { target } => s.call(at, Value::Addr(target), None, false),
             Insn::Blr { rn } => {
                 let v = s.get(Reg(rn));
                 let slot = s.flow.load(v).and_then(Load::address);
-                s.call(at, v.addr(), slot, false);
+                s.call(at, v, slot, false);
             }
             Insn::B { target } => {
                 if (start..end).contains(&target) {
                     s.branch(at, target);
                 } else {
-                    s.call(at, Some(target), None, true);
+                    s.call(at, Value::Addr(target), None, true);
                 }
                 s.end_block();
             }
@@ -920,9 +964,33 @@ fn read_a64(code: &[u8], start: u64) -> Flow {
                 let v = s.get(Reg(rn));
                 let slot = s.flow.load(v).and_then(Load::address);
                 if v.addr().is_some() || slot.is_some() {
-                    s.call(at, v.addr(), slot, true);
+                    s.call(at, v, slot, true);
                 }
                 s.end_block();
+            }
+            Insn::LoadSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            } => {
+                let base = s.get(Reg(rn));
+                s.load(at, base, imm, width);
+                if let Some(wb) = writeback {
+                    s.set(Reg(rn), base.offset(wb));
+                }
+            }
+            Insn::StoreSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            } => {
+                let base = s.get(Reg(rn));
+                if let Some(wb) = writeback {
+                    s.set(Reg(rn), base.offset(wb));
+                }
+                s.store(at, Some(Reg(rn)), base, imm, Value::Unknown, width);
             }
             Insn::Ret => {
                 let v = s.get(Reg(0));
@@ -933,7 +1001,13 @@ fn read_a64(code: &[u8], start: u64) -> Flow {
                 let value = s.get(Reg(rn));
                 s.flow.cmps.push(Cmp { at, value, imm });
             }
-            Insn::CondBranch { target } => s.branch(at, target),
+            Insn::CondBranch { target, zero } => {
+                if let Some(r) = zero {
+                    let value = s.get(Reg(r));
+                    s.flow.cmps.push(Cmp { at, value, imm: 0 });
+                }
+                s.branch(at, target);
+            }
             Insn::Other { writes } => {
                 for r in writes.into_iter().flatten() {
                     s.set(Reg(r), Value::Unknown);
@@ -1028,5 +1102,42 @@ mod tests {
         assert_eq!(f.calls[1].arg(1), Value::Entry(Reg(0), 0));
         assert_eq!(f.calls[1].arg(2), Value::Unknown);
         assert_eq!(f.calls[1].arg(0), Value::Ret(0, 0));
+    }
+
+    #[test]
+    fn virtual_calls_name_what_they_call_through() {
+        // mov rax, [rcx+0x10]; mov rax, [rax+0x20]; call rax
+        let x64 = [0x48, 0x8b, 0x41, 0x10, 0x48, 0x8b, 0x40, 0x20, 0xff, 0xd0];
+        let f = read(Abi::SysV, &x64, 0x1000);
+        let vtable = f.load(f.calls[0].callee).unwrap();
+        assert_eq!(vtable.disp, 0x20);
+        assert_eq!(f.load(vtable.base).unwrap().disp, 0x10);
+        // ldr x8, [x0, #0x10]; ldr x8, [x8, #0x20]; blr x8
+        let a64 = words(&[0xf940_0808, 0xf940_1108, 0xd63f_0100]);
+        let f = read(Abi::Aapcs64, &a64, 0x1000);
+        let vtable = f.load(f.calls[0].callee).unwrap();
+        assert_eq!(vtable.disp, 0x20);
+        // Windows' Control Flow Guard: mov rax, [rax+0x20]; call [rip+guard]
+        let win = [0x48, 0x8b, 0x40, 0x20, 0xff, 0x15, 0, 0, 0, 0];
+        let f = read(Abi::Win64, &win, 0x1000);
+        assert_eq!(f.calls[0].slot, Some(0x100a));
+        assert!(f.load(f.calls[0].guard_target).is_some());
+    }
+
+    #[test]
+    fn zero_tests_and_simd_loads() {
+        // ldrb w8, [x0, #0x10]; cbz w8, +8; ldp q0, q1, [x1]
+        let a64 = words(&[0x3940_4008, 0x3400_0048, 0xad40_0420]);
+        let f = read(Abi::Aapcs64, &a64, 0x1000);
+        assert_eq!(f.cmps[0].imm, 0);
+        assert_eq!(f.load(f.cmps[0].value).unwrap().disp, 0x10);
+        let pair = f.loads.last().unwrap();
+        assert_eq!((pair.base, pair.width), (Value::Entry(Reg(1), 0), 32));
+        // movzx eax, byte [rcx+0x10]; test eax, eax; movups xmm0, [rdx]
+        let x64 = [0x0f, 0xb6, 0x41, 0x10, 0x85, 0xc0, 0x0f, 0x10, 0x02];
+        let f = read(Abi::Win64, &x64, 0x1000);
+        assert_eq!(f.cmps.len(), 1);
+        let copy = f.loads.last().unwrap();
+        assert_eq!((copy.base, copy.width), (Value::Entry(RDX, 0), 16));
     }
 }

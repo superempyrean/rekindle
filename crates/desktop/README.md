@@ -24,6 +24,32 @@ own elements. This crate finds them in a specific `Discord.exe` at runtime.
 Nothing is a fixed RVA. A build whose shapes changed fails before anything is
 written.
 
+## Other platforms
+
+`Image` reads a PE, an ELF or a Mach-O, with x86-64 or AArch64 code, and
+`flow` reads a function's calls, loads, stores and comparisons under the
+Win64, System V or AAPCS64 calling convention, naming each value by where
+it came from: an argument plus an offset, an image address, a constant, a
+load, a call's result. A resolver written against `flow` reads the same
+shape on Linux and macOS. `StyleRefinement` and the text element are read
+that way and resolve on every platform; the others still read Win64 x86-64
+code.
+
+Two commands help port one to a new build:
+
+```powershell
+cargo run -p rekindle-desktop -- uses --exe <client> StyleRefinement
+# 0x10006fa78 (RVA 0x6fa78)
+cargo run -p rekindle-desktop -- flow --exe <client> --at 0x10006fa78
+# 0x10006fa78..0x1000705a8, Aapcs64
+#   0x10006fa8c  load #0 [Entry(Reg(0), 0) + 0x0] (8 bytes)
+#   ...
+#   0x10006faa4  call Load(3, 0) (Load(1, 0), Addr(0x1004e8ae0), Imm(15), ...)
+```
+
+`uses` lists the functions that pass a literal as a `&str`, its address
+and its length. `flow` prints a function as the resolvers read it.
+
 ## Check a build
 
 ```powershell

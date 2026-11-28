@@ -377,6 +377,38 @@ impl<'a> Image<'a> {
         out
     }
 
+    /// Every comparison of a register with the constant `imm`: on x86-64
+    /// `cmp r64, imm8` or `cmp r32, imm8`, on AArch64 `cmp xN, #imm` or
+    /// `cmp wN, #imm`. A cheap first pass for a function that checks a
+    /// length, a capacity or a tag, before reading it with [`Image::flow`].
+    #[must_use]
+    pub fn cmp_imm_sites(&self, imm: u8) -> Vec<u64> {
+        let mut out = Vec::new();
+        for (start, end) in self.text() {
+            let Some(code) = self.read(start, (end - start) as usize) else {
+                continue;
+            };
+            if self.pe.machine == Machine::Aarch64 {
+                let want = 0x7100_001f | (u32::from(imm) << 10);
+                for (i, w) in code.chunks_exact(4).enumerate() {
+                    let w = u32::from_le_bytes(w.try_into().unwrap());
+                    if w & 0x7fff_fc1f == want {
+                        out.push(start + 4 * i as u64);
+                    }
+                }
+                continue;
+            }
+            // `83 /7 ib`: ModRM `11 111 rrr`.
+            for at in 0..code.len().saturating_sub(2) {
+                if code[at] == 0x83 && code[at + 1] >= 0xf8 && code[at + 2] == imm {
+                    let rex = at > 0 && (0x40..0x50).contains(&code[at - 1]);
+                    out.push(start + at as u64 - u64::from(rex));
+                }
+            }
+        }
+        out
+    }
+
     /// A pointer-sized value at `va`, as the client sees it once loaded:
     /// a slot an ELF's relocation or a Mach-O's chained fixup fills reads
     /// as the pointer written there, and a stored pointer moves with the

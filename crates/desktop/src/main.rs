@@ -56,6 +56,25 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print what a function does with its registers, as the resolvers
+    /// read it on any platform: its calls and their arguments, its loads,
+    /// stores, comparisons and returns. For porting a resolver to a build.
+    Flow {
+        /// The client image: a PE, an ELF or a Mach-O.
+        #[arg(long)]
+        exe: PathBuf,
+        /// An address in the function, as a virtual address (`0x...`).
+        #[arg(long, value_parser = parse_address)]
+        at: u64,
+    },
+    /// Print the functions that pass a string literal as a `&str`.
+    Uses {
+        /// The client image.
+        #[arg(long)]
+        exe: PathBuf,
+        /// The literal.
+        text: String,
+    },
     /// Resolve the message context menu's `MenuItem` layout.
     Menu {
         /// The client image (`Discord.exe`).
@@ -65,6 +84,79 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn parse_address(text: &str) -> Result<u64, String> {
+    let digits = text.trim_start_matches("0x");
+    u64::from_str_radix(digits, 16).map_err(|e| format!("{text}: {e}"))
+}
+
+/// A value as `flow` names it, with image addresses in hex.
+fn value(v: rekindle_desktop::Value) -> String {
+    match v {
+        rekindle_desktop::Value::Addr(a) => format!("Addr({a:#x})"),
+        other => format!("{other:?}"),
+    }
+}
+
+fn signed(d: i64) -> String {
+    if d < 0 {
+        format!("- {:#x}", d.unsigned_abs())
+    } else {
+        format!("+ {d:#x}")
+    }
+}
+
+fn print_flow(flow: &rekindle_desktop::Flow, start: u64, end: u64) {
+    println!("{start:#x}..{end:#x}, {:?}", flow.abi);
+    let mut lines: Vec<(u64, String)> = Vec::new();
+    for c in &flow.calls {
+        let args: Vec<String> = c
+            .args
+            .iter()
+            .take_while(|a| **a != rekindle_desktop::Value::Unknown)
+            .map(|a| value(*a))
+            .collect();
+        let callee = match c.target {
+            Some(t) => format!("{t:#x}"),
+            None => value(c.callee),
+        };
+        let tail = if c.tail { " (tail)" } else { "" };
+        lines.push((c.at, format!("call {callee}{tail} ({})", args.join(", "))));
+    }
+    for (i, l) in flow.loads.iter().enumerate() {
+        lines.push((
+            l.at,
+            format!(
+                "load #{i} [{} {}] ({} bytes)",
+                value(l.base),
+                signed(l.disp),
+                l.width
+            ),
+        ));
+    }
+    for s in &flow.stores {
+        lines.push((
+            s.at,
+            format!(
+                "store [{} {}] = {} ({} bytes)",
+                value(s.base),
+                signed(s.disp),
+                value(s.value),
+                s.width
+            ),
+        ));
+    }
+    for c in &flow.cmps {
+        lines.push((c.at, format!("cmp {}, {:#x}", value(c.value), c.imm)));
+    }
+    for (at, v) in &flow.returns {
+        lines.push((*at, format!("ret {}", value(*v))));
+    }
+    lines.sort_by_key(|(at, _)| *at);
+    for (at, line) in lines {
+        println!("  {at:#x}  {line}");
+    }
 }
 
 fn main() -> ExitCode {
@@ -104,6 +196,24 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&text)?);
             } else {
                 print_text(&text, image.base());
+            }
+            Ok(())
+        }
+        Command::Flow { exe, at } => {
+            let bytes = std::fs::read(&exe).with_context(|| format!("read {}", exe.display()))?;
+            let image = Image::parse(&bytes).context("parse the client image")?;
+            let (start, end) = image.function_named("the address", at)?;
+            let flow = image
+                .flow(start)
+                .context("the function's code isn't mapped")?;
+            print_flow(&flow, start, end);
+            Ok(())
+        }
+        Command::Uses { exe, text } => {
+            let bytes = std::fs::read(&exe).with_context(|| format!("read {}", exe.display()))?;
+            let image = Image::parse(&bytes).context("parse the client image")?;
+            for f in image.str_users(text.as_bytes()) {
+                println!("{f:#x} (RVA {:#x})", f - image.base());
             }
             Ok(())
         }

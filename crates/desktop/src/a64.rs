@@ -83,6 +83,21 @@ pub enum Insn {
         width: u8,
         writeback: Option<i64>,
     },
+    /// A load into SIMD registers (`ldr q0`, `ldp q0, q1`), `width` bytes
+    /// in all.
+    LoadSimd {
+        rn: u8,
+        imm: i64,
+        width: u8,
+        writeback: Option<i64>,
+    },
+    /// A store from SIMD registers.
+    StoreSimd {
+        rn: u8,
+        imm: i64,
+        width: u8,
+        writeback: Option<i64>,
+    },
     /// `ldr rt, target`: a PC-relative literal load.
     LoadLiteral {
         rt: u8,
@@ -106,9 +121,11 @@ pub enum Insn {
         rn: u8,
     },
     Ret,
-    /// `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`.
+    /// `b.cond`, `cbz`, `cbnz`, `tbz`, `tbnz`. `zero` is the register
+    /// `cbz` and `cbnz` compare with zero.
     CondBranch {
         target: u64,
+        zero: Option<u8>,
     },
     /// `cmp rn, #imm` (`subs zr, rn, #imm`).
     CmpImm {
@@ -298,11 +315,12 @@ pub fn decode(w: u32, pc: u64) -> Insn {
     // Conditional branches and compare-and-branch.
     if w & 0xff00_0010 == 0x5400_0000 || w & 0x7e00_0000 == 0x3400_0000 {
         let target = pc.wrapping_add_signed(sext(u64::from((w >> 5) & 0x7_ffff), 19) << 2);
-        return Insn::CondBranch { target };
+        let zero = (w & 0x7e00_0000 == 0x3400_0000).then_some(rd);
+        return Insn::CondBranch { target, zero };
     }
     if w & 0x7e00_0000 == 0x3600_0000 {
         let target = pc.wrapping_add_signed(sext(u64::from((w >> 5) & 0x3fff), 14) << 2);
-        return Insn::CondBranch { target };
+        return Insn::CondBranch { target, zero: None };
     }
     // Loads and stores.
     if w & 0x0a00_0000 == 0x0800_0000 {
@@ -332,9 +350,6 @@ fn pair(w: u32) -> Insn {
     let rt = (w & 31) as u8;
     let rn = ((w >> 5) & 31) as u8;
     let simd = (w >> 26) & 1 == 1;
-    let none = Insn::Other {
-        writes: [None, None],
-    };
     let rt2 = ((w >> 10) & 31) as u8;
     let load = (w >> 22) & 1 == 1;
     let opc = w >> 30;
@@ -351,9 +366,23 @@ fn pair(w: u32) -> Insn {
         3 => (imm, Some(imm)),
         _ => (imm, None),
     };
-    // A pair of SIMD registers moves no general register but the base.
     if simd {
-        return writeback.map_or(none, |imm| Insn::AddImm { rd: rn, rn, imm });
+        let width = width.saturating_mul(2);
+        return if load {
+            Insn::LoadSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            }
+        } else {
+            Insn::StoreSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            }
+        };
     }
     let rt = if rt == 31 && !load { ZR } else { rt };
     let rt2 = if rt2 == 31 && !load { ZR } else { rt2 };
@@ -424,7 +453,33 @@ fn load_store(w: u32, pc: u64) -> Insn {
         };
     };
     if simd {
-        return writeback.map_or(none, |imm| Insn::AddImm { rd: rn, rn, imm });
+        // `size` and `opc` together give the width; a 128-bit access has
+        // `size` 0 and `opc` 2 or 3.
+        let width = if opc & 2 != 0 && size == 0 {
+            16
+        } else {
+            1u8 << size
+        };
+        let imm = if w & 0x3b00_0000 == 0x3900_0000 {
+            i64::from((w >> 10) & 0xfff) * i64::from(width)
+        } else {
+            imm
+        };
+        return if opc & 1 == 1 {
+            Insn::LoadSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            }
+        } else {
+            Insn::StoreSimd {
+                rn,
+                imm,
+                width,
+                writeback,
+            }
+        };
     }
     let width = 1u8 << size;
     if opc == 0 {
