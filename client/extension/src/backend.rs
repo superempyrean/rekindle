@@ -18,8 +18,8 @@ use rekindle_plugin_host::backend::{ClientBackend, lowered};
 use rekindle_plugin_host::model::{
     Action, ActionError, Element, Icon, OverlaySprite, Panel, Platform, SLOT_CHANNEL_MENU,
     SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
-    SLOT_PROFILE_SECTION, SLOT_USER_MENU, SlotError, SlotItem, StyleRule, SurfaceStyle, ThemeValue,
-    Tint, ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
+    SLOT_PROFILE_SECTION, SLOT_USER_AREA_BUTTON, SLOT_USER_MENU, SlotError, SlotItem, StyleRule,
+    SurfaceStyle, ThemeValue, Tint, ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
 };
 use rekindle_plugin_host::tokens::{self, ThemeError, TokenInfo};
 use rekindle_ui_hook::registry::Surfaces;
@@ -170,6 +170,43 @@ pub struct LiveSelection {
     pub guild_name: Option<String>,
 }
 
+/// The user's own settings, as the platform reads and writes them in the
+/// client: `client-state.my-setting` and `presence.set-activity-sharing`.
+#[derive(Clone, Copy)]
+pub struct OwnSettings {
+    /// A setting's value by its `my-setting` key, read from the client.
+    pub read: fn(&str) -> Option<String>,
+    /// Turn "Share my activity" on or off in the client.
+    pub set_activity_sharing: fn(bool) -> Result<(), String>,
+}
+
+static OWN_SETTINGS: Mutex<Option<OwnSettings>> = Mutex::new(None);
+
+/// Answer `my-setting` and `set-activity-sharing` with `s` from now on.
+pub fn own_settings(s: OwnSettings) {
+    *OWN_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s);
+}
+
+fn settings_access() -> Option<OwnSettings> {
+    *OWN_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static USER_AREA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The platform draws `user-area.button` items (`Extension::user_area_buttons`)
+/// and reports their clicks as `Click::Slot`. Before the plugins start.
+pub fn draw_user_area(on: bool) {
+    USER_AREA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn user_area_drawn() -> bool {
+    USER_AREA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The platform's reader of the selection, when it has one.
 static SELECTION: Mutex<Option<fn() -> LiveSelection>> = Mutex::new(None);
 
@@ -265,11 +302,22 @@ impl DetourBackend {
         }
     }
 
-    fn add_button(&self, plugin: &str, id: &str, glyph: &str, tooltip: &str) {
+    fn add_button(
+        &self,
+        plugin: &str,
+        slot: &str,
+        id: &str,
+        icon: Icon,
+        tooltip: &str,
+        active: bool,
+    ) {
         let button = Button {
             key: key(plugin, id),
-            glyph: glyph.to_string(),
+            glyph: glyph(icon).to_string(),
             tooltip: format!("{tooltip} · {plugin}"),
+            slot: slot.to_string(),
+            icon: crate::convert::icon_name(icon).to_string(),
+            active,
         };
         let mut b = self.shared.buttons.lock().unwrap();
         b.retain(|(p, x)| !(p == plugin && x.key == button.key));
@@ -588,8 +636,15 @@ impl ClientBackend for DetourBackend {
             .retain(|c| c.key != key);
     }
 
+    fn my_setting(&self, key: &str) -> Option<String> {
+        (settings_access()?.read)(key)
+    }
+
     fn available_slots(&self) -> Vec<String> {
         let mut slots = vec![SLOT_CHAT_BAR_BUTTON.to_string()];
+        if user_area_drawn() {
+            slots.push(SLOT_USER_AREA_BUTTON.to_string());
+        }
         if self.profiles_available {
             slots.push(SLOT_PROFILE_SECTION.to_string());
         }
@@ -610,10 +665,27 @@ impl ClientBackend for DetourBackend {
             (
                 SLOT_CHAT_BAR_BUTTON,
                 SlotItem::IconButton {
-                    id, icon, tooltip, ..
+                    id,
+                    icon,
+                    tooltip,
+                    active,
+                    ..
                 },
             ) => {
-                self.add_button(plugin, &id, glyph(icon), &tooltip);
+                self.add_button(plugin, slot, &id, icon, &tooltip, active);
+                Ok(())
+            }
+            (
+                SLOT_USER_AREA_BUTTON,
+                SlotItem::IconButton {
+                    id,
+                    icon,
+                    tooltip,
+                    active,
+                    ..
+                },
+            ) if user_area_drawn() => {
+                self.add_button(plugin, slot, &id, icon, &tooltip, active);
                 Ok(())
             }
             (SLOT_PROFILE_SECTION, SlotItem::ListItem { .. }) if !self.profiles_available => {
@@ -786,6 +858,10 @@ impl ClientBackend for DetourBackend {
                 rekindle_ui_hook::queue_insert(text);
                 Ok(())
             }
+            Action::SetActivitySharing { share } => {
+                let s = settings_access().ok_or(ActionError::Unavailable)?;
+                (s.set_activity_sharing)(share).map_err(|_| ActionError::Failed)
+            }
             _ => Err(ActionError::Unavailable),
         }
     }
@@ -905,6 +981,16 @@ impl ClientBackend for DetourBackend {
                 rekindle_ui_hook::decor::put_ghost(plugin, channel, id, None);
                 Ok(())
             }
+            UiOp::SetActive { slot, id, active } => {
+                let key = key(plugin, &id);
+                let mut buttons = self.shared.buttons.lock().unwrap();
+                let b = buttons
+                    .iter_mut()
+                    .find(|(_, b)| b.key == key && b.slot == slot)
+                    .ok_or(UiError::NotFound)?;
+                b.1.active = active;
+                Ok(())
+            }
             op => self.shared.surfaces.lock().unwrap().update(plugin, op),
         }
     }
@@ -1007,12 +1093,23 @@ fn decoration_item(
     d: rekindle_plugin_host::model::Decoration,
 ) -> rekindle_ui_hook::decor::DecorationItem {
     let tooltip = d.tooltip.unwrap_or_default();
+    let text = match (d.text, d.icon) {
+        (Some(t), _) => t,
+        (None, Some(_)) => String::new(),
+        (None, None) => tooltip.clone(),
+    };
     rekindle_ui_hook::decor::DecorationItem {
         plugin: plugin.to_string(),
         kind: kind.to_string(),
         key,
-        text: d.text.unwrap_or_else(|| tooltip.clone()),
+        text,
         tooltip,
+        icon: d.icon.map(|i| crate::convert::icon_name(i).to_string()),
+        glyph: d
+            .icon
+            .map(crate::convert::glyph)
+            .unwrap_or_default()
+            .to_string(),
         color: d
             .color
             .map_or(0, |c| u32::from_be_bytes([c.r, c.g, c.b, c.a])),
@@ -1178,6 +1275,85 @@ mod tests {
         let rows = b.menus.as_ref().unwrap();
         assert_eq!(rows[0].1.icon.as_deref(), Some("eye-off"));
         assert!(rows[0].1.danger);
+    }
+
+    /// A user-area button is offered only where the platform draws it, and
+    /// `set-active` lights it without adding it again.
+    #[test]
+    fn user_area_buttons_follow_the_platform_and_light_up() {
+        let mut b = backend();
+        let button = || SlotItem::IconButton {
+            id: "toggle".into(),
+            icon: Icon::Controller,
+            image: None,
+            tooltip: "Game activity".into(),
+            active: false,
+        };
+        draw_user_area(false);
+        assert!(
+            !b.available_slots()
+                .iter()
+                .any(|s| s == SLOT_USER_AREA_BUTTON)
+        );
+        assert_eq!(
+            b.add_slot_item("p", SLOT_USER_AREA_BUTTON, button()),
+            Err(SlotError::Unavailable)
+        );
+        draw_user_area(true);
+        assert!(
+            b.available_slots()
+                .iter()
+                .any(|s| s == SLOT_USER_AREA_BUTTON)
+        );
+        b.add_slot_item("p", SLOT_USER_AREA_BUTTON, button())
+            .unwrap();
+        let shown = |b: &DetourBackend| {
+            let all = b.shared.buttons.lock().unwrap();
+            all.iter()
+                .map(|(_, x)| (x.slot.clone(), x.icon.clone(), x.active))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&b),
+            [(
+                "user-area.button".to_string(),
+                "controller".to_string(),
+                false
+            )]
+        );
+        b.ui_update(
+            "p",
+            UiOp::SetActive {
+                slot: SLOT_USER_AREA_BUTTON.into(),
+                id: "toggle".into(),
+                active: true,
+            },
+        )
+        .unwrap();
+        assert!(shown(&b)[0].2);
+        draw_user_area(false);
+    }
+
+    /// An icon decoration carries the icon's name, and its tooltip isn't
+    /// drawn as its text.
+    #[test]
+    fn an_icon_decoration_names_its_icon() {
+        let d = decoration_item(
+            "p",
+            "member-list.trailing",
+            1,
+            rekindle_plugin_host::model::Decoration {
+                icon: Some(Icon::Mobile),
+                image: None,
+                text: None,
+                tooltip: Some("Mobile: Online".into()),
+                color: None,
+                clickable: false,
+            },
+        );
+        assert_eq!(d.icon.as_deref(), Some("mobile"));
+        assert_eq!(d.text, "");
+        assert_eq!(d.glyph, "📱");
     }
 
     #[test]

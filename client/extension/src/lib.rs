@@ -41,7 +41,9 @@ use rekindle_ui_hook::{
 };
 
 use backend::{DetourBackend, Shared};
-pub use backend::{LiveSelection, PickerTab, read_cache, read_selection};
+pub use backend::{
+    LiveSelection, OwnSettings, PickerTab, draw_user_area, own_settings, read_cache, read_selection,
+};
 use overlay::OverlayState;
 pub use rekindle::Rekindle;
 use theme::{ThemeHook, ThemeProfile, ThemeState};
@@ -473,7 +475,21 @@ impl Driver {
     /// The plugins' chat-bar buttons, as (plugin, button), in the order the
     /// plugins added them.
     pub fn chat_bar_buttons(&self) -> Vec<(String, Button)> {
-        self.shared.buttons.lock().unwrap().clone()
+        self.slot_buttons(SLOT_CHAT_BAR_BUTTON)
+    }
+
+    /// The plugins' user-area buttons, as (plugin, button), in the order
+    /// the plugins added them.
+    pub fn user_area_buttons(&self) -> Vec<(String, Button)> {
+        self.slot_buttons(rekindle_plugin_host::model::SLOT_USER_AREA_BUTTON)
+    }
+
+    fn slot_buttons(&self, slot: &str) -> Vec<(String, Button)> {
+        let all = self.shared.buttons.lock().unwrap();
+        all.iter()
+            .filter(|(_, b)| b.slot == slot)
+            .cloned()
+            .collect()
     }
 
     /// The value in effect for each theme token that isn't a colour and a

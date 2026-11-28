@@ -27,6 +27,11 @@ export function setRichPresence(activity: RichPresence | undefined): void {
   call('presence.setRichPresence', () => raw.setRichPresence(activity));
 }
 
+/** Turn the user's own "Share my activity" setting on or off. Only during a gesture. Read it with `mySetting('status.show-current-game')`. */
+export function setActivitySharing(share: boolean): void {
+  call('presence.setActivitySharing', () => raw.setActivitySharing(share));
+}
+
 /** A "Playing <name>" activity with nothing else set. */
 export function playing(name: string): RichPresence {
   return {

@@ -37,6 +37,22 @@ pub fn set_rich_presence(activity: Option<&RichPresence>) -> Result<(), ActionEr
     raw::set_rich_presence(activity)
 }
 
+/// The `client-state` setting key of "Share my activity".
+pub const SHOW_CURRENT_GAME: &str = "status.show-current-game";
+
+/// Whether the user shares their activity, the client's "Share my
+/// activity" setting. Needs `read-client`; `None` where the client doesn't
+/// say.
+pub fn activity_sharing() -> Option<bool> {
+    crate::state::my_setting(SHOW_CURRENT_GAME).map(|v| v == "true")
+}
+
+/// Turns the user's own "Share my activity" setting on or off, as the
+/// client's switch does. Only during a gesture.
+pub fn set_activity_sharing(share: bool) -> Result<(), ActionError> {
+    raw::set_activity_sharing(share)
+}
+
 /// A "Playing `name`" activity with nothing else set.
 pub fn playing(name: &str) -> RichPresence {
     RichPresence {

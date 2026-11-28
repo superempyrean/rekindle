@@ -115,6 +115,10 @@ pub enum Icon {
     Music,
     Play,
     Pause,
+    Screen,
+    Mobile,
+    Browser,
+    Controller,
 }
 
 /// Host-evaluated menu-item predicates (`ui.menu-predicate`).

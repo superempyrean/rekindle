@@ -241,6 +241,10 @@ pub enum Action {
     SetRichPresence {
         activity: Option<crate::api::RichPresence>,
     },
+    /// The user's "Share my activity" setting.
+    SetActivitySharing {
+        share: bool,
+    },
     // navigation (ui)
     Navigate {
         to: crate::api::Target,

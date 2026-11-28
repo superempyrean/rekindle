@@ -57,6 +57,7 @@ pub mod styles {
     pub use rekindle_plugin_host::model::{Color, SurfaceStyle};
 }
 use rekindle_extension::{Driver, ExtArgs, RecoveredProfile};
+pub use rekindle_extension::{OwnSettings, draw_user_area, own_settings};
 pub use rekindle_plugin_host::backend::cache::{CacheStore, StoreReader};
 use rekindle_plugin_host::manager;
 use rekindle_ui_hook::Widget;
@@ -107,6 +108,8 @@ pub struct Snapshot {
     pub developer_mode: bool,
     pub plugins: Vec<Plugin>,
     pub chat_bar: Vec<ChatBarButton>,
+    /// The plugins' buttons in the user area, beside mute and deafen.
+    pub user_area: Vec<ChatBarButton>,
     pub toasts: Vec<String>,
     /// Each plugin panel, as `plugin/panel`.
     pub panels: Vec<String>,
@@ -150,6 +153,10 @@ pub struct ChatBarButton {
     pub key: String,
     pub glyph: String,
     pub tooltip: String,
+    /// Its icon's contract name.
+    pub icon: String,
+    /// Highlighted, for a toggle that is on.
+    pub active: bool,
 }
 
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
@@ -461,16 +468,16 @@ fn take(driver: &mut Driver) -> Snapshot {
             granted: p.granted.iter().map(|c| c.as_str().to_string()).collect(),
         })
         .collect();
-    let chat_bar = driver
-        .chat_bar_buttons()
-        .into_iter()
-        .map(|(plugin, b)| ChatBarButton {
-            plugin,
-            key: b.key,
-            glyph: b.glyph,
-            tooltip: b.tooltip,
-        })
-        .collect();
+    let button = |(plugin, b): (String, rekindle_ui_hook::Button)| ChatBarButton {
+        plugin,
+        key: b.key,
+        glyph: b.glyph,
+        tooltip: b.tooltip,
+        icon: b.icon,
+        active: b.active,
+    };
+    let chat_bar = driver.chat_bar_buttons().into_iter().map(button).collect();
+    let user_area = driver.user_area_buttons().into_iter().map(button).collect();
     let theme = driver
         .theme_overrides()
         .into_iter()
@@ -488,6 +495,7 @@ fn take(driver: &mut Driver) -> Snapshot {
     Snapshot {
         plugins,
         chat_bar,
+        user_area,
         toasts: rekindle_ui_hook::live_toasts()
             .into_iter()
             .map(|t| t.text)

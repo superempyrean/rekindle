@@ -166,6 +166,10 @@ pub(crate) fn glyph(icon: Icon) -> &'static str {
         Icon::Music => "♪",
         Icon::Play => "▶",
         Icon::Pause => "⏸",
+        Icon::Screen => "🖥",
+        Icon::Mobile => "📱",
+        Icon::Browser => "🌐",
+        Icon::Controller => "🎮",
     }
 }
 
@@ -217,6 +221,10 @@ pub(crate) fn icon_name(icon: Icon) -> &'static str {
         Icon::Music => "music",
         Icon::Play => "play",
         Icon::Pause => "pause",
+        Icon::Screen => "screen",
+        Icon::Mobile => "mobile",
+        Icon::Browser => "browser",
+        Icon::Controller => "controller",
     }
 }
 

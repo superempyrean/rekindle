@@ -19,9 +19,14 @@ pub struct DecorationItem {
     pub plugin: String,
     pub kind: String,
     pub key: u64,
-    /// What it shows: its text, or its tooltip when it has none.
+    /// Its text. A decoration with neither text nor an icon shows its
+    /// tooltip.
     pub text: String,
     pub tooltip: String,
+    /// Its icon's contract name (`screen`, `globe`), drawn with the
+    /// client's own icon set, and a glyph for a platform that draws text.
+    pub icon: Option<String>,
+    pub glyph: String,
     /// `0xRRGGBBAA`; 0 is the client's own colour.
     pub color: u32,
 }
@@ -161,6 +166,8 @@ mod tests {
             key,
             text: text.into(),
             tooltip: String::new(),
+            icon: None,
+            glyph: String::new(),
             color: 0,
         }
     }

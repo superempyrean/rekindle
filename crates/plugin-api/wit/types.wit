@@ -276,6 +276,7 @@ interface types {
         microphone, headphones, camera, shield, lock, user, users, chat,
         reply, copy, trash, edit, check, cross, info, warning, download,
         upload, globe, code, hash, at, smile, image, music, play, pause,
+        screen, mobile, browser, controller,
     }
 
     /// A small inline text run with optional style, for `rich-text`.

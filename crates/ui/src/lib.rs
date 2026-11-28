@@ -26,6 +26,6 @@ pub mod theme;
 pub mod ui;
 pub mod wire;
 
-pub use gpui::{GpuiAxis, GpuiDiv, GpuiIcon, GpuiLen, GpuiNode, GpuiStyle, GpuiText};
+pub use gpui::{GpuiAlign, GpuiAxis, GpuiDiv, GpuiIcon, GpuiLen, GpuiNode, GpuiStyle, GpuiText};
 pub use theme::{Brush, Color, Theme, Token, Tokens};
 pub use ui::{Align, Axis, ButtonKind, Justify, Length, Node, Padding, TextStyle, Ui};

@@ -60,6 +60,10 @@ pub const ICONS: &[&str] = &[
     "music",
     "play",
     "pause",
+    "screen",
+    "mobile",
+    "browser",
+    "controller",
 ];
 
 /// The values of `align`.

@@ -1125,6 +1125,7 @@ mod tests {
                 key: format!("{plugin}\u{1f}{item}"),
                 glyph: "B".into(),
                 tooltip: tooltip.into(),
+                ..Default::default()
             },
         )
     }

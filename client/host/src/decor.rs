@@ -134,7 +134,11 @@ pub(crate) fn mounts(
             after: None,
             before: None,
             root,
-            nodes: vec![text(root, &d.text, Some(d.color).filter(|c| *c != 0))],
+            nodes: vec![text(
+                root,
+                if d.text.is_empty() { &d.glyph } else { &d.text },
+                Some(d.color).filter(|c| *c != 0),
+            )],
         });
     }
     let Some(messages) = messages else {
@@ -377,6 +381,8 @@ mod tests {
             key,
             text: text.into(),
             tooltip: String::new(),
+            icon: None,
+            glyph: String::new(),
             color: 0x23a55aff,
         }
     }

@@ -22,6 +22,7 @@ map_enum!(icon_from_wit: wit::types::Icon => model::Icon {
     Star, Bookmark, Note, Palette, Bolt, Heart, Bell, Gear, Link, Search, Sparkle, Eye, EyeOff, Clock, Pin, Puzzle,
     Translate, Microphone, Headphones, Camera, Shield, Lock, User, Users, Chat, Reply, Copy, Trash, Edit, Check, Cross,
     Info, Warning, Download, Upload, Globe, Code, Hash, At, Smile, Image, Music, Play, Pause,
+    Screen, Mobile, Browser, Controller,
 });
 
 map_enum!(predicate_from_wit: wit::ui::MenuPredicate => model::MenuPredicate {

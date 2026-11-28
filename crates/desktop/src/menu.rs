@@ -572,6 +572,10 @@ pub const CONTRACT_ICONS: &[(&str, &str)] = &[
     ("music", "Music"),
     ("play", "Play"),
     ("pause", "Pause"),
+    ("screen", "Screen"),
+    ("mobile", "MobilePhone"),
+    ("browser", "Browser"),
+    ("controller", "GameController"),
 ];
 
 /// The icon a menu row passes `with_icon`, for each contract icon name.

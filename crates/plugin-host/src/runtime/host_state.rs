@@ -21,8 +21,9 @@ fn cap<T>(mut v: Vec<T>, n: usize) -> Vec<T> {
 /// Setting keys a plugin may read: a curated allowlist by prefix, never the
 /// timezone or anything account-sensitive.
 pub(super) fn setting_allowed(key: &str) -> bool {
-    const PREFIXES: [&str; 8] = [
+    const PREFIXES: [&str; 9] = [
         "appearance.",
+        "status.show-current-game",
         "text-and-images.",
         "notifications.",
         "accessibility.",

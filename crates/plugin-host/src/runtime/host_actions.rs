@@ -487,6 +487,11 @@ impl wit::presence::Host for PluginState {
         }
         self.set_activity(Action::SetRichPresence { activity })
     }
+
+    fn set_activity_sharing(&mut self, share: bool) -> ActResult {
+        self.require(Capability::Presence)?;
+        self.act(Budget::Presence, Action::SetActivitySharing { share })
+    }
 }
 
 /// An audit-log reason: up to 512 characters, no control characters.

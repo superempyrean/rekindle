@@ -1,5 +1,5 @@
 version 0.14.0
-wit-sha256 5316426570553366c1f4f0575dbe7a13f790679d10b7033f5c173bb817b48717
+wit-sha256 744206c9a20231c33d9dbb18c156384a5bac30c1ba03a7428b4b79a7c3887f0e
 func actions.create-invite
 func actions.delete-message
 func actions.edit-message
@@ -121,6 +121,7 @@ func overlay.draw
 func overlay.register-image
 func overlay.remove-image
 func overlay.viewport
+func presence.set-activity-sharing
 func presence.set-custom-status
 func presence.set-nickname
 func presence.set-rich-presence
@@ -365,3 +366,7 @@ icon image
 icon music
 icon play
 icon pause
+icon screen
+icon mobile
+icon browser
+icon controller

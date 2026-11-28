@@ -56,6 +56,8 @@ pub(crate) fn button() -> crate::registry::Button {
         key: BUTTON_KEY.into(),
         glyph: "\u{2699}".into(),
         tooltip: format!("rekindle ({SHORTCUT})"),
+        slot: "chat-bar.button".into(),
+        ..Default::default()
     }
 }
 

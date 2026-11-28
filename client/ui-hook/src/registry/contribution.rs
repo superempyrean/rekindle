@@ -20,12 +20,19 @@ pub struct Command {
     pub detail: String,
 }
 
-/// A chat-bar button rekindle contributes.
-#[derive(Clone)]
+/// A button rekindle contributes, in the chat bar or the user area.
+#[derive(Clone, Default)]
 pub struct Button {
     pub key: String,
     pub glyph: String,
     pub tooltip: String,
+    /// The slot it is in: `chat-bar.button` or `user-area.button`.
+    pub slot: String,
+    /// Its icon's contract name, for a platform that draws the client's
+    /// own icons.
+    pub icon: String,
+    /// Highlighted, for a toggle that is on.
+    pub active: bool,
 }
 
 /// A modal rekindle contributes: a title, and a plugin panel as its body.

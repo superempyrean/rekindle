@@ -282,4 +282,10 @@ interface presence {
         buttons: list<tuple<string, string>>,
     }
     set-rich-presence: func(activity: option<rich-presence>) -> result<_, action-error>;
+
+    /// Turn the user's own "Share my activity" setting on or off, as the
+    /// client's Activity Privacy switch does. It syncs to the user's other
+    /// devices. Gesture-bound. Read it with `client-state.my-setting(
+    /// "status.show-current-game")`.
+    set-activity-sharing: func(share: bool) -> result<_, action-error>;
 }

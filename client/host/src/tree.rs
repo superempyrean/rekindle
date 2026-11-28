@@ -194,6 +194,10 @@ const ICONS: &[(&str, &str)] = &[
     ("music", "music"),
     ("play", "play"),
     ("pause", "pause"),
+    ("screen", "screen"),
+    ("mobile", "mobile_phone"),
+    ("browser", "browser"),
+    ("controller", "game_controller"),
 ];
 
 /// The `uri` of a contract icon.

@@ -396,4 +396,4 @@ Phones: A plugin panel in rekindle's page.
 
 ## Icons
 
-`star`, `bookmark`, `note`, `palette`, `bolt`, `heart`, `bell`, `gear`, `link`, `search`, `sparkle`, `eye`, `eye-off`, `clock`, `pin`, `puzzle`, `translate`, `microphone`, `headphones`, `camera`, `shield`, `lock`, `user`, `users`, `chat`, `reply`, `copy`, `trash`, `edit`, `check`, `cross`, `info`, `warning`, `download`, `upload`, `globe`, `code`, `hash`, `at`, `smile`, `image`, `music`, `play`, `pause`.
+`star`, `bookmark`, `note`, `palette`, `bolt`, `heart`, `bell`, `gear`, `link`, `search`, `sparkle`, `eye`, `eye-off`, `clock`, `pin`, `puzzle`, `translate`, `microphone`, `headphones`, `camera`, `shield`, `lock`, `user`, `users`, `chat`, `reply`, `copy`, `trash`, `edit`, `check`, `cross`, `info`, `warning`, `download`, `upload`, `globe`, `code`, `hash`, `at`, `smile`, `image`, `music`, `play`, `pause`, `screen`, `mobile`, `browser`, `controller`.

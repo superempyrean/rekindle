@@ -349,6 +349,10 @@ impl World {
                 }
             }
             Action::SetStatus { status } => self.status.clone_from(status),
+            Action::SetActivitySharing { share } => {
+                self.settings
+                    .insert("status.show-current-game".to_string(), share.to_string());
+            }
             Action::SetCustomStatus {
                 text,
                 emoji,

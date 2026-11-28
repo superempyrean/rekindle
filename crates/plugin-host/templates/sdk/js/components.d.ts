@@ -51,6 +51,10 @@ export type IconName =
   | 'music'
   | 'play'
   | 'pause'
+  | 'screen'
+  | 'mobile'
+  | 'browser'
+  | 'controller'
 ;
 
 /** What every event handler receives besides its value. */
