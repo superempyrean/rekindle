@@ -710,7 +710,7 @@ pub fn counts() -> String {
 
 /// Run `f` on the engine, catching a panic so it can't unwind into the
 /// guest's frame. `None` when there is no engine or it panicked.
-fn with_engine<T>(f: impl FnOnce(&mut Engine) -> T) -> Option<T> {
+pub(crate) fn with_engine<T>(f: impl FnOnce(&mut Engine) -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock().as_mut().map(f)))
         .ok()
         .flatten()
@@ -740,6 +740,11 @@ fn deliver<R>(buf: &[u8], original: &mut impl FnMut(Option<&[u8]>) -> R) -> R {
     // A long press may have opened a menu: its rows go on it.
     if with_engine(|e| menus::opened(e)).unwrap_or(false) {
         refresh_work();
+    }
+    // A tooltip opened or closed.
+    if with_engine(Engine::take_redraw).unwrap_or(false) {
+        DIRTY.store(true, Ordering::SeqCst);
+        wake();
     }
     let r = match verdict {
         Some(Ok(Verdict::Consume(_))) => {

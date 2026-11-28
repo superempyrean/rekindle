@@ -86,6 +86,7 @@ pub mod pick;
 mod select;
 mod switches;
 pub mod theme;
+pub mod tooltip;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,6 +194,10 @@ pub struct Engine {
     own_focus: Option<NodeId>,
     /// The field of rekindle's last submitted, when, and its text.
     submitted: Option<(NodeId, std::time::Instant, String)>,
+    /// The node whose tooltip is open ([`tooltip`]).
+    tooltip: Option<NodeId>,
+    /// Set when an event of rekindle's own changed the work.
+    redraw: bool,
     /// The keyboard's height and the top inset in dp, from the last
     /// `insets` event.
     keyboard: f32,
@@ -240,6 +245,8 @@ impl Engine {
             typed_in: BTreeMap::new(),
             own_focus: None,
             submitted: None,
+            tooltip: None,
+            redraw: false,
             keyboard: 0.0,
             top: 0.0,
             presses: Vec::new(),
@@ -316,7 +323,10 @@ impl Engine {
     /// is taken out in the next turn: its root out of its parent's children,
     /// then a Delete of its nodes. A new mount is created as in the first
     /// turn.
-    pub fn set_work(&mut self, work: Work) -> Result<(), WorkError> {
+    pub fn set_work(&mut self, mut work: Work) -> Result<(), WorkError> {
+        if !tooltip::attach(&mut work, self.tooltip) {
+            self.tooltip = None;
+        }
         work.check()?;
         let before = self.rule_writes();
         self.restore.extend(
@@ -616,6 +626,12 @@ impl Engine {
         }
     }
 
+    /// Whether an event of rekindle's own changed the work since the last
+    /// call, so the host has a turn of rekindle's own to flush.
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw)
+    }
+
     /// Decide what happens to one event before the guest sees it. A UI
     /// event that isn't on a node passes, and so does a host frame other
     /// than a BATCH. In a BATCH, each UI event is decided as it would be on
@@ -654,9 +670,38 @@ impl Engine {
         Ok(Verdict::Batch(Frame { body, ..batch }.to_bytes()))
     }
 
+    /// A long press on a node with a hint opens its tooltip, and the
+    /// tooltip's `dismiss` closes it. Whether `ev` was one of those.
+    fn tooltip_event(&mut self, ev: &Event) -> bool {
+        let open = if ev.node == tooltip::POPOVER && ev.name == event::names::DISMISS {
+            Some(None)
+        } else if ev.name == event::names::LONG_PRESS
+            && self
+                .work
+                .mounts
+                .iter()
+                .flat_map(|m| &m.nodes)
+                .any(|n| n.id == ev.node && tooltip::hint_of(n).is_some())
+        {
+            Some(Some(ev.node))
+        } else {
+            None
+        };
+        let Some(open) = open else {
+            return false;
+        };
+        self.tooltip = open;
+        let _ = self.set_work(self.work.clone());
+        self.redraw = true;
+        true
+    }
+
     /// A UI event on one of rekindle's own nodes: its handler runs, and the
     /// guest never receives it.
     fn own_event(&mut self, ev: &Event) -> Verdict {
+        if self.tooltip_event(ev) {
+            return Verdict::Consume(None);
+        }
         let handler = self
             .handlers()
             .find(|(id, _)| *id == ev.node)
@@ -1482,6 +1527,7 @@ impl Engine {
 /// edits and its submit, anything else its presses. `None` without one.
 fn on_cell(n: &MountNode) -> Option<Value> {
     n.on_press.as_ref()?;
+    let long = tooltip::hint_of(n).map(|_| "longPress");
     let on: &[&str] = if n.kind == ElementKind::INPUT {
         &["changeText", "submit", "focus", "blur"]
     } else if n.kind == ElementKind::SHEET {
@@ -1492,7 +1538,10 @@ fn on_cell(n: &MountNode) -> Option<Value> {
         &["press"]
     };
     Some(Value::Array(
-        on.iter().map(|e| Value::Str((*e).into())).collect(),
+        on.iter()
+            .chain(&long)
+            .map(|e| Value::Str((*e).into()))
+            .collect(),
     ))
 }
 

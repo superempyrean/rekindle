@@ -2751,3 +2751,60 @@ fn a_mounted_field_reports_its_text_to_the_host() {
     assert!(e.take_presses().is_empty());
     assert!(e.take_texts().is_empty());
 }
+
+#[test]
+fn a_long_press_opens_a_hint_in_a_popover_and_its_dismiss_closes_it() {
+    let mut m = search_column(1, &ElementKind::TEXT);
+    m.nodes[0].on_press = Some(Handler::Plugin {
+        plugin: "dev.example.p".into(),
+        surface: "ui-tree".into(),
+        element: "b".into(),
+    });
+    m.nodes[0]
+        .cells
+        .extend(crate::tooltip::hint(Some("Shows the faces".into())));
+    let (mut e, mut host) = engine(with_mounts(vec![m]));
+    send(&mut e, &mut host, &first());
+    assert_eq!(
+        host.props().get(PLUGIN, rekindle_wire::turn::ON).cloned(),
+        Some(Value::Array(vec![str("press"), str("longPress")]))
+    );
+    let on = |name| Event {
+        node: PLUGIN,
+        name,
+        value: Value::Null,
+    };
+    let long = on(rekindle_wire::event::names::LONG_PRESS);
+    assert_eq!(e.event(&long.to_bytes()).unwrap(), Verdict::Consume(None));
+    assert!(e.take_presses().is_empty());
+    assert!(e.take_redraw());
+    assert!(!e.take_redraw());
+    host.apply(&Turn::from_bytes(&e.flush().unwrap()).unwrap());
+    let pop = crate::tooltip::POPOVER;
+    assert_eq!(host.node(pop).unwrap().kind, ElementKind::POPOVER);
+    assert!(host.node(PLUGIN).unwrap().children.contains(&pop));
+    let text = host.node(pop).unwrap().children[0];
+    assert_eq!(
+        host.props().get(text, TEXT).cloned(),
+        Some(str("Shows the faces"))
+    );
+    // The work set again keeps the open tooltip.
+    let w = e.work().clone();
+    e.set_work(w).unwrap();
+    assert!(e.flush().is_none_or(|b| {
+        host.apply(&Turn::from_bytes(&b).unwrap());
+        host.node(pop).is_some()
+    }));
+    let dismiss = Event {
+        node: pop,
+        name: rekindle_wire::event::names::DISMISS,
+        value: Value::Null,
+    };
+    assert_eq!(
+        e.event(&dismiss.to_bytes()).unwrap(),
+        Verdict::Consume(None)
+    );
+    host.apply(&Turn::from_bytes(&e.flush().unwrap()).unwrap());
+    assert!(host.node(pop).is_none());
+    assert!(!host.node(PLUGIN).unwrap().children.contains(&pop));
+}

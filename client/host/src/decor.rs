@@ -43,7 +43,7 @@ pub(crate) type DecorMap = BTreeMap<String, KindMap>;
 
 /// The first id of the decorations' nodes, and how many ids one item may
 /// take.
-const DECOR_IDS: NodeId = RESERVED + 0x0A00_0000;
+const DECOR_IDS: NodeId = RESERVED + 0x0B00_0000;
 const ITEM: NodeId = 0x40;
 const ITEMS: NodeId = 0x0100_0000 / ITEM;
 /// An accessory's lines past this many are left out.
@@ -75,7 +75,8 @@ pub(crate) fn offer(map: &DecorMap, messages: Option<&MessageMap>) {
 }
 
 /// The horizontal padding of a message's row, inside which the guest puts
-/// the avatar or its gutter, then the content.
+/// the avatar or its gutter, then the content, when the guest's tree has no
+/// message row to read it from ([`shape`]).
 const ROW_PADDING: f32 = 16.0;
 
 /// A deleted message's text colour, as desktop draws it.
@@ -170,19 +171,121 @@ pub(crate) fn mounts(
             nodes,
         });
     }
-    if let Some(row) = &messages.row {
+    if let Some(row) = &messages.row
+        && !ghosts.is_empty()
+    {
+        let shape = guest_shape(messages, row).unwrap_or(Shape {
+            left: ROW_PADDING,
+            right: ROW_PADDING,
+            gutter: messages.indent - ROW_PADDING,
+        });
         out.extend(
             ghosts
                 .iter()
-                .filter_map(|(g, after)| ghost(messages, row, g, *after)),
+                .filter_map(|(g, after)| ghost(messages, row, shape, g, *after)),
         );
     }
     out
 }
 
+/// Where the guest puts a message's content in its row: the padding of the
+/// view that lays the avatar and the content out in a row, and the room
+/// the avatar column takes before the content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shape {
+    left: f32,
+    right: f32,
+    gutter: f32,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn guest_shape(messages: &MessageMap, row: &str) -> Option<Shape> {
+    crate::app::with_engine(|e| shape(e.guest(), messages, row)).flatten()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn guest_shape(_: &MessageMap, _: &str) -> Option<Shape> {
+    None
+}
+
+/// [`Shape`] as the first message row in `tree` has it: from the content,
+/// up to the view with `direction: row` it sits in, whose padding is the
+/// row's and whose children before the content's are the gutter, each its
+/// width and its horizontal margins.
+pub(crate) fn shape(tree: &rekindle_wire::Tree, messages: &MessageMap, row: &str) -> Option<Shape> {
+    let prop = |name| PropId::from_name(name).expect("a PropId of the table");
+    let (direction, padding, width, margin) = (
+        prop("direction"),
+        prop("padding"),
+        prop("width"),
+        prop("margin"),
+    );
+    let id_of = |n: NodeId| match tree.props().get(n, a11y::ID) {
+        Some(Value::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let quad = |n: NodeId, p: PropId| match tree.props().get(n, p) {
+        Some(Value::Quad(q)) => *q,
+        _ => [0.0; 4],
+    };
+    let mut parent = BTreeMap::new();
+    for n in tree.nodes() {
+        for c in &n.children {
+            parent.insert(*c, n.id);
+        }
+    }
+    let content = tree.nodes().map(|n| n.id).find(|&n| {
+        id_of(n).is_some_and(|s| s.starts_with(&messages.content_prefix)) && {
+            let mut up = parent.get(&n).copied();
+            while let Some(p) = up {
+                if id_of(p) == Some(row) {
+                    return true;
+                }
+                up = parent.get(&p).copied();
+            }
+            false
+        }
+    })?;
+    let mut child = content;
+    while let Some(&p) = parent.get(&child) {
+        if id_of(p) == Some(row) {
+            return None;
+        }
+        if matches!(tree.props().get(p, direction), Some(Value::Str(d)) if d == "row") {
+            let pad = quad(p, padding);
+            let kids = &tree.node(p)?.children;
+            let gutter = kids
+                .iter()
+                .take_while(|k| **k != child)
+                .map(|&k| {
+                    let w = match tree.props().get(k, width) {
+                        Some(Value::F64(w)) => *w as f32,
+                        _ => 0.0,
+                    };
+                    let m = quad(k, margin);
+                    w + m[0] + m[2]
+                })
+                .sum();
+            return Some(Shape {
+                left: pad[0],
+                right: pad[2],
+                gutter,
+            });
+        }
+        child = p;
+    }
+    None
+}
+
 /// Ghost row `g`, after the row whose `accessibilityId` is `row` and that
 /// holds message `after`.
-fn ghost(messages: &MessageMap, row: &str, g: &GhostItem, after: u64) -> Option<Mount> {
+fn ghost(
+    messages: &MessageMap,
+    row: &str,
+    shape: Shape,
+    g: &GhostItem,
+    after: u64,
+) -> Option<Mount> {
     let root = ids_for(format!(
         "g\u{1f}{}\u{1f}{}\u{1f}{}",
         g.plugin, g.channel, g.id
@@ -218,7 +321,7 @@ fn ghost(messages: &MessageMap, row: &str, g: &GhostItem, after: u64) -> Option<
                 Cell::new(prop("direction"), Value::Str("row".into())),
                 Cell::new(
                     prop("padding"),
-                    Value::Quad([ROW_PADDING, 4.0, ROW_PADDING, 4.0]),
+                    Value::Quad([shape.left, 4.0, shape.right, 4.0]),
                 ),
             ],
             vec![root + 2, root + 3],
@@ -227,7 +330,7 @@ fn ghost(messages: &MessageMap, row: &str, g: &GhostItem, after: u64) -> Option<
             root + 2,
             vec![Cell::new(
                 prop("width"),
-                Value::F64(f64::from(messages.indent - ROW_PADDING)),
+                Value::F64(f64::from(shape.gutter)),
             )],
             Vec::new(),
         ),
@@ -420,6 +523,55 @@ mod tests {
         .unwrap();
         e.filter(&t.to_bytes()).unwrap();
         assert_eq!(e.mirror().node(1).unwrap().children, [2, 4, mount.root, 6]);
+    }
+
+    #[test]
+    fn the_shape_is_read_from_the_guests_row() {
+        use rekindle_wire::{NodeOp, Turn};
+        let prop = |name| PropId::from_name(name).unwrap();
+        let mut t = Turn::new();
+        let view = |node, props| NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props,
+        };
+        t.push(view(1, vec![(a11y::ID, Value::Str("message-row".into()))]));
+        t.push(view(
+            2,
+            vec![
+                (prop("direction"), Value::Str("row".into())),
+                (prop("padding"), Value::Quad([12.0, 2.0, 12.0, 2.0])),
+            ],
+        ));
+        t.push(view(
+            3,
+            vec![
+                (prop("width"), Value::F64(40.0)),
+                (prop("margin"), Value::Quad([0.0, 0.0, 12.0, 0.0])),
+            ],
+        ));
+        t.push(view(
+            4,
+            vec![(prop("direction"), Value::Str("column".into()))],
+        ));
+        t.push(view(
+            5,
+            vec![(a11y::ID, Value::Str("message.content:9".into()))],
+        ));
+        for (node, children) in [(1, vec![2]), (2, vec![3, 4]), (4, vec![5])] {
+            t.push(NodeOp::Children { node, children });
+        }
+        t.push(NodeOp::Root { node: 1 });
+        let mut tree = rekindle_wire::Tree::new();
+        tree.apply(&t);
+        assert_eq!(
+            shape(&tree, &messages(), "message-row"),
+            Some(Shape {
+                left: 12.0,
+                right: 12.0,
+                gutter: 52.0
+            })
+        );
     }
 
     fn messages() -> MessageMap {

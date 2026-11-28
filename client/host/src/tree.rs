@@ -1286,6 +1286,9 @@ impl Builder<'_> {
             if flag(child, "code") {
                 own = with(own, [c("fontFamily", s("monospace"))]);
             }
+            if flag(child, "italic") {
+                own = with(own, [c("italic", Value::Bool(true))]);
+            }
             let pressable = listens(child, "press");
             let colour = match (text_of(child, "token").as_deref(), child.prop("color")) {
                 (Some("text-muted"), _) => Some(st.muted_colour.clone()),
@@ -1328,6 +1331,7 @@ impl Builder<'_> {
             Cell::new(a11y::ROLE, s(Role::Button.name())),
             Cell::new(a11y::LABEL, s(&label)),
         ];
+        cells.extend(rekindle_wire_inject::tooltip::hint(text_of(v, "tooltip")));
         if disabled {
             cells.push(c("opacity", f(0.5)));
         }
