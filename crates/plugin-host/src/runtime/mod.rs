@@ -73,6 +73,7 @@ pub use isolate::Rendered;
 pub use load::LoadTimes;
 pub use logs::Logs;
 pub use settings_tree::SETTINGS_SURFACE;
+pub use state::note_host_wait;
 pub use stores::{SettingEntry, SettingsPage};
 
 use std::collections::{BTreeSet, HashMap};
@@ -118,9 +119,11 @@ pub struct Limits {
     /// Fuel per message in an `on-render` batch, and per `on-autocomplete`
     /// / `on-notification` call (design doc §3.5: a few ms).
     pub fuel_per_render: u64,
-    /// Wall-clock time per `on-events` call, less time waiting on HTTP. A
-    /// plugin that takes longer is stopped and turned off, so a slow one
-    /// can't hold up the others (design doc §3.5).
+    /// Wall-clock time per `on-events` call, less time waiting on HTTP or
+    /// the client. A plugin that takes longer is stopped and turned off, so
+    /// a slow one can't hold up the others (design doc §3.5). Android and
+    /// iOS run plugins on wasmtime's interpreter, about ten times slower,
+    /// and allow ten times as long.
     pub event_time: std::time::Duration,
     /// Max linear memory per plugin instance, in bytes.
     pub memory_bytes: usize,
@@ -135,7 +138,13 @@ impl Default for Limits {
         Self {
             fuel_per_call: 2_000_000_000,
             fuel_per_render: 50_000_000,
-            event_time: std::time::Duration::from_millis(50),
+            event_time: std::time::Duration::from_millis(
+                if cfg!(any(target_os = "android", target_os = "ios")) {
+                    500
+                } else {
+                    50
+                },
+            ),
             memory_bytes: 64 * 1024 * 1024,
             storage: StorageQuota::default(),
             net: NetLimits::default(),

@@ -193,8 +193,12 @@ fn run(call: Vec<u8>) -> Option<Vec<u8>> {
     // An idle guest's thread comes through no hook, so it is woken to
     // make the call.
     super::wake();
-    // A call the guest's thread makes too late finds no one waiting.
-    rx.recv_timeout(STORE_WAIT).ok().flatten()
+    // A call the guest's thread makes too late finds no one waiting. The
+    // wait is the client's time, not the plugin's that asked.
+    let at = Instant::now();
+    let answer = rx.recv_timeout(STORE_WAIT).ok().flatten();
+    rekindle_plugin_host::runtime::note_host_wait(at.elapsed());
+    answer
 }
 
 /// A query on the guest's store: its REPLY's record and body.

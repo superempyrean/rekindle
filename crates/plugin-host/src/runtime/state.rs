@@ -199,13 +199,33 @@ pub(crate) struct Composing {
 }
 
 /// The wall-clock limit of one call. Time the plugin spends waiting on the
-/// host (an HTTP request) doesn't count against it.
+/// host (an HTTP request, or a read the client answers late) doesn't count
+/// against it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WallClock {
     pub started: Instant,
     pub limit: std::time::Duration,
     /// Time spent inside host calls that wait (HTTP).
     pub waited: std::time::Duration,
+    /// [`host_waited`] when the call started.
+    pub host_waited: std::time::Duration,
+}
+
+thread_local! {
+    /// The time this thread has spent waiting on the client, as backends
+    /// report it with [`note_host_wait`].
+    static HOST_WAITED: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// Count `d`, which a backend spent on this thread waiting for the client
+/// to answer a read, as host time in the call running on it.
+pub fn note_host_wait(d: std::time::Duration) {
+    HOST_WAITED.with(|w| w.set(w.get() + d));
+}
+
+fn host_waited() -> std::time::Duration {
+    HOST_WAITED.with(std::cell::Cell::get)
 }
 
 impl WallClock {
@@ -214,12 +234,18 @@ impl WallClock {
             started: Instant::now(),
             limit,
             waited: std::time::Duration::ZERO,
+            host_waited: host_waited(),
         }
     }
 
     /// The plugin's own time so far is over the limit.
     pub(crate) fn over(&self) -> bool {
-        self.started.elapsed().saturating_sub(self.waited) > self.limit
+        let host = host_waited().saturating_sub(self.host_waited);
+        self.started
+            .elapsed()
+            .saturating_sub(self.waited)
+            .saturating_sub(host)
+            > self.limit
     }
 }
 
@@ -325,4 +351,24 @@ pub(crate) fn valid_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{WallClock, note_host_wait};
+
+    #[test]
+    fn a_wait_on_the_client_is_not_the_plugins_time() {
+        let w = WallClock::new(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(w.over());
+        note_host_wait(Duration::from_millis(40));
+        assert!(!w.over());
+        // A wait before the call started isn't the call's.
+        let later = WallClock::new(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(later.over());
+    }
 }
