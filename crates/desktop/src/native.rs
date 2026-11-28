@@ -31,6 +31,8 @@ pub struct Written {
     pub gap: bool,
     pub size: bool,
     pub min_size: bool,
+    pub max_size: bool,
+    pub flex_wrap: bool,
     pub opacity: bool,
     pub flex_grow: bool,
     pub flex_shrink: bool,
@@ -133,6 +135,26 @@ pub fn write_style(offsets: &StyleOffsets, buffer: &mut [u8], style: &GpuiStyle)
             written.min_size = true;
         } else {
             written.skipped.push("min_size".into());
+        }
+    }
+    if let Some(size) = style.max_size {
+        if let Some(off) = at("max_size", 16) {
+            for (i, length) in size.iter().enumerate() {
+                write_length(&mut buffer[off + i * 8..off + i * 8 + 8], *length);
+            }
+            written.max_size = true;
+        } else {
+            written.skipped.push("max_size".into());
+        }
+    }
+    if style.flex_wrap {
+        if let Some(off) = at("flex_wrap", 1) {
+            // `Some(FlexWrap::Wrap)`: `Wrap` is tag 1, after `NoWrap`, and
+            // `None` is the niche after the three variants.
+            buffer[off] = 1;
+            written.flex_wrap = true;
+        } else {
+            written.skipped.push("flex_wrap".into());
         }
     }
     for (name, value, done) in [

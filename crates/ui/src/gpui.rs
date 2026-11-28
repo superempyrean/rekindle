@@ -91,6 +91,8 @@ pub struct GpuiStyle {
     pub flex_direction: GpuiAxis,
     pub align_items: Option<GpuiAlign>,
     pub justify_content: Option<GpuiJustify>,
+    /// `flex_wrap: Wrap`: the children wrap onto more lines.
+    pub flex_wrap: bool,
 }
 
 /// One `Div`.
