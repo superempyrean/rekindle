@@ -27,7 +27,9 @@
 //!   stores ends at that size.
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register,
+};
 use serde::Serialize;
 
 use crate::image::{Image, one_of};
@@ -66,6 +68,21 @@ pub struct Field {
     pub input_into_any: u64,
     /// The size of a `TextInput`.
     pub input_size: usize,
+    /// `FieldState::set_value(field, text, len, window, cx: &mut
+    /// Context<FieldState>)`, which doesn't read `window`.
+    pub set_value: u64,
+    /// `FieldState`'s two placeholders, each an `Option<SharedString>`.
+    pub placeholders: [u32; 2],
+    /// `Window::focus(window, &FocusHandle, cx)`, which reads only the
+    /// handle's id.
+    pub window_focus: u64,
+    /// `Window.focus`, an `Option<FocusId>`.
+    pub focus_at: u32,
+    /// `RichTextState`'s `FocusHandle`.
+    pub state_focus: u32,
+    /// The `RichTextState` method that checks its `FocusHandle`:
+    /// `(state, window, cx)`, called as each field is drawn.
+    pub state_check: u64,
 }
 
 fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
@@ -97,7 +114,7 @@ fn call_target(image: &Image<'_>, at: u64) -> Option<u64> {
 
 /// `FieldState::new`: the single-line thunk whose inner function the
 /// multi-line one calls too.
-fn field_state_new(image: &Image<'_>) -> Result<u64> {
+fn field_state_new(image: &Image<'_>) -> Result<(u64, u64)> {
     let mut single = Vec::new();
     let mut multi = Vec::new();
     for at in image.find(THUNK) {
@@ -116,10 +133,10 @@ fn field_state_new(image: &Image<'_>) -> Result<u64> {
             multi.push(inner);
         }
     }
-    let pairs: Vec<u64> = single
+    let pairs: Vec<(u64, u64)> = single
         .iter()
         .filter(|(_, inner)| multi.contains(inner))
-        .map(|&(thunk, _)| thunk)
+        .copied()
         .collect();
     one_of("FieldState::new", &pairs)
 }
@@ -326,14 +343,312 @@ fn input_new(image: &Image<'_>, clone: u64, size: usize) -> Result<u64> {
     one_of("TextInput::new", &found)
 }
 
+/// `FieldState::set_value` and the pending value it clears: of the callers
+/// of `text`, the one that first makes a `SharedString` of its argument
+/// with a function `text` calls too, then calls `text`, sets one
+/// `Option<SharedString>` to `None` (`mov byte [r + d], 0xff`) and leases
+/// the `RichTextState` by its name's length.
+fn set_value(image: &Image<'_>, text: u64) -> Result<(u64, u32)> {
+    let (_, text_insns) = function_code(image, text).context("FieldState::text unreadable")?;
+    let text_calls = direct_calls(&text_insns);
+    let name_len = RICH_TEXT_STATE.len() as u64;
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (site, _) in image.calls_into(&[text]) {
+        let Some((start, _)) = image.function(site) else {
+            continue;
+        };
+        if !seen.insert(start) {
+            continue;
+        }
+        let Some((_, insns)) = function_code(image, start) else {
+            continue;
+        };
+        let calls = direct_calls(&insns);
+        if calls.len() < 4 || calls[1] != text || !text_calls.contains(&calls[0]) {
+            continue;
+        }
+        let cleared: Vec<u32> = insns
+            .iter()
+            .filter(|i| {
+                i.code() == Code::Mov_rm8_imm8
+                    && i.op0_kind() == OpKind::Memory
+                    && i.immediate8() == 0xff
+                    && i.memory_index() == Register::None
+                    && i.memory_displacement64() != 0
+            })
+            .filter_map(|i| u32::try_from(i.memory_displacement64()).ok())
+            .collect();
+        let leases = insns.iter().any(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register() == Register::R9D
+                && i.op1_kind() == OpKind::Immediate32
+                && u64::from(i.immediate32()) == name_len
+        });
+        if let ([pending], true) = (&cleared[..], leases) {
+            found.push((start, *pending));
+        }
+    }
+    one_of("FieldState::set_value", &found)
+}
+
+/// The `Option<SharedString>`s `FieldState::new`'s inner function sets to
+/// `None` (`mov byte [out + d], 0xff`), `out` being the register it keeps
+/// its first argument in.
+fn cleared_slots(image: &Image<'_>, inner: u64) -> Result<Vec<u32>> {
+    let (_, insns) = function_code(image, inner).context("FieldState::new unreadable")?;
+    let out = insns
+        .iter()
+        .take(24)
+        .find(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Register
+                && i.op1_kind() == OpKind::Register
+                && i.op1_register() == Register::RCX
+        })
+        .map(Instruction::op0_register)
+        .context("FieldState::new doesn't keep its first argument")?;
+    let mut slots: Vec<u32> = insns
+        .iter()
+        .filter(|i| {
+            i.code() == Code::Mov_rm8_imm8
+                && i.immediate8() == 0xff
+                && i.memory_base() == out
+                && i.memory_index() == Register::None
+        })
+        .filter_map(|i| u32::try_from(i.memory_displacement64()).ok())
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    if slots.len() != 3 {
+        bail!("FieldState::new clears {} slots: {slots:#x?}", slots.len());
+    }
+    Ok(slots)
+}
+
+/// `Window::focus` and `Window.focus`. It is the one function that stores
+/// a `FocusId`'s two halves into the window and counts the change in the
+/// word after them:
+///
+/// ```text
+/// mov [w + focus], r32
+/// mov [w + focus + 4], r32
+/// inc qword [w + focus + 8]
+/// ```
+///
+/// It opens by testing a byte of the window against 1 (`focus_enabled`)
+/// and reading the handle's id, `[rdx]` and `[rdx + 4]`.
+fn window_focus(image: &Image<'_>) -> Result<(u64, u32)> {
+    let mut found = Vec::new();
+    for (start, end) in image.text() {
+        let Some(code) = image.read(start, usize::try_from(end - start)?) else {
+            continue;
+        };
+        for at in 16..code.len().saturating_sub(7) {
+            // `inc qword [r + disp32]`: REX.W, `ff /0`, mod 10, no SIB.
+            if !matches!(code[at], 0x48 | 0x49)
+                || code[at + 1] != 0xff
+                || code[at + 2] & 0xf8 != 0x80
+                || code[at + 2] & 7 == 4
+            {
+                continue;
+            }
+            let count = u32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap());
+            if !(0x100..0x10000).contains(&count) {
+                continue;
+            }
+            let before = &code[at - 16..at];
+            let has = |d: u32| before.windows(4).any(|w| w == d.to_le_bytes());
+            if !has(count - 8) || !has(count - 4) {
+                continue;
+            }
+            let site = start + at as u64;
+            let Some((f, _)) = image.function(site) else {
+                continue;
+            };
+            let Some((_, insns)) = function_code(image, f) else {
+                continue;
+            };
+            let Some(k) = insns.iter().position(|i| i.ip() == site) else {
+                continue;
+            };
+            let store = |i: &Instruction, d: u32| {
+                i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Memory
+                    && i.memory_size() == MemorySize::UInt32
+                    && i.memory_displacement64() == u64::from(d)
+            };
+            if k < 2 || !store(&insns[k - 2], count - 8) || !store(&insns[k - 1], count - 4) {
+                continue;
+            }
+            let head = &insns[..insns.len().min(16)];
+            let enabled = head.iter().any(|i| {
+                i.mnemonic() == Mnemonic::Cmp
+                    && i.op0_kind() == OpKind::Memory
+                    && i.memory_base() == Register::RCX
+                    && i.op1_kind() == OpKind::Immediate8
+                    && i.immediate8() == 1
+            });
+            let reads = |d: u64| {
+                head.iter().any(|i| {
+                    i.op1_kind() == OpKind::Memory
+                        && i.memory_base() == Register::RDX
+                        && i.memory_index() == Register::None
+                        && i.memory_displacement64() == d
+                })
+            };
+            if enabled && reads(0) && reads(4) {
+                found.push((f, count - 8));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    one_of("Window::focus", &found)
+}
+
+/// The panic locations whose file ends in `rich_text/state.rs`, with
+/// either separator.
+fn state_locations(image: &Image<'_>) -> Vec<u64> {
+    const DIR: &[u8] = b"rich_text";
+    const FILE: &[u8] = b"state.rs";
+    let ends: Vec<u64> = image
+        .find(FILE)
+        .into_iter()
+        .filter(|&at| {
+            let before = DIR.len() as u64 + 1;
+            image
+                .read(at - before, before as usize)
+                .is_some_and(|b| b.starts_with(DIR) && matches!(b[DIR.len()], b'/' | b'\\'))
+        })
+        .map(|at| at + FILE.len() as u64)
+        .collect();
+    let mut out = Vec::new();
+    for (start, end) in image.data() {
+        let mut at = start;
+        while at + 24 <= end {
+            if let (Some(ptr), Some(len)) = (image.qword(at), image.qword(at + 8))
+                && len < 0x200
+                && ends.contains(&ptr.wrapping_add(len))
+            {
+                out.push(at);
+            }
+            at += 8;
+        }
+    }
+    out
+}
+
+/// `FocusHandle::is_focused(&self, window)`: a small function that reads
+/// the handle's id, `[rcx]` and `[rcx + 4]`, compares it with both halves
+/// of `Window.focus` and returns a `sete`.
+fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
+    let needle = focus_at.to_le_bytes();
+    let mut found = Vec::new();
+    for (start, end) in image.text() {
+        let Some(code) = image.read(start, usize::try_from(end - start)?) else {
+            continue;
+        };
+        let mut at = 0;
+        while let Some(p) = code[at..].windows(4).position(|w| w == needle) {
+            let site = start + (at + p) as u64;
+            at += p + 1;
+            let Some((f, e)) = image.function(site) else {
+                continue;
+            };
+            if e - f > 0x80 || found.contains(&f) {
+                continue;
+            }
+            let Some((_, insns)) = function_code(image, f) else {
+                continue;
+            };
+            let dword = |base: Option<Register>, d: u64| {
+                insns.iter().any(|i| {
+                    (0..i.op_count()).any(|n| i.op_kind(n) == OpKind::Memory)
+                        && base.is_none_or(|b| i.memory_base() == b)
+                        && i.memory_index() == Register::None
+                        && i.memory_displacement64() == d
+                        && i.memory_size() == MemorySize::UInt32
+                })
+            };
+            let sete = insns.iter().any(|i| i.mnemonic() == Mnemonic::Sete);
+            if sete
+                && dword(Some(Register::RCX), 0)
+                && dword(Some(Register::RCX), 4)
+                && dword(None, u64::from(focus_at))
+                && dword(None, u64::from(focus_at) + 4)
+            {
+                found.push(f);
+            }
+        }
+    }
+    one_of("FocusHandle::is_focused", &found)
+}
+
+/// `RichTextState`'s `FocusHandle` and the method that checks it: the
+/// `add rcx, at` before the one call of `FocusHandle::is_focused` in the
+/// code that loads `rich_text/state.rs`'s panic locations, and the function
+/// that call is in.
+fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64)> {
+    let is_focused = is_focused(image, focus_at)?;
+    let mut users: Vec<u64> = image
+        .leas_into(&state_locations(image))
+        .into_iter()
+        .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
+        .collect();
+    users.sort_unstable();
+    users.dedup();
+    let mut found = Vec::new();
+    for (site, _) in image.calls_into(&[is_focused]) {
+        let Some((f, _)) = image.function(site) else {
+            continue;
+        };
+        if users.binary_search(&f).is_err() {
+            continue;
+        }
+        let Some((_, insns)) = function_code(image, f) else {
+            continue;
+        };
+        let Some(k) = insns.iter().position(|i| i.ip() == site) else {
+            continue;
+        };
+        if let Some(add) = k.checked_sub(1).map(|p| &insns[p])
+            && add.mnemonic() == Mnemonic::Add
+            && add.op0_kind() == OpKind::Register
+            && add.op0_register() == Register::RCX
+            && matches!(
+                add.op1_kind(),
+                OpKind::Immediate32to64 | OpKind::Immediate8to64
+            )
+        {
+            found.push((
+                u32::try_from(add.immediate32to64()).context("a negative offset")?,
+                f,
+            ));
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    one_of("RichTextState's FocusHandle", &found)
+}
+
 /// Find the text field's functions in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<Field> {
-    let thunk = field_state_new(image)?;
+    let (thunk, inner) = field_state_new(image)?;
     let (cx_new, clone) = cx_new(image, thunk)?;
     let entity_drop = entity_drop(image)?;
     let (text, entity_get, entities_at) = text(image)?;
     let (input_into_any, input_size) = input_into_any(image)?;
     let input_new = input_new(image, clone, input_size)?;
+    let (set_value, pending) = set_value(image, text)?;
+    let slots = cleared_slots(image, inner)?;
+    let placeholders: Vec<u32> = slots.iter().copied().filter(|&s| s != pending).collect();
+    let [first, second] = placeholders[..] else {
+        bail!("FieldState::new clears {slots:#x?}, and set_value {pending:#x}");
+    };
+    let (window_focus, focus_at) = window_focus(image)?;
+    let (state_focus, state_check) = state_focus(image, focus_at)?;
     Ok(Field {
         cx_new,
         entity_drop,
@@ -343,6 +658,12 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
         input_new,
         input_into_any,
         input_size,
+        set_value,
+        placeholders: [first, second],
+        window_focus,
+        focus_at,
+        state_focus,
+        state_check,
     })
 }
 
@@ -370,5 +691,11 @@ mod tests {
         assert_eq!(rva(f.input_new), 0x88c1850);
         assert_eq!(rva(f.input_into_any), 0x88febd0);
         assert_eq!(f.input_size, 0x2d8);
+        assert_eq!(rva(f.set_value), 0x8faa340);
+        assert_eq!(f.placeholders, [0x30, 0x60]);
+        assert_eq!(rva(f.window_focus), 0x8b2ce30);
+        assert_eq!(f.focus_at, 0x3888);
+        assert_eq!(f.state_focus, 0x208);
+        assert_eq!(rva(f.state_check), 0x62fc5b0);
     }
 }
