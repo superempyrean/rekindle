@@ -26,6 +26,7 @@
 pub mod inject;
 pub mod install;
 pub mod launch;
+pub mod macos;
 pub mod payload;
 pub mod ui;
 pub mod win;

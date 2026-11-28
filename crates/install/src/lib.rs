@@ -50,8 +50,16 @@ pub const HOST_DLL: &str = "rekindle_host.dll";
 /// The host the launcher injects into a client whose loader maps no shim
 /// ([`LoadMode::Inject`]), when the version's folder holds one. It loads its
 /// logic library from the same folder ([`env::HOST_DIR`]). A version without
-/// it is injected with [`HOST_DLL`].
+/// it is injected with [`HOST_DLL`]. On Linux and macOS the launcher
+/// preloads it into the client (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`).
+#[cfg(windows)]
 pub const INJECT_HOST_DLL: &str = "rekindle_phoenix_host.dll";
+/// See the Windows constant.
+#[cfg(target_os = "macos")]
+pub const INJECT_HOST_DLL: &str = "librekindle_phoenix_host.dylib";
+/// See the Windows constant.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub const INJECT_HOST_DLL: &str = "librekindle_phoenix_host.so";
 
 /// The environment variables the launcher, the shim and the host pass each
 /// other. Each is read by name in more than one of them.
@@ -94,6 +102,10 @@ pub mod env {
     /// The file the host writes what its first update check did to. A check
     /// waits for it.
     pub const UPDATED: &str = "REKINDLE_HOST_UPDATED";
+    /// The client's executable, for a host preloaded on Linux or macOS. The
+    /// preload is inherited by every process the client starts, and the
+    /// host stays idle in all but this one.
+    pub const CLIENT_EXE: &str = "REKINDLE_CLIENT_EXE";
 }
 
 /// `state.json`: the versions on disk, which one to start, and what the

@@ -26,6 +26,10 @@
 //! - If the host cannot be loaded at all, the caller starts the client stock
 //!   (no host, no plugins): a bad version never keeps the user from opening
 //!   the client.
+//!
+//! On Linux and macOS the client's own loader maps the host, named by
+//! `LD_PRELOAD` or `DYLD_INSERT_LIBRARIES` (`preload`); on macOS, into the
+//! copy [`crate::macos::prepare`] makes.
 
 use std::path::Path;
 
@@ -590,12 +594,151 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{Injected, Show, check, open, start};
 
-#[cfg(not(windows))]
-pub fn open(_client: &Path, _version_dir: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("loading the host by injection is only available on Windows")
+/// Linux and macOS: the client's own loader maps the host before the
+/// client's code runs, named by `LD_PRELOAD` on Linux and
+/// `DYLD_INSERT_LIBRARIES` on macOS. On macOS the client must be a copy
+/// without the hardened runtime, which ignores `DYLD_INSERT_LIBRARIES`
+/// ([`crate::macos`]). Every process the client starts inherits the
+/// variable, so the launcher names the client's executable
+/// ([`rekindle_install::env::CLIENT_EXE`]) and the host stays idle anywhere
+/// else.
+#[cfg(unix)]
+mod preload {
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result, bail};
+    use rekindle_install::{env, healthy};
+
+    use super::host_in;
+    use crate::launch::Verdict;
+
+    /// The variable the platform's loader reads.
+    #[cfg(target_os = "macos")]
+    pub const PRELOAD: &str = "DYLD_INSERT_LIBRARIES";
+    #[cfg(not(target_os = "macos"))]
+    pub const PRELOAD: &str = "LD_PRELOAD";
+
+    /// How long [`check`] waits for the host's report.
+    const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
+
+    /// The preload list with `host` first, keeping what the user had. Both
+    /// loaders separate entries with `:`.
+    fn preload_list(host: &Path, existing: Option<&OsStr>) -> std::ffi::OsString {
+        let mut list = host.as_os_str().to_os_string();
+        if let Some(rest) = existing.filter(|v| !v.is_empty()) {
+            list.push(":");
+            list.push(rest);
+        }
+        list
+    }
+
+    /// Start `client` with `host` preloaded and `overrides` in its
+    /// environment.
+    pub fn start(client: &Path, host: &Path, overrides: &[(&str, &OsStr)]) -> Result<Child> {
+        if !host.is_file() {
+            bail!("the host {} is not in the version's folder", host.display());
+        }
+        let host = host.canonicalize().context("the host's path")?;
+        let client_abs = client.canonicalize().context("the client's path")?;
+        let mut cmd = Command::new(&client_abs);
+        cmd.env(
+            PRELOAD,
+            preload_list(&host, std::env::var_os(PRELOAD).as_deref()),
+        );
+        cmd.env(env::CLIENT_EXE, &client_abs);
+        for (k, v) in overrides {
+            cmd.env(k, v);
+        }
+        cmd.spawn()
+            .with_context(|| format!("starting {}", client_abs.display()))
+    }
+
+    /// Start `client` with the host of `version_dir`, for the user.
+    pub fn open(client: &Path, version_dir: &Path) -> Result<()> {
+        let overrides = [
+            (env::INSTALLED, OsStr::new("1")),
+            (env::HOST_DIR, version_dir.as_os_str()),
+        ];
+        start(client, &host_in(version_dir), &overrides)?;
+        Ok(())
+    }
+
+    /// Start `client` with the host of `version_dir`, read the host's
+    /// one-line report, and end the client.
+    pub fn check(client: &Path, version_dir: &Path) -> Verdict {
+        match run_check(client, version_dir) {
+            Ok(report) => match healthy(&report) {
+                Ok(()) => Verdict::Up(report),
+                Err(e) => Verdict::Refused(format!("{e:#}")),
+            },
+            Err(e) => Verdict::NoReport(format!("{e:#}")),
+        }
+    }
+
+    fn run_check(client: &Path, version_dir: &Path) -> Result<String> {
+        let handshake = crate::launch::temp_path("inject-handshake");
+        let home = crate::launch::temp_path("inject-home");
+        std::fs::create_dir_all(&home).ok();
+        let overrides = [
+            (env::HANDSHAKE, handshake.as_os_str()),
+            (env::HOST_DIR, version_dir.as_os_str()),
+            // An empty home, so the check loads none of the user's plugins.
+            ("REKINDLE_HOME", home.as_os_str()),
+        ];
+        let mut child = start(client, &host_in(version_dir), &overrides)?;
+        let started = Instant::now();
+        let out = loop {
+            if let Ok(text) = std::fs::read_to_string(&handshake)
+                && !text.trim().is_empty()
+            {
+                break Ok(text);
+            }
+            if child.try_wait().ok().flatten().is_some() {
+                break Err(anyhow::anyhow!("the client ended before rekindle reported"));
+            }
+            if started.elapsed() >= CHECK_TIMEOUT {
+                break Err(anyhow::anyhow!(
+                    "rekindle didn't report within {CHECK_TIMEOUT:?}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&handshake);
+        let _ = std::fs::remove_dir_all(&home);
+        out.map(|t| t.trim().to_string())
+            .map_err(|e| anyhow::anyhow!("{e} ({:.1} s)", started.elapsed().as_secs_f32()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_host_goes_first_and_the_users_preloads_stay() {
+            let host = Path::new("/opt/rekindle/1.0.0/host.so");
+            assert_eq!(preload_list(host, None), host.as_os_str());
+            assert_eq!(
+                preload_list(host, Some(OsStr::new("/usr/lib/libmine.so"))),
+                OsStr::new("/opt/rekindle/1.0.0/host.so:/usr/lib/libmine.so")
+            );
+        }
+    }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub use preload::{PRELOAD, check, open, start};
+
+#[cfg(not(any(windows, unix)))]
+pub fn open(_client: &Path, _version_dir: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("loading the host by injection isn't available on this platform")
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn check(_client: &Path, _version_dir: &Path) -> crate::launch::Verdict {
-    crate::launch::Verdict::NoReport("injection is only available on Windows".into())
+    crate::launch::Verdict::NoReport("injection isn't available on this platform".into())
 }
