@@ -113,8 +113,9 @@ fn setter_call(f: &[Instruction]) -> Option<u64> {
 }
 
 /// The lock's shape: `mov rax, [rdx]; mov rdx, [rax + disp32]; add rdx,
-/// 0x10; jmp`.
-fn is_lock(image: &Image<'_>, va: u64) -> bool {
+/// 0x10; jmp`. It is a leaf with no unwind entry, so the function table
+/// doesn't list it.
+pub fn is_lock(image: &Image<'_>, va: u64) -> bool {
     image.read(va, 15).is_some_and(|b| {
         b.starts_with(&[0x48, 0x8b, 0x02, 0x48, 0x8b, 0x90])
             && b[10..14] == [0x48, 0x83, 0xc2, 0x10]
@@ -129,8 +130,8 @@ fn calls(f: &[Instruction]) -> impl Iterator<Item = (u64, u64)> + '_ {
 }
 
 /// The downgrade's shape: `mov rax, [rcx + 0x28]; lea rdx, [rcx + 0x20];
-/// mov rcx, rax; jmp`.
-fn is_downgrade(image: &Image<'_>, va: u64) -> bool {
+/// mov rcx, rax; jmp`. A leaf too.
+pub fn is_downgrade(image: &Image<'_>, va: u64) -> bool {
     image.read(va, 12).is_some_and(|b| {
         b == [
             0x48, 0x8b, 0x41, 0x28, 0x48, 0x8d, 0x51, 0x20, 0x48, 0x89, 0xc1, 0xe9,
