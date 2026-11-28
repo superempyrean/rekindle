@@ -298,6 +298,13 @@ pub(crate) struct SlotMap {
     /// text, for a client that draws its buttons' icons from images.
     #[serde(default)]
     images: BTreeMap<String, Vec<Cell>>,
+    /// The cells of an `image` that draws an item's icon from the client's
+    /// own set, for an icon with no entry in `images`: its size and tint.
+    #[serde(default)]
+    icon: Vec<Cell>,
+    /// Cells a lit item's pressable node gets, for a toggle that is on.
+    #[serde(default)]
+    active: Vec<Cell>,
 }
 
 /// What the plugins put on the wire, decided once the anchors resolved.
@@ -683,6 +690,16 @@ fn button_root(plugin: &str, key: &str) -> Option<NodeId> {
 /// `button` role, the button's tooltip as its label and a plugin handler,
 /// holding a `text` with its glyph, or the `image` the slot gives for it.
 pub(crate) fn button_mounts(buttons: &[(String, Button)], slot: &SlotMap) -> Vec<Mount> {
+    slot_button_mounts(buttons, slot, SLOT_CHAT_BAR_BUTTON)
+}
+
+/// [`button_mounts`] for the slot named `surface`, whose presses report
+/// that surface.
+pub(crate) fn slot_button_mounts(
+    buttons: &[(String, Button)],
+    slot: &SlotMap,
+    surface: &str,
+) -> Vec<Mount> {
     buttons
         .iter()
         .filter_map(|(plugin, b)| {
@@ -699,11 +716,30 @@ pub(crate) fn button_mounts(buttons: &[(String, Button)], slot: &SlotMap) -> Vec
                 Cell::new(a11y::ID, Value::Str(format!("rekindle.{plugin}.{item}"))),
             ];
             cells.extend(slot.cells.iter().cloned());
+            if b.active {
+                cells.extend(slot.active.iter().cloned());
+            }
+            let icon = (!slot.icon.is_empty())
+                .then(|| crate::tree::icon_uri(&b.icon))
+                .flatten();
             let glyph = if let Some(image) = slot.images.get(&b.glyph) {
                 MountNode {
                     id: root + 1,
                     kind: ElementKind::IMAGE,
                     cells: image.clone(),
+                    children: Vec::new(),
+                    on_press: None,
+                }
+            } else if let Some(uri) = icon {
+                let mut cells = vec![Cell::new(
+                    PropId::from_name("uri").expect("a PropId of the table"),
+                    Value::Str(uri),
+                )];
+                cells.extend(slot.icon.iter().cloned());
+                MountNode {
+                    id: root + 1,
+                    kind: ElementKind::IMAGE,
+                    cells,
                     children: Vec::new(),
                     on_press: None,
                 }
@@ -731,7 +767,7 @@ pub(crate) fn button_mounts(buttons: &[(String, Button)], slot: &SlotMap) -> Vec
                         children: vec![root + 1],
                         on_press: Some(Handler::Plugin {
                             plugin: plugin.clone(),
-                            surface: SLOT_CHAT_BAR_BUTTON.into(),
+                            surface: surface.into(),
                             element: item.into(),
                         }),
                     },
@@ -761,6 +797,7 @@ pub(crate) fn menu_mount(
     slot: &str,
     nth: u32,
     map: &MenuMap,
+    (text, danger): (Option<u32>, Option<u32>),
 ) -> Option<Mount> {
     let group = MENU_GROUPS + nth;
     let mut nodes = vec![MountNode {
@@ -784,6 +821,13 @@ pub(crate) fn menu_mount(
         if item.danger {
             label.retain(|c| !map.danger.iter().any(|d| d.prop == c.prop));
             label.extend(map.danger.iter().cloned());
+        }
+        // The client's own colour for the text, from its palette, so the
+        // row follows its theme: the map's is the one it was recorded in.
+        if let Some(ink) = if item.danger { danger } else { text } {
+            let color = rekindle_wire::ids::COLOR;
+            label.retain(|c| c.prop != color);
+            label.push(Cell::new(color, rekindle_wire_inject::rgba(ink)));
         }
         nodes[0].children.push(root);
         nodes.push(MountNode {

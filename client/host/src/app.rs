@@ -295,7 +295,7 @@ pub fn dispatch<R>(buf: &[u8], mut original: impl FnMut(Option<&[u8]>) -> R) -> 
 static WAKING: AtomicBool = AtomicBool::new(false);
 
 /// Ask the platform for [`woken`], once until it comes.
-fn wake() {
+pub(crate) fn wake() {
     if let Some(wake) = platform().and_then(|p| p.wake)
         && !WAKING.swap(true, Ordering::SeqCst)
     {
@@ -304,11 +304,13 @@ fn wake() {
 }
 
 /// The platform's answer to [`Platform::wake`], on the guest's thread and
-/// outside its dispatch: run a test run's press and send what changed since
-/// the guest's last dispatch.
+/// outside its dispatch: make the store reads the runtime is waiting on,
+/// run a test run's press and send what changed since the guest's last
+/// dispatch.
 pub fn woken() {
     WAKING.store(false, Ordering::SeqCst);
     // A panic can't unwind into the platform's frame.
+    let _ = std::panic::catch_unwind(database::serve);
     let _ = std::panic::catch_unwind(dispatch_test_press);
     let flushed = std::panic::catch_unwind(flush_pending).unwrap_or(0);
     if flushed > 0 {

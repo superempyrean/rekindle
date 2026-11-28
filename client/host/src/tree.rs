@@ -541,8 +541,16 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
             &r.plugin,
             &element(&r.root.surface, r.root.root, &Action::Close),
         ));
+        // A popout is the guest's own sheet. A modal goes in the layer
+        // that holds the modal layer and the guest's sheets, after them, so
+        // it opens over a sheet it was opened from, such as a profile's.
+        let under = if matches!(r.root.kind, RootKind::Popout { .. }) {
+            under.clone()
+        } else {
+            under.clone().parent_of()
+        };
         out.mounts.push(Mount {
-            under: under.clone(),
+            under,
             after: None,
             before: None,
             root,
@@ -1572,20 +1580,36 @@ impl Builder<'_> {
         let row_id = self.block.id(v.node, 1);
         let row = self.node(row_id, ElementKind::VIEW, row, list, None);
         let id = self.block.id(v.node, 0);
+        // Beside other nodes in a row, the chips take the room they leave
+        // and scroll within it.
+        let share = |cells: Vec<Cell>, in_row: bool| {
+            if in_row {
+                with(cells, [c("flex", f(1.0)), c("minWidth", f(0.0))])
+            } else {
+                cells
+            }
+        };
+        let bare = outer.is_empty();
         let scroll = self.node(
             id,
             ElementKind::HSCROLL,
-            vec![c("width", s("fill"))],
+            share(vec![c("width", s("fill"))], self.in_row && bare),
             vec![row],
             None,
         );
-        if outer.is_empty() {
+        if bare {
             return scroll;
         }
         outer.push(scroll);
         let id = self.block.id(v.node, 3);
         let cells = vec![c("direction", s("column")), c("gap", f(4.0))];
-        self.node(id, ElementKind::VIEW, cells, outer, None)
+        self.node(
+            id,
+            ElementKind::VIEW,
+            share(cells, self.in_row),
+            outer,
+            None,
+        )
     }
 
     /// Tabs as the client's underlined ones: each label over a bar, the

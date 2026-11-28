@@ -716,7 +716,10 @@ impl ClientBackend for DetourBackend {
     }
 
     fn my_setting(&self, key: &str) -> Option<String> {
-        (settings_access()?.read)(key)
+        match settings_access() {
+            Some(s) => (s.read)(key),
+            None => cache()?.my_setting(key),
+        }
     }
 
     fn available_slots(&self) -> Vec<String> {

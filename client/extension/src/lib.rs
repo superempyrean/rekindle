@@ -776,19 +776,28 @@ fn menu_target(target: MenuTargetRef) -> (&'static str, Target) {
                 }),
             )
         }
-        MenuTargetRef::User { id } => (
-            SLOT_USER_MENU,
-            Target::User((
-                UserRef {
-                    id,
-                    name: cache
-                        .as_ref()
-                        .map(|c| c.display_name(None, id))
-                        .unwrap_or_default(),
-                },
-                None,
-            )),
-        ),
+        MenuTargetRef::User { id } => {
+            // The menu is opened on someone in the channel the user has
+            // open, so its guild is the selected one.
+            let guild = cache
+                .as_ref()
+                .and_then(|c| c.selection())
+                .and_then(|(g, _)| g)
+                .filter(|g| *g != 0);
+            (
+                SLOT_USER_MENU,
+                Target::User((
+                    UserRef {
+                        id,
+                        name: cache
+                            .as_ref()
+                            .map(|c| c.display_name(guild, id))
+                            .unwrap_or_default(),
+                    },
+                    guild,
+                )),
+            )
+        }
         MenuTargetRef::Channel { id } => {
             let found = cache.as_ref().and_then(|c| c.channel(id));
             (

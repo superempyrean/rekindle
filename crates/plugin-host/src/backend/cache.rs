@@ -31,6 +31,7 @@
 //! else answers nothing.
 
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 
 use crate::api;
 use crate::backend::gateway::convert;
@@ -373,7 +374,20 @@ impl CacheStore {
     }
 
     pub fn member(&self, guild: u64, user: u64) -> Option<api::Member> {
-        let m: wire::Member = self.row("members", &pair(guild, user))?;
+        let m: wire::Member = match self.row("members", &pair(guild, user)) {
+            Some(m) => m,
+            // The user's own memberships are kept apart, by guild.
+            None if self.me_id() == Some(user) => {
+                let mut mine: BTreeMap<String, serde_json::Value> =
+                    self.row("meta", "my_members")?;
+                let mut m = mine.remove(&guild.to_string())?;
+                if m.get("user").is_none_or(serde_json::Value::is_null) {
+                    m["user"] = serde_json::json!({"id": user.to_string(), "username": ""});
+                }
+                serde_json::from_value(m).ok()?
+            }
+            None => return None,
+        };
         convert::member(guild, &m)
     }
 
@@ -532,6 +546,27 @@ impl CacheStore {
             .unwrap_or(0)
     }
 
+    /// One of the user's own settings by its `my-setting` key, from the
+    /// settings the client keeps as protobuf. `status.show-current-game`
+    /// ("Share my activity") is read; others are `None`.
+    pub fn my_setting(&self, key: &str) -> Option<String> {
+        // PreloadedUserSettings.status (11), StatusSettings.show_current_game
+        // (3), a BoolValue whose value is field 1. Unset is on.
+        const PATHS: &[(&str, &[u64])] = &[("status.show-current-game", &[11, 3])];
+        let (_, path) = PATHS.iter().find(|(k, _)| *k == key)?;
+        let proto = self
+            .reader
+            .get("user_settings_proto", "settings.preloaded")?;
+        let mut msg: &[u8] = &proto;
+        for field in *path {
+            match proto_field(msg, *field) {
+                Some(inner) => msg = inner,
+                None => return Some("true".into()),
+            }
+        }
+        Some((proto_varint_field(msg, 1).unwrap_or(0) != 0).to_string())
+    }
+
     /// The row the client keeps for `target`, as its JSON.
     pub fn raw_json(&self, target: &api::Target) -> Option<String> {
         let raw = match target {
@@ -643,3 +678,69 @@ fn user(u: &wire::User) -> api::User {
 
 #[cfg(test)]
 mod tests;
+
+/// A protobuf varint at `b[*i..]`, moving `i` past it.
+fn proto_varint(b: &[u8], i: &mut usize) -> Option<u64> {
+    let mut v = 0u64;
+    for shift in (0..64).step_by(7) {
+        let x = *b.get(*i)?;
+        *i += 1;
+        v |= u64::from(x & 0x7f) << shift;
+        if x < 0x80 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// The bytes of length-delimited field `want` in message `b`, the last one
+/// as protobuf merges them.
+fn proto_field(b: &[u8], want: u64) -> Option<&[u8]> {
+    let mut i = 0;
+    let mut found = None;
+    while i < b.len() {
+        let key = proto_varint(b, &mut i)?;
+        match key & 7 {
+            0 => {
+                proto_varint(b, &mut i)?;
+            }
+            1 => i += 8,
+            2 => {
+                let len = usize::try_from(proto_varint(b, &mut i)?).ok()?;
+                let body = b.get(i..i.checked_add(len)?)?;
+                if key >> 3 == want {
+                    found = Some(body);
+                }
+                i += len;
+            }
+            5 => i += 4,
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// Varint field `want` of message `b`.
+fn proto_varint_field(b: &[u8], want: u64) -> Option<u64> {
+    let mut i = 0;
+    let mut found = None;
+    while i < b.len() {
+        let key = proto_varint(b, &mut i)?;
+        match key & 7 {
+            0 => {
+                let v = proto_varint(b, &mut i)?;
+                if key >> 3 == want {
+                    found = Some(v);
+                }
+            }
+            1 => i += 8,
+            2 => {
+                let len = usize::try_from(proto_varint(b, &mut i)?).ok()?;
+                i = i.checked_add(len)?;
+            }
+            5 => i += 4,
+            _ => return None,
+        }
+    }
+    found
+}

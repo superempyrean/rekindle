@@ -173,6 +173,9 @@ fn run(call: Vec<u8>) -> Option<Vec<u8>> {
     }
     let (tx, rx) = mpsc::sync_channel(1);
     lock(&JOBS).push_back((call, tx));
+    // An idle guest's thread comes through no hook, so it is woken to
+    // make the call.
+    super::wake();
     // A call the guest's thread makes too late finds no one waiting.
     rx.recv_timeout(STORE_WAIT).ok().flatten()
 }

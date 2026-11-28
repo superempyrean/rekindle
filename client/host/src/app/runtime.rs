@@ -44,7 +44,7 @@ use rekindle_plugin_host::home::Home;
 use rekindle_plugin_host::manager;
 use rekindle_plugin_host::model::{
     RootKind, SLOT_CHANNEL_MENU, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU,
-    SLOT_MESSAGE_MENU, SLOT_USER_MENU,
+    SLOT_MESSAGE_MENU, SLOT_USER_AREA_BUTTON, SLOT_USER_MENU,
 };
 use rekindle_ui_hook::panel::rows as model;
 use rekindle_ui_hook::{Click, UiInput, Widget};
@@ -211,6 +211,7 @@ pub(crate) fn handles(p: &PluginPress) -> bool {
         rows::MODAL_SCRIM,
         rows::MODAL_CARD,
         SLOT_CHAT_BAR_BUTTON,
+        SLOT_USER_AREA_BUTTON,
         crate::picker::TAB,
         crate::picker::BODY,
         crate::picker::GUEST_TAB,
@@ -354,6 +355,8 @@ struct Surfaces {
     look: Option<Look>,
     /// The chat-bar slot, when the wire map has one.
     chat_bar: Option<SlotMap>,
+    /// The user-area slot, when the wire map has one.
+    user_area: Option<SlotMap>,
     /// Where the messages are, when the wire map says.
     messages: Option<MessageMap>,
     /// Where each menu is drawn, by slot, when the wire map says.
@@ -468,10 +471,12 @@ impl Surfaces {
             std::mem::take(&mut map.decorations),
             map.elements,
         );
+        let user_area = map.slots.remove(SLOT_USER_AREA_BUTTON);
         let developer_mode = home.developer_mode().unwrap_or(false);
         Surfaces {
             look,
             chat_bar,
+            user_area,
             messages,
             menus,
             values,
@@ -521,6 +526,13 @@ impl Surfaces {
         if p.surface == SLOT_CHAT_BAR_BUTTON {
             return Some(Click::Button {
                 plugin: p.plugin.clone(),
+                item: p.element.clone(),
+            });
+        }
+        if p.surface == SLOT_USER_AREA_BUTTON {
+            return Some(Click::Slot {
+                plugin: p.plugin.clone(),
+                slot: SLOT_USER_AREA_BUTTON.into(),
                 item: p.element.clone(),
             });
         }
@@ -955,6 +967,7 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     // plugins start and ask.
     if let Some(m) = &map {
         crate::decor::offer(&m.decorations, m.messages.as_ref());
+        rekindle_extension::draw_user_area(m.slots.contains_key(SLOT_USER_AREA_BUTTON));
         if let Some(messages) = &m.messages {
             crate::messages::read_from_screen(messages);
         }
@@ -1273,6 +1286,9 @@ fn media_rules(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<rekindle_wir
 /// How long an author the store had no answer for waits to be asked again
 /// while the guest sends no turn.
 const AUTHORS_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How many of the open channel's newest messages are read for their
+/// authors.
+const AUTHORS_READ: u32 = 100;
 
 /// The authors of the shown messages a decoration keyed by author goes
 /// on, by message, while a plugin has such a decoration. A message the
@@ -1314,14 +1330,29 @@ fn authors(surfaces: &mut Surfaces) -> BTreeMap<u64, u64> {
         })
         .unwrap_or_default();
         surfaces.authors.retain(|m, _| shown.contains(m));
-        let store = rekindle_plugin_host::backend::cache::CacheStore::new(Box::new(
-            super::database::GuestStore,
-        ));
         let before = surfaces.authors.clone();
-        for m in shown {
-            if !matches!(surfaces.authors.get(&m), Some(Some(_))) {
-                let author = store.message_in_selected(m).map(|x| x.author.id);
-                surfaces.authors.insert(m, author);
+        if shown
+            .iter()
+            .any(|m| !matches!(surfaces.authors.get(m), Some(Some(_))))
+        {
+            // One read of the open channel's newest messages answers them
+            // all: each store read waits for the guest's thread.
+            let store = rekindle_plugin_host::backend::cache::CacheStore::new(Box::new(
+                super::database::GuestStore,
+            ));
+            let loaded: BTreeMap<u64, u64> = store
+                .selection()
+                .and_then(|(_, channel)| channel)
+                .map(|c| store.loaded_messages(c, None, AUTHORS_READ))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| (m.id, m.author.id))
+                .collect();
+            for m in shown {
+                let known = surfaces.authors.get(&m).copied().flatten();
+                surfaces
+                    .authors
+                    .insert(m, known.or_else(|| loaded.get(&m).copied()));
             }
         }
         if surfaces.authors != before {
@@ -1443,6 +1474,13 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     if let Some(slot) = &surfaces.chat_bar {
         mounts.extend(crate::wire::button_mounts(&driver.chat_bar_buttons(), slot));
     }
+    if let Some(slot) = &surfaces.user_area {
+        mounts.extend(crate::wire::slot_button_mounts(
+            &driver.user_area_buttons(),
+            slot,
+            SLOT_USER_AREA_BUTTON,
+        ));
+    }
     let drawn = picker(driver, surfaces);
     mounts.extend(drawn.mounts);
     if surfaces.look.is_none() {
@@ -1483,7 +1521,16 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
             _ => continue,
         };
         let items: Vec<_> = rows.iter().filter(|r| r.kind == kind).cloned().collect();
-        mounts.extend(crate::wire::menu_mount(&items, slot, nth, map));
+        mounts.extend(crate::wire::menu_mount(
+            &items,
+            slot,
+            nth,
+            map,
+            (
+                driver.theme_colour("text-default"),
+                driver.theme_colour("status-danger"),
+            ),
+        ));
     }
     let recolors = if super::theme::binding().is_some() {
         live_recolors(driver, surfaces)

@@ -244,3 +244,42 @@ fn raw_rows() {
     });
     assert!(s.raw_json(&none).is_none());
 }
+
+#[test]
+fn share_my_activity_from_the_settings_proto() {
+    let with = |proto: Vec<u8>| {
+        let mut m = Memory::default();
+        m.0.entry("user_settings_proto".into())
+            .or_default()
+            .insert("settings.preloaded".into(), proto);
+        CacheStore::new(Box::new(m))
+    };
+    let key = "status.show-current-game";
+    // No status settings at all: on, as the client's default.
+    let unset = with(vec![0x0a, 0x02, 0x18, 0x04]);
+    assert_eq!(unset.my_setting(key).as_deref(), Some("true"));
+    // status (11) { show_current_game (3) { value (1): false } }
+    let off = with(vec![0x5a, 0x02, 0x1a, 0x00]);
+    assert_eq!(off.my_setting(key).as_deref(), Some("false"));
+    let on = with(vec![0x5a, 0x04, 0x1a, 0x02, 0x08, 0x01]);
+    assert_eq!(on.my_setting(key).as_deref(), Some("true"));
+    assert_eq!(on.my_setting("status.something-else"), None);
+    // No settings kept yet: unknown.
+    assert_eq!(store().my_setting(key), None);
+}
+
+#[test]
+fn the_users_own_membership_is_kept_apart() {
+    let mut m = Memory::default();
+    m.put("meta", "me", &user(ME));
+    m.put(
+        "meta",
+        "my_members",
+        &json!({GUILD.to_string(): {"user": null, "user_id": ME.to_string(), "nick": "Me", "roles": ["7"], "joined_at": "2026-11-24T21:20:42.795000+00:00"}}),
+    );
+    let s = CacheStore::new(Box::new(m));
+    let me = s.member(GUILD, ME).expect("the user's own member");
+    assert_eq!(me.nick.as_deref(), Some("Me"));
+    assert_eq!(me.roles, [7]);
+    assert!(s.member(GUILD, FRIEND).is_none());
+}
