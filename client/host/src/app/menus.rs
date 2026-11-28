@@ -2,12 +2,13 @@
 //!
 //! `wire.json`'s `menus` says, for each menu slot, which events open the
 //! menu and where the id of what it is for sits: under the row of a
-//! `rowLongPress`, or at or under the node of a `longPress` or an
-//! `accessibilityAction`. The menu the latest such event opened is the one
-//! shown, and only its rows are mounted. Several of the guest's sheets are
-//! drawn alike, so a menu's `under` alone can't tell them apart. The menu
-//! stays shown until its rows' node has come and gone, or another menu
-//! opens.
+//! `rowLongPress`, at or under the node of a `longPress` or an
+//! `accessibilityAction`, or on the node of a `press`. A press on a name
+//! or an avatar opens the profile, and the profile's own menu is that
+//! user's. The menu the latest such event opened is the one shown, and
+//! only its rows are mounted. Several of the guest's sheets are drawn
+//! alike, so a menu's `under` alone can't tell them apart. The menu stays
+//! shown until its rows' node has come and gone, or another menu opens.
 //!
 //! A press on a plugin's row reaches the plugin with the menu's target. A
 //! user's menu opened from the name on a message is for the message's
@@ -167,7 +168,23 @@ fn event_id(e: &Engine, map: &MenuMap) -> Option<(u64, u64)> {
         }
         None => ev.node,
     };
-    Some((at, id_under(tree, node, &map.target_prefix)?))
+    let press = PropId::from_name("press");
+    let id = map.target_prefix.iter().find_map(|prefix| {
+        if Some(ev.name) == press {
+            id_of(tree, node, prefix)
+        } else {
+            id_under(tree, node, prefix)
+        }
+    })?;
+    Some((at, id))
+}
+
+/// The id after `prefix` in `node`'s own `accessibilityId`.
+fn id_of(tree: &Tree, node: NodeId, prefix: &str) -> Option<u64> {
+    match tree.props().get(node, rekindle_wire::a11y::ids::ID)? {
+        Value::Str(aid) => aid.strip_prefix(prefix)?.parse().ok(),
+        _ => None,
+    }
 }
 
 fn number(v: Option<&Value>) -> Option<i64> {

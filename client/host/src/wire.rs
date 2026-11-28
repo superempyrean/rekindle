@@ -237,9 +237,12 @@ pub(crate) struct MenuMap {
     #[serde(deserialize_with = "one_or_many")]
     pub(crate) opened_by: Vec<String>,
     /// The start of the `accessibilityId` at or under the row or node that
-    /// holds the target's id (`message.content:`). An event whose node has
-    /// none didn't open this menu.
-    pub(crate) target_prefix: String,
+    /// holds the target's id (`message.content:`), or of one of several. A
+    /// `press` counts only on a node that holds the id itself, since a
+    /// press on a row reaches the row. An event whose node has none didn't
+    /// open this menu.
+    #[serde(deserialize_with = "one_or_many")]
+    pub(crate) target_prefix: Vec<String>,
     /// What the id after `target_prefix` is.
     #[serde(default)]
     pub(crate) target_is: TargetIs,
