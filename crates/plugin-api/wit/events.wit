@@ -237,4 +237,15 @@ interface host-events {
     /// relationship, guild, channel, role and emoji kinds; the others come
     /// back `unavailable`.
     intercept-http: func(kinds: list<event-kind>) -> list<tuple<event-kind, result<_, subscribe-error>>>;
+
+    /// Narrow the plugin's `http-filter` to requests on these routes, of
+    /// the kinds `intercept-http` registered. The host matches them before
+    /// it calls into the plugin, so a plugin that rewrites one route isn't
+    /// called for every request of its kind. A pattern is a path below the
+    /// API version, optionally after a method: `GET /users/:id/profile`.
+    /// A `:name` segment matches any one segment, a trailing `*` the rest
+    /// of the path, and the query is ignored. An empty list takes every
+    /// route of the registered kinds again. The error is the index of the
+    /// first pattern the host refused.
+    intercept-http-routes: func(patterns: list<string>) -> result<_, u32>;
 }

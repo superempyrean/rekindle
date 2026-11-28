@@ -20,10 +20,12 @@
 // Slots (menus, buttons) are `rekindle/slots`; badges and accessories
 // `rekindle/decorations`; slash commands `rekindle/commands`.
 
-import * as raw from 'rekindle:plugin/ui@0.11.0';
-import type { Target, UiEvent } from 'rekindle:plugin/types@0.11.0';
+import * as raw from 'rekindle:plugin/ui@0.12.0';
+import type { Target, UiEvent } from 'rekindle:plugin/types@0.12.0';
 import { __registry, call, u64, type Id } from 'rekindle';
 import { Elements, on, toElements, type Element } from 'rekindle/elements';
+import { close, closeKind, node, rootOf, showElements } from 'rekindle/tree';
+import { pickerTabs } from 'rekindle/slots';
 
 export { element, Elements, on, uiValue } from 'rekindle/elements';
 export { span, token, rgba } from 'rekindle';
@@ -56,31 +58,37 @@ export class Panel extends Elements {
     return this;
   }
 
-  /** The contract's panel record. */
-  toRaw(): raw.Panel {
-    return { id: this.id, title: this.title, elements: this.elements };
-  }
-  /** Show (or replace) the panel. */
+  /**
+   * Show (or replace) the panel: on your page, or as the body of your
+   * emoji-picker tab with this id (`slots.pickerTab`). Showing it again
+   * sends only what changed.
+   */
   show(): this {
-    raw.showPanel(this.toRaw());
+    if (pickerTabs.has(this.id)) showElements(this.id, { tag: 'picker-tab', val: this.id }, node('column', { id: this.id }), this.elements);
+    else showElements(this.id, { tag: 'page' }, node('page', { id: this.id, title: this.title }), this.elements);
     return this;
   }
-  /** Show it as a modal dialog over the client (one per plugin; the user can always dismiss it). */
+  /**
+   * Show it as a modal dialog over the client (one per plugin; the user can
+   * always dismiss it). It opens only during a user gesture; once open,
+   * showing it again changes it at any time.
+   */
   showModal(): this {
-    raw.showModal(this.toRaw());
+    if (rootOf(this.id) === undefined) closeKind('modal');
+    showElements(this.id, { tag: 'modal' }, node('modal', { id: this.id, title: this.title }), this.elements);
     return this;
   }
   remove(): void {
-    raw.removePanel(this.id);
+    close(this.id);
   }
 }
 
 export function removePanel(id: string): void {
-  raw.removePanel(id);
+  close(id);
 }
 
 export function closeModal(): void {
-  raw.closeModal();
+  closeKind('modal');
 }
 
 /**
@@ -89,7 +97,9 @@ export function closeModal(): void {
  * with surface `settings-page` (or `on(SETTINGS_PAGE, element, ...)`).
  */
 export function setSettingsExtra(elements: Elements | Element[]): void {
-  raw.setSettingsExtra(toElements(elements));
+  const list = toElements(elements);
+  if (list.length === 0) close(SETTINGS_PAGE);
+  else showElements(SETTINGS_PAGE, { tag: 'settings-extra' }, node('column'), list);
 }
 
 /**

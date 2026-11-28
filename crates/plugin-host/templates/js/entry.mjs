@@ -36,6 +36,8 @@ const HANDLERS = [
   'onEvents',
   'onEvent',
   'onUi',
+  'onTreeEvents',
+  'onClosed',
   'onCommand',
   'onSlot',
   'onKeybind',
@@ -59,6 +61,8 @@ const GATED = {
   onNotification: ['notification-filter', 'notifications'],
   onIntercept: ['event-filter', 'intercept'],
   onRequest: ['http-filter', 'intercept-http'],
+  onTreeEvents: ['ui-tree-handler', 'ui'],
+  onClosed: ['ui-tree-handler', 'ui'],
   onResponse: ['http-filter', 'intercept-http'],
 };
 
@@ -212,6 +216,21 @@ const uiHandler = {
     const cb = registry.autocomplete.get(command);
     const out = cb ? safely(`the autocomplete callback for \`/${command}\``, () => cb(option, partial)) : handle('onAutocomplete', [command, option, partial]);
     return Array.isArray(out) ? out : [];
+  },
+};
+
+// Tree events on a panel's elements go the way panel events go: the SDK
+// callback for the element, then `onUi`. The rest reach `onTreeEvents`.
+const uiTreeHandler = {
+  onTreeEvents(batch) {
+    const split = registry.treeEvents ? safely('the SDK on tree events', () => registry.treeEvents(batch), undefined) : undefined;
+    for (const ev of split ? split.ui : []) uiHandler.onUi(ev);
+    const rest = split ? split.rest : batch;
+    if (rest.length) handle('onTreeEvents', [rest]);
+  },
+  onClosed(root) {
+    if (registry.treeClosed) safely('the SDK on a closed root', () => registry.treeClosed(root));
+    handle('onClosed', [root]);
   },
 };
 

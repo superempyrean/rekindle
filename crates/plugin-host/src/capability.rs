@@ -238,7 +238,7 @@ impl Capability {
             return Some(Capability::Compose);
         }
         // The client's own elements by name are UI too.
-        if name == "elements" {
+        if name == "elements" || name == "ui-tree" {
             return Some(Capability::Ui);
         }
         Self::ALL.into_iter().find(|c| c.interface() == Some(name))

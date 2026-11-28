@@ -1,0 +1,326 @@
+# The components of `ui-tree`, version 1.
+#
+# The source for the host's validation (`rekindle-plugin-host`'s
+# `model::components`), the TypeScript `jsx.d.ts`, the Rust SDK's
+# `components` builders, the reference page (`COMPONENTS.md`) and the ABI
+# snapshot. After an edit, regenerate them with
+# `REKINDLE_BLESS=1 cargo test -p rekindle-plugin-host --test components`.
+#
+# Each component has:
+#   name      what `create` takes
+#   doc       one line for the reference page
+#   variants  the values of its `variant` prop; the first is the default
+#   children  "none", "text" (only `#text` nodes) or "nodes" (anything)
+#   events    what `listen` may ask for
+#   change    the type of the value `change` carries: flag, number, index,
+#             text, color or texts. `press` and `dismiss` carry none,
+#             `input` and `submit` the field's text.
+#   props     name -> { type, doc, values }. Types: flag, number, text,
+#             color, texts, icon (a name from `icons`), and choice (one of
+#             `values`).
+#   desktop, phones   how each platform draws it, for the reference page
+#
+# Every component also takes `id` (text): a handle for tests and for the
+# events of hosts that draw the tree as a panel. `variant` is a prop like
+# the others.
+
+version = 1
+
+icons = [
+    "star", "bookmark", "note", "palette", "bolt", "heart", "bell", "gear",
+    "link", "search", "sparkle", "eye", "eye-off", "clock", "pin", "puzzle",
+    "translate", "microphone", "headphones", "camera", "shield", "lock",
+    "user", "users", "chat", "reply", "copy", "trash", "edit", "check",
+    "cross", "info", "warning", "download", "upload", "globe", "code", "hash",
+    "at", "smile", "image", "music", "play", "pause",
+]
+
+[[component]]
+name = "text"
+doc = "A paragraph of text, from its `#text` children."
+variants = ["body", "muted", "heading", "subheading", "code", "danger"]
+children = "text"
+events = []
+desktop = "The client's `Text`, seen in the element tree but not built yet."
+phones = "The guest's text cell."
+[component.props]
+lines = { type = "number", doc = "At most this many lines, then an ellipsis." }
+
+[[component]]
+name = "button"
+doc = "A button. Its label is `label`, or its `#text` children."
+variants = ["secondary", "primary", "danger", "ghost", "pill", "icon"]
+children = "text"
+events = ["press"]
+desktop = "The client's `Button`. Primary, Secondary and Critical are found; the rest fall back to Secondary."
+phones = "The guest's button and chevron rows. `icon` copies the chat bar's button."
+[component.props]
+label = { type = "text", doc = "The text, and the tooltip of an `icon` button." }
+icon = { type = "icon", doc = "One of `icons()`." }
+active = { type = "flag", doc = "Highlighted, as a toggle that is on." }
+disabled = { type = "flag", doc = "Drawn dimmed. Presses don't arrive." }
+tooltip = { type = "text", doc = "Shown on hover." }
+
+[[component]]
+name = "input"
+doc = "A text field. `input` fires per keystroke, coalesced to the latest value per host tick, and `submit` on Enter."
+variants = ["default", "search", "multiline"]
+children = "none"
+events = ["input", "submit"]
+desktop = "The client's `TextInput` and `FieldState`."
+phones = "The guest's `input` kind (`changeText`, `submit`)."
+[component.props]
+value = { type = "text", doc = "The text. A value equal to the last one the host reported is ignored, so a controlled field never fights the user's typing." }
+placeholder = { type = "text", doc = "Shown while it is empty." }
+label = { type = "text", doc = "A label above the field." }
+autofocus = { type = "flag", doc = "Takes the keyboard focus when its root opens." }
+max-length = { type = "number", doc = "At most this many characters." }
+
+[[component]]
+name = "switch"
+doc = "An on/off switch with a label."
+variants = []
+children = "none"
+events = ["change"]
+change = "flag"
+desktop = "The client's `Switch`."
+phones = "The guest's switch row."
+[component.props]
+label = { type = "text", doc = "What it turns on." }
+description = { type = "text", doc = "A second line under the label." }
+on = { type = "flag", doc = "Its state." }
+
+[[component]]
+name = "select"
+doc = "A drop-down. `change` carries the index picked."
+variants = []
+children = "none"
+events = ["change"]
+change = "index"
+desktop = "To find. Drawn as a panel's drop-down for now."
+phones = "A value row and a sheet."
+[component.props]
+options = { type = "texts", doc = "The choices." }
+selected = { type = "number", doc = "The index of the chosen one." }
+label = { type = "text", doc = "A label beside it." }
+
+[[component]]
+name = "slider"
+doc = "A slider. `change` carries the value."
+variants = []
+children = "none"
+events = ["change"]
+change = "number"
+desktop = "To find. Drawn as a panel's slider for now."
+phones = "To find. Drawn as a panel's slider for now."
+[component.props]
+min = { type = "number", doc = "The lowest value." }
+max = { type = "number", doc = "The highest value." }
+step = { type = "number", doc = "The step between values." }
+value = { type = "number", doc = "The value." }
+label = { type = "text", doc = "A label above it." }
+markers = { type = "texts", doc = "Labels spread evenly under it." }
+
+[[component]]
+name = "color-picker"
+doc = "A colour swatch that opens a picker. `change` carries the colour."
+variants = []
+children = "none"
+events = ["change"]
+change = "color"
+desktop = "A panel's colour picker."
+phones = "Read-only on Android for now."
+[component.props]
+value = { type = "color", doc = "The colour." }
+label = { type = "text", doc = "A label beside it." }
+
+[[component]]
+name = "tabs"
+doc = "A row of `tab` children with one selected. `change` carries the `value` of the tab picked."
+variants = ["underline", "pill"]
+children = "nodes"
+events = ["change"]
+change = "text"
+desktop = "To find; drawn as a row of tabs for now."
+phones = "Chips, as the iOS picker tab draws them."
+[component.props]
+value = { type = "text", doc = "The `value` of the selected tab." }
+
+[[component]]
+name = "tab"
+doc = "One tab of `tabs`. Its label is its `#text` children."
+variants = []
+children = "text"
+events = []
+desktop = "Part of `tabs`."
+phones = "Part of `tabs`."
+[component.props]
+value = { type = "text", doc = "What `change` reports when this tab is picked." }
+
+[[component]]
+name = "row"
+doc = "Lays its children out left to right."
+variants = ["plain", "tile", "card"]
+children = "nodes"
+events = ["press"]
+desktop = "A flex `Div`."
+phones = "A `view`."
+[component.props]
+gap = { type = "choice", values = ["xs", "sm", "md", "lg", "xl"], doc = "Space between the children." }
+align = { type = "choice", values = ["start", "center", "end", "stretch"], doc = "Across the row." }
+justify = { type = "choice", values = ["start", "center", "end", "between"], doc = "Along the row." }
+wrap = { type = "flag", doc = "Wraps onto more lines." }
+
+[[component]]
+name = "column"
+doc = "Lays its children out top to bottom."
+variants = ["plain", "tile", "card"]
+children = "nodes"
+events = ["press"]
+desktop = "A flex `Div`."
+phones = "A `view`."
+[component.props]
+gap = { type = "choice", values = ["xs", "sm", "md", "lg", "xl"], doc = "Space between the children." }
+align = { type = "choice", values = ["start", "center", "end", "stretch"], doc = "Across the column." }
+justify = { type = "choice", values = ["start", "center", "end", "between"], doc = "Along the column." }
+wrap = { type = "flag", doc = "Wraps into more columns." }
+
+[[component]]
+name = "scroll"
+doc = "Scrolls its children when they are taller than `max-height`."
+variants = []
+children = "nodes"
+events = []
+desktop = "A `Div` with an id, for wheel scrolling."
+phones = "A scroll view. `columns` lets the host virtualize."
+[component.props]
+max-height = { type = "number", doc = "In logical pixels." }
+columns = { type = "number", doc = "Lays the children out in this many columns." }
+
+[[component]]
+name = "separator"
+doc = "A horizontal rule."
+variants = []
+children = "none"
+events = []
+desktop = "The client's `Divider`, seen but not built yet."
+phones = "The guest's divider row."
+
+[[component]]
+name = "avatar"
+doc = "A user's avatar, drawn the client's way."
+variants = ["md", "sm", "lg"]
+children = "none"
+events = ["press"]
+desktop = "The client's `Avatar`, seen but not built yet."
+phones = "The guest's avatar."
+[component.props]
+user = { type = "text", doc = "The user's id." }
+
+[[component]]
+name = "icon"
+doc = "One of the client's icons."
+variants = []
+children = "none"
+events = []
+desktop = "The client's svg by asset path."
+phones = "`res://ic_mana_*`."
+[component.props]
+name = { type = "icon", doc = "One of `icons()`." }
+color = { type = "color", doc = "Its colour." }
+size = { type = "number", doc = "In logical pixels." }
+
+[[component]]
+name = "image"
+doc = "One of the plugin's images, registered with `ui.register-image`."
+variants = []
+children = "none"
+events = []
+desktop = "The plugin's image."
+phones = "The plugin's image."
+[component.props]
+asset = { type = "text", doc = "The image's id." }
+width = { type = "number", doc = "In logical pixels." }
+height = { type = "number", doc = "In logical pixels." }
+
+[[component]]
+name = "badge"
+doc = "A small count or label, from its `#text` children."
+variants = ["mention", "new"]
+children = "text"
+events = []
+desktop = "The client's `MentionBadge`, seen but not built yet."
+phones = "To find."
+
+[[component]]
+name = "field"
+doc = "A key/value row, such as (\"Created\", \"3 years ago\")."
+variants = []
+children = "none"
+events = []
+desktop = "A panel's field row."
+phones = "A value row."
+[component.props]
+label = { type = "text", doc = "The key." }
+value = { type = "text", doc = "The value." }
+
+[[component]]
+name = "table"
+doc = "An editable table. `change` carries the rows, row after row, `columns` cells each."
+variants = []
+children = "none"
+events = ["change"]
+change = "texts"
+desktop = "A panel's table."
+phones = "A panel's table."
+[component.props]
+label = { type = "text", doc = "A label above it." }
+columns = { type = "texts", doc = "The column headings." }
+rows = { type = "texts", doc = "The cells, row after row." }
+
+[[component]]
+name = "string-list"
+doc = "An editable list of strings. `change` carries the items."
+variants = []
+children = "none"
+events = ["change"]
+change = "texts"
+desktop = "A panel's string list."
+phones = "A panel's string list."
+[component.props]
+label = { type = "text", doc = "A label above it." }
+items = { type = "texts", doc = "The strings." }
+placeholder = { type = "text", doc = "Shown in the field that adds one." }
+
+[[component]]
+name = "popout"
+doc = "The root of a `popout` surface, beside one of the plugin's slot items."
+variants = []
+children = "nodes"
+events = ["dismiss"]
+desktop = "The client's popout layer, located by Sunbird; drawn as a modal for now."
+phones = "A bottom sheet; drawn as a modal for now."
+[component.props]
+title = { type = "text", doc = "Its title." }
+
+[[component]]
+name = "modal"
+doc = "The root of a `modal` surface. A plugin has one modal open at a time."
+variants = []
+children = "nodes"
+events = ["dismiss"]
+desktop = "The client's `Modal`, located by Sunbird; drawn as a panel modal for now."
+phones = "A layer over the navigator."
+[component.props]
+title = { type = "text", doc = "Its title." }
+
+[[component]]
+name = "page"
+doc = "The root of a `page` surface: the plugin's page beside its generated settings."
+variants = []
+children = "nodes"
+events = ["dismiss"]
+desktop = "A plugin panel in rekindle's page."
+phones = "A plugin panel in rekindle's page."
+[component.props]
+title = { type = "text", doc = "Its title." }

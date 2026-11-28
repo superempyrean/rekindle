@@ -21,6 +21,7 @@
 pub mod cache;
 pub mod fixtures;
 pub mod gateway;
+mod lowered;
 mod mock;
 
 pub use fixtures::{message as sample_message, sample_world};
@@ -30,7 +31,7 @@ use crate::api;
 use crate::model::{
     Action, ActionError, ActionValue, Color, DesktopNotification, Element, FileError,
     OverlaySprite, Panel, PickedFile, SlotError, SlotItem, SurfaceStyle, ThemeValue, Tint,
-    ToastKind, Tweak, TweakError, UiError, UiOp,
+    ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
 };
 use crate::tokens::{ThemeError, TokenInfo};
 
@@ -398,6 +399,36 @@ pub trait ClientBackend: Send {
                 style,
             },
         )
+    }
+
+    // ===================== ui-tree (0.12.0) =====================
+
+    /// Draw an open root of `plugin`'s, or draw it again after a change.
+    /// The runtime has checked the tree, the limits and what the root's
+    /// kind names. The default draws it as panel elements ([`lower`]): a
+    /// modal or popout through [`Self::show_modal`], a page or picker tab
+    /// through [`Self::show_panel`], and the rest through `ui_update`,
+    /// [`Self::set_profile_section`] and `element_update`. Interactions
+    /// with those elements reach the runtime as panel events on
+    /// [`TreeRoot::surface`], as before.
+    ///
+    /// [`lower`]: crate::model::lower
+    fn show_tree(&mut self, plugin: &str, root: &TreeRoot) -> Result<(), UiError> {
+        lowered::show(self, plugin, root)
+    }
+    /// Take down an open root (the plugin closed or removed it, or opened
+    /// another in its place).
+    fn close_tree(&mut self, plugin: &str, root: &TreeRoot) {
+        lowered::close(self, plugin, root);
+    }
+    /// The components this build draws, with the variants of each
+    /// (`ui-tree.components`).
+    fn tree_components(&self) -> Vec<(String, Vec<String>)> {
+        crate::model::lowered_components()
+    }
+    /// The icon names this build draws (`ui-tree.icons`).
+    fn tree_icons(&self) -> Vec<String> {
+        crate::model::components::schema().icons.clone()
     }
 
     // ===================== the client's elements by name =====================

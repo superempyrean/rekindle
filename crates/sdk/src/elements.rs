@@ -58,12 +58,18 @@ pub fn on_press(name: &str, mode: &PressMode) -> Result<(), ElementError> {
 /// panel's rows are drawn. Calling it again with the same `id` replaces
 /// them.
 pub fn insert(id: &str, name: &str, at: Place, elements: &[Element]) -> Result<(), ElementError> {
-    raw::insert(id, name, at, elements)
+    use crate::tree::TreeError;
+    let kind = crate::tree::RootKind::Element((name.into(), at));
+    crate::ui::show_elements_with_id(&insert_surface(id), id, kind, elements).map_err(|e| match e {
+        TreeError::Invalid => ElementError::Invalid,
+        TreeError::Limit => ElementError::Limit,
+        _ => ElementError::Unavailable,
+    })
 }
 
 /// Takes down the insert with this id.
 pub fn remove(id: &str) {
-    raw::remove(id);
+    crate::tree::close(&insert_surface(id));
 }
 
 /// Undoes [`hide`], [`style`] and [`on_press`] for `name`.

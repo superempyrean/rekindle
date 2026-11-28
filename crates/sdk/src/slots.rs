@@ -297,10 +297,10 @@ pub fn profile_section(id: &str, title: &str) -> Result<(), UiError> {
 }
 
 /// Adds a tab to the client's emoji picker. The tab's body is the plugin's
-/// panel with the same id: keep it current with `ui::show_panel`. A press
-/// on the tab arrives as `SlotEvent::Clicked` on [`EXPRESSION_PICKER_TAB`],
-/// and presses in the body arrive through `on_ui` with that panel's id as
-/// the surface.
+/// [`Panel`](crate::ui::Panel) with the same id: keep it current with its
+/// `show`. A press on the tab arrives as `SlotEvent::Clicked` on
+/// [`EXPRESSION_PICKER_TAB`], and presses in the body arrive through
+/// `on_ui` with that panel's id as the surface.
 pub fn picker_tab(id: &str, title: &str) -> Result<(), UiError> {
     raw::add_item(
         EXPRESSION_PICKER_TAB,
@@ -308,12 +308,21 @@ pub fn picker_tab(id: &str, title: &str) -> Result<(), UiError> {
             id: id.into(),
             title: title.into(),
         }),
-    )
+    )?;
+    crate::ui::note_picker_tab(id, true);
+    Ok(())
 }
 
-/// The content of the plugin's profile section for one user.
+/// The content of the plugin's profile section for one user. An empty
+/// list takes it down.
 pub fn set_profile_section(section_id: &str, user: u64, elements: &[Element]) {
-    raw::set_profile_section(section_id, user, elements);
+    let kind = crate::tree::RootKind::ProfileSection((section_id.into(), user));
+    let surface = format!("profile:{section_id}:{user}");
+    if elements.is_empty() {
+        crate::tree::close(&surface);
+    } else if let Err(e) = crate::ui::show_elements(&surface, kind, elements) {
+        crate::warn!("the profile section `{section_id}` wasn't shown: {e:?}");
+    }
 }
 
 /// A line in the voice panel ("Call 1:02:33"). With `since_ms`, the host
@@ -326,6 +335,9 @@ pub fn set_voice_status(id: &str, text: &str, since_ms: Option<u64>) -> Result<(
 /// Removes an item the plugin added to `slot`.
 pub fn remove(slot: &str, id: &str) {
     raw::remove_item(slot, id);
+    if slot == EXPRESSION_PICKER_TAB {
+        crate::ui::note_picker_tab(id, false);
+    }
     set_slot_callback(slot, id, None);
 }
 

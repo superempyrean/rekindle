@@ -108,7 +108,7 @@ const ENTRY: &str = include_str!("../../templates/js/entry.mjs");
 /// by the editor through the scaffolded tsconfig's `paths`. One module per
 /// contract interface that needs a capability, so importing a module is what
 /// imports the interface.
-const SDK: [(&str, &str); 34] = [
+const SDK: [(&str, &str); 36] = [
     ("index.ts", include_str!("../../templates/sdk/js/index.ts")),
     (
         "globals.d.ts",
@@ -160,6 +160,8 @@ const SDK: [(&str, &str); 34] = [
     ),
     ("view.ts", include_str!("../../templates/sdk/js/view.ts")),
     ("ui.ts", include_str!("../../templates/sdk/js/ui.ts")),
+    ("tree.ts", include_str!("../../templates/sdk/js/tree.ts")),
+    ("jsx.d.ts", include_str!("../../templates/sdk/js/jsx.d.ts")),
     ("slots.ts", include_str!("../../templates/sdk/js/slots.ts")),
     (
         "decorations.ts",

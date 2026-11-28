@@ -384,3 +384,116 @@ interface wire-raw {
     /// The selector the element `name` has on this build, as JSON.
     selector: func(name: string) -> option<string>;
 }
+
+/// Requires `ui`. UI the plugin owns, as a tree of nodes the host keeps.
+/// The plugin allocates node ids, builds the tree with `apply`, opens a
+/// node as a root with `open`, and changes the tree with more ops while it
+/// is open. Each platform draws the components with the client's own.
+/// The components, their props, variants and events are listed in
+/// `components.toml` beside this package.
+///
+/// Rules:
+///   * `input` fires per keystroke, coalesced to the latest value per host
+///     tick, and `submit` on Enter or the keyboard's send key. A `value`
+///     prop equal to the last value the host reported is ignored, so a
+///     controlled field never fights the user's typing. The host keeps
+///     focus and the caret by node.
+///   * Every `press`, `submit` and `change` is a user gesture. `input` and
+///     `dismiss` are not.
+///   * At most 2000 nodes under one root, 16 open roots (accessories and
+///     profile sections have their own limits: 200 accessories), 32000
+///     nodes in all, and 256 ops in one `apply` outside a gesture.
+///   * Unloading the plugin closes every root and frees every node.
+interface ui-tree {
+    use types.{color, snowflake, message-ref};
+    use elements.{place};
+
+    /// Allocated by the plugin, unique within the plugin. The host keeps
+    /// each plugin's ids apart.
+    type node = u32;
+
+    variant prop-value {
+        unset,
+        flag(bool),
+        number(f64),
+        text(string),
+        color(color),
+        texts(list<string>),
+    }
+
+    variant op {
+        /// A node of a component (`button`, `row`, `scroll`, ...), or
+        /// `#text`.
+        create(tuple<node, string>),
+        /// Set or unset props. An unknown prop, a value of the wrong type
+        /// or an unknown variant is refused with `invalid`.
+        set(tuple<node, list<tuple<string, prop-value>>>),
+        /// The content of a `#text` node.
+        text(tuple<node, string>),
+        /// Put `child` under `parent`, before `before`, or last. A child
+        /// that has a parent moves.
+        insert(tuple<node, node, option<node>>),
+        /// Take a node and its subtree out and free their ids. Removing an
+        /// open root closes it.
+        remove(node),
+        /// The events the plugin wants from a node: `press`, `input`,
+        /// `submit`, `change`, `dismiss`. Replaces the earlier list.
+        listen(tuple<node, list<string>>),
+    }
+
+    enum placement { above, below, start, end }
+
+    /// Where a root is drawn. The root's component is `popout`, `modal` or
+    /// `page` for those kinds, and `column` for the others.
+    variant root-kind {
+        /// Beside one of the plugin's own slot items: (slot, item id).
+        popout(tuple<string, string, placement>),
+        /// Over the client, one per plugin. Opening another closes it.
+        modal,
+        /// The plugin's page beside its generated settings, in rekindle's
+        /// settings. Opening it doesn't go there.
+        page,
+        /// The body of one of the plugin's `expression-picker.tab` items,
+        /// by item id.
+        picker-tab(string),
+        /// Under the plugin's generated settings page, for what a schema
+        /// can't express (a preview, a "test" button).
+        settings-extra,
+        /// Under a message, until closed or the message leaves the
+        /// client's cache.
+        accessory(message-ref),
+        /// One user's content of one of the plugin's `profile.section`
+        /// items: (item id, user).
+        profile-section(tuple<string, snowflake>),
+        /// Next to or inside one of the client's elements, by the name
+        /// `elements.names` lists.
+        element(tuple<string, place>),
+    }
+
+    enum tree-error {
+        /// The kind or the name it names isn't available on this build.
+        unavailable,
+        invalid,
+        limit,
+        /// A popout or modal outside a user gesture.
+        no-gesture,
+        /// No such node, or the slot item, section or message isn't there.
+        not-found,
+    }
+
+    /// Open `root`, a node the plugin created, as a surface. Popouts and
+    /// modals need a gesture. Opening a root where another of the plugin's
+    /// is drawn (the same accessory, page id or element insert) closes the
+    /// other.
+    open: func(root: node, kind: root-kind) -> result<_, tree-error>;
+    /// Apply ops in order, all or none. The error carries the index of the
+    /// op the host refused.
+    apply: func(ops: list<op>) -> result<_, tuple<u32, tree-error>>;
+    /// Close a root. Its nodes stay until the plugin removes them.
+    close: func(root: node);
+    /// The components this host draws, each with the variants it draws. A
+    /// variant it leaves out is drawn as the component's first.
+    components: func() -> list<tuple<string, list<string>>>;
+    /// The icon names this host draws.
+    icons: func() -> list<string>;
+}

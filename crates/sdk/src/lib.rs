@@ -71,6 +71,7 @@ pub mod actions;
 pub mod audio;
 pub mod clipboard;
 pub mod commands;
+pub mod components;
 pub mod compose;
 pub mod consts;
 pub mod decorations;
@@ -92,6 +93,7 @@ pub mod storage;
 pub mod theme;
 pub mod time;
 pub mod timer;
+pub mod tree;
 pub mod tweaks;
 pub mod ui;
 pub mod users;
@@ -219,6 +221,15 @@ pub trait Plugin: Sized + 'static {
     /// An event that a panel's `on_*` closure takes
     /// ([`Panel::on_click`](ui::Panel::on_click), ...) doesn't arrive here.
     fn on_ui(&mut self, _event: UiEvent) {}
+
+    /// The user pressed, typed into or changed a node of a root the plugin
+    /// opened with [`tree::show`]. Events on a [`Panel`](ui::Panel)'s
+    /// elements go to [`Plugin::on_ui`] instead.
+    fn on_tree_event(&mut self, _event: tree::TreeEvent) {}
+
+    /// The user closed one of the plugin's roots: Escape, a click outside,
+    /// the system's Back.
+    fn on_closed(&mut self, _root: tree::NodeId) {}
 
     /// The user picked one of the plugin's palette commands.
     fn on_command(&mut self, _id: &str) {}
@@ -416,6 +427,15 @@ macro_rules! plugin {
             ) -> ::std::vec::Vec<(::std::string::String, ::std::string::String)> {
                 $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_autocomplete(p, &command, &option, &partial))
                     .unwrap_or_default()
+            }
+        }
+
+        impl $crate::__private::UiTreeHandler for __RekindleExport {
+            fn on_tree_events(batch: ::std::vec::Vec<$crate::tree::TreeEvent>) {
+                $crate::__private::on_tree_events::<$ty>(batch);
+            }
+            fn on_closed(root: $crate::tree::NodeId) {
+                $crate::__private::on_closed::<$ty>(root);
             }
         }
 

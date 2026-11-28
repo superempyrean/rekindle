@@ -134,7 +134,17 @@ pub fn clear(kind: &str) {
 /// [`Plugin::on_ui`](crate::Plugin::on_ui) with the surface
 /// `message:<id>`.
 pub fn set_accessory(message: &MessageRef, elements: Option<&[Element]>) -> Result<(), UiError> {
-    raw::set_message_accessory(*message, elements)
+    let surface = format!("message:{}", message.id);
+    match elements {
+        Some(e) if !e.is_empty() => {
+            let kind = crate::tree::RootKind::Accessory(*message);
+            crate::ui::show_elements(&surface, kind, e).map_err(crate::ui::ui_error)
+        }
+        _ => {
+            crate::tree::close(&surface);
+            Ok(())
+        }
+    }
 }
 
 /// A row the plugin draws where a deleted or edited message was, styled as

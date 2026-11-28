@@ -12,6 +12,7 @@ pub use rekindle_plugin_api::exports::rekindle::plugin::notification_filter::Gue
 pub use rekindle_plugin_api::exports::rekindle::plugin::renderer::Guest as Renderer;
 pub use rekindle_plugin_api::exports::rekindle::plugin::timer_handler::Guest as TimerHandler;
 pub use rekindle_plugin_api::exports::rekindle::plugin::ui_handler::Guest as UiHandler;
+pub use rekindle_plugin_api::exports::rekindle::plugin::ui_tree_handler::Guest as UiTreeHandler;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -92,6 +93,25 @@ pub fn on_ui<P: Plugin>(ev: UiEvent) {
     }
 }
 
+/// Tree events: one on a node a [`Panel`](crate::ui::Panel) or an element
+/// list drew becomes the [`UiEvent`] it stands for, and goes the way
+/// [`on_ui`] sends it. The others go to [`Plugin::on_tree_event`].
+pub fn on_tree_events<P: Plugin>(batch: Vec<crate::tree::TreeEvent>) {
+    for ev in batch {
+        match crate::ui::ui_event_of(&ev) {
+            crate::ui::ElementEvent::Ui(ui) => on_ui::<P>(ui),
+            crate::ui::ElementEvent::Ignored => {}
+            crate::ui::ElementEvent::NotElement => with::<P>(|p| p.on_tree_event(ev)),
+        }
+    }
+}
+
+/// The user closed a root.
+pub fn on_closed<P: Plugin>(root: crate::tree::NodeId) {
+    crate::tree::closed(root);
+    with::<P>(|p| p.on_closed(root));
+}
+
 /// A slot event: a click on an item with a closure runs it, everything else
 /// goes to [`Plugin::on_slot`].
 pub fn on_slot<P: Plugin>(ev: SlotEvent) {
@@ -132,6 +152,7 @@ pub fn deactivate<P: Plugin>() {
     STATE.with(|s| *s.borrow_mut() = None);
     UI.with(|m| m.borrow_mut().clear());
     SLOTS.with(|m| m.borrow_mut().clear());
+    crate::tree::reset();
 }
 
 /// Runs `f` on the active plugin; does nothing before `activate`.

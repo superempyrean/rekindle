@@ -1,4 +1,4 @@
-// rekindle:plugin@0.11.0 is the stable contract between the host (rekindle)
+// rekindle:plugin@0.12.0 is the stable contract between the host (rekindle)
 // and plugins.
 //
 // Plugins are WebAssembly components; this package is the ONLY thing they
@@ -29,7 +29,7 @@
 //   * Our own vocabulary (slot names, surface names, tweak ids, event kinds)
 //     is strings or enums we control.
 
-package rekindle:plugin@0.11.0;
+package rekindle:plugin@0.12.0;
 
 /// Shared types.
 interface types {
@@ -131,7 +131,7 @@ interface types {
         /// (`http-filter`). Never their headers.
         intercept-http,
 
-        // ---- added in 0.11.0 ----
+        // ---- added in 0.12.0 ----
         /// Change the client's screen with engine work the plugin writes
         /// itself (`wire-raw`): any node, any cell, any press.
         wire-raw,

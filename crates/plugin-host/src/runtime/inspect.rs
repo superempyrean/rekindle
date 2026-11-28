@@ -16,10 +16,11 @@ use crate::manifest::{self, Manifest};
 use crate::theme;
 
 /// The hook exports (design doc §3.2).
-pub const HOOKS: [&str; 9] = [
+pub const HOOKS: [&str; 10] = [
     "lifecycle",
     "event-handler",
     "ui-handler",
+    "ui-tree-handler",
     "timer-handler",
     "compose-handler",
     "renderer",
@@ -31,6 +32,7 @@ pub const HOOKS: [&str; 9] = [
 /// The capability a hook export needs before the host calls it.
 pub fn hook_capability(hook: &str) -> Option<Capability> {
     match hook {
+        "ui-tree-handler" => Some(Capability::Ui),
         "compose-handler" => Some(Capability::Compose),
         "renderer" => Some(Capability::RenderMessages),
         "notification-filter" => Some(Capability::Notifications),

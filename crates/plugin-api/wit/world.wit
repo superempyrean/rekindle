@@ -63,6 +63,37 @@ interface ui-handler {
     on-autocomplete: func(command: string, option-name: string, partial: string) -> list<tuple<string, string>>;
 }
 
+/// The plugin's side of `ui-tree`.
+interface ui-tree-handler {
+    use ui-tree.{node};
+    use types.{color, modifiers};
+
+    variant tree-value {
+        none,
+        flag(bool),
+        number(f64),
+        text(string),
+        index(u32),
+        color(color),
+        texts(list<string>),
+    }
+
+    record tree-event {
+        node: node,
+        /// `press`, `input`, `submit`, `change` or `dismiss`.
+        kind: string,
+        value: tree-value,
+        modifiers: modifiers,
+    }
+
+    /// Events in the order the user made them. Several per call when the
+    /// host coalesced them (keystrokes).
+    on-tree-events: func(batch: list<tree-event>);
+    /// The user closed a root: Escape, a click outside, the system's Back.
+    /// The host has freed the root and every node under it.
+    on-closed: func(root: node);
+}
+
 interface timer-handler {
     on-timer: func(id: string);
 }
@@ -186,6 +217,7 @@ interface notification-filter {
 ///   inspect           read-client (+ read-users / read-messages per target)
 ///   render-control    render-messages
 ///   ui                ui
+///   ui-tree           ui
 ///   elements          ui
 ///   wire-raw          wire-raw
 ///   theming           theming
@@ -217,6 +249,7 @@ world plugin {
     import inspect;
     import render-control;
     import ui;
+    import ui-tree;
     import elements;
     import wire-raw;
     import theming;
@@ -239,6 +272,7 @@ world plugin {
     export lifecycle;
     export event-handler;
     export ui-handler;
+    export ui-tree-handler;
     export timer-handler;
     export compose-handler;
     export renderer;

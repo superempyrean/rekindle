@@ -45,6 +45,7 @@ mod host_core;
 mod host_elements;
 mod host_services;
 mod host_state;
+mod host_tree;
 mod host_ui;
 mod http;
 mod inspect;
@@ -60,7 +61,9 @@ mod timefmt;
 pub use events::{INTERCEPTABLE, event_kind};
 pub use gestures::message_predicate;
 pub use host_state::redact;
-pub use http::{CALLS_PER_MINUTE, MAX_BODY, RequestOutcome, RestRequest, api_path, route_kind};
+pub use http::{
+    CALLS_PER_MINUTE, MAX_BODY, RequestOutcome, RestRequest, RoutePattern, api_path, route_kind,
+};
 pub use inspect::{
     HOOKS, Inspection, engine, hook_capability, inspect, inspect_artifact, inspect_artifact_cached,
     inspect_cached, shutdown_engine, unloadable,
@@ -203,6 +206,7 @@ struct Hooks {
     lifecycle: Option<ex::lifecycle::Guest>,
     events: Option<ex::event_handler::Guest>,
     ui: Option<ex::ui_handler::Guest>,
+    tree: Option<ex::ui_tree_handler::Guest>,
     timer: Option<ex::timer_handler::Guest>,
     compose: Option<ex::compose_handler::Guest>,
     renderer: Option<ex::renderer::Guest>,
@@ -430,6 +434,10 @@ fn features_of(b: &dyn ClientBackend) -> Vec<String> {
             .filter(|t| t.available)
             .map(|t| format!("tweak:{}", t.id)),
     );
+    for (c, variants) in b.tree_components() {
+        f.extend(variants.iter().map(|v| format!("component:{c}/{v}")));
+        f.insert(format!("component:{c}"));
+    }
     f.extend(b.extra_features());
     f.into_iter().collect()
 }

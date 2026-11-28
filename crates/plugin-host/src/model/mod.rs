@@ -6,11 +6,13 @@
 
 mod actions;
 mod color;
+pub mod components;
 mod elements;
 mod named;
 mod raw;
 mod services;
 mod slots;
+mod tree;
 mod ui;
 
 pub use actions::*;
@@ -20,6 +22,7 @@ pub use named::*;
 pub use raw::*;
 pub use services::*;
 pub use slots::*;
+pub use tree::*;
 pub use ui::*;
 
 use serde::{Deserialize, Serialize};

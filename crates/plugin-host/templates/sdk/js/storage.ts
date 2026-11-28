@@ -8,7 +8,7 @@
 // throws a RekindleError ('quota-exceeded', 'key-too-long',
 // 'value-too-large') when one is hit. The render isolate may read, not write.
 
-import * as raw from 'rekindle:plugin/storage@0.11.0';
+import * as raw from 'rekindle:plugin/storage@0.12.0';
 import { __registry, call } from 'rekindle';
 
 /** A stored JSON value: call it to read, `set` or `update` to write. */

@@ -32,8 +32,8 @@
 //     },
 //   });
 
-import * as host from 'rekindle:plugin/host@0.11.0';
-import type { ClientInfo } from 'rekindle:plugin/host@0.11.0';
+import * as host from 'rekindle:plugin/host@0.12.0';
+import type { ClientInfo } from 'rekindle:plugin/host@0.12.0';
 import type {
   Capability,
   ChannelRef,
@@ -52,21 +52,22 @@ import type {
   UiEvent,
   UiValue,
   UserRef,
-} from 'rekindle:plugin/types@0.11.0';
-import type { Event, EventKind } from 'rekindle:plugin/events@0.11.0';
-import type { Message, User } from 'rekindle:plugin/records@0.11.0';
-import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.11.0';
-import type { CommandReply, Invocation } from 'rekindle:plugin/command-types@0.11.0';
-import type { ComposeResult, Draft, Upload, UploadResult } from 'rekindle:plugin/compose-types@0.11.0';
-import type { RenderInput, Transform } from 'rekindle:plugin/render-types@0.11.0';
-import type { ClientNotification, NotificationDecision } from 'rekindle:plugin/notification-types@0.11.0';
-import type { Verdict } from 'rekindle:plugin/event-filter@0.11.0';
+} from 'rekindle:plugin/types@0.12.0';
+import type { Event, EventKind } from 'rekindle:plugin/events@0.12.0';
+import type { Message, User } from 'rekindle:plugin/records@0.12.0';
+import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
+import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.12.0';
+import type { CommandReply, Invocation } from 'rekindle:plugin/command-types@0.12.0';
+import type { ComposeResult, Draft, Upload, UploadResult } from 'rekindle:plugin/compose-types@0.12.0';
+import type { RenderInput, Transform } from 'rekindle:plugin/render-types@0.12.0';
+import type { ClientNotification, NotificationDecision } from 'rekindle:plugin/notification-types@0.12.0';
+import type { Verdict } from 'rekindle:plugin/event-filter@0.12.0';
 import type {
   HttpRequest,
   HttpResponse,
   RequestVerdict,
   ResponseVerdict,
-} from 'rekindle:plugin/http-filter@0.11.0';
+} from 'rekindle:plugin/http-filter@0.12.0';
 
 export type {
   Capability,
@@ -133,6 +134,10 @@ export interface Plugin {
   onEvent?(event: Event): void;
   /** The user changed an element on one of your surfaces: a panel or modal (by id), `settings-page`, `notice`, or `message:<id>` (an accessory). */
   onUi?(event: UiEvent): void;
+  /** Interactions with nodes of roots you opened with `rekindle/tree`. A panel's elements go to `onUi` instead. */
+  onTreeEvents?(batch: TreeEvent[]): void;
+  /** The user closed one of your roots, and the host freed its nodes. */
+  onClosed?(root: number): void;
   /** The user ran one of your palette commands. */
   onCommand?(id: string): void;
   /** A click on one of your slot items, a decoration click, a message click binding, or a profile with your section opening. */
@@ -341,6 +346,10 @@ export const __registry = {
   featuresChanged: [] as Array<() => void>,
   /** Bumped when the user switches account, which swaps the plugin's storage. */
   account: 0,
+  /** Set by `rekindle/tree`: splits tree events into the panel events they stand for and the rest. */
+  treeEvents: undefined as undefined | ((batch: TreeEvent[]) => { ui: UiEvent[]; rest: TreeEvent[] }),
+  /** Set by `rekindle/tree`: the user closed a root, and the host freed it. */
+  treeClosed: undefined as undefined | ((root: number) => void),
   /** The manifest's settings: each key's type, and a select's options. Set by the entry module. */
   schema: [] as Array<{ key: string; type: string; options?: string[] }>,
 };

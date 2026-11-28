@@ -14,8 +14,8 @@
 // receives every kind it's granted, unless it calls `subscribe`, which
 // turns the automatic subscription off.
 
-import * as raw from 'rekindle:plugin/host-events@0.11.0';
-import type { Event, EventKind } from 'rekindle:plugin/events@0.11.0';
+import * as raw from 'rekindle:plugin/host-events@0.12.0';
+import type { Event, EventKind } from 'rekindle:plugin/events@0.12.0';
 import { __registry, log } from 'rekindle';
 
 export type { Event, EventKind };
@@ -26,7 +26,7 @@ export type {
   ReactionChange,
   RelationshipChange,
   SelectionChange,
-} from 'rekindle:plugin/events@0.11.0';
+} from 'rekindle:plugin/events@0.12.0';
 export type SubscribeError = raw.SubscribeError;
 
 /** An event's tag (`'message-created'`, `'typing'`, ...). */

@@ -1,5 +1,5 @@
-version 0.11.0
-wit-sha256 d24762c737a24203242062e444ba38d51fe1b0d9d329a75757c2c89e17f8b88a
+version 0.12.0
+wit-sha256 302e8a5de949c280be988801c698804c5712b4d04c0a7a9b965347cb9c35c603
 func actions.create-invite
 func actions.delete-message
 func actions.edit-message
@@ -68,6 +68,7 @@ func files.save
 func history.query
 func host-events.intercept
 func host-events.intercept-http
+func host-events.intercept-http-routes
 func host-events.subscribe
 func host.clear-timer
 func host.client
@@ -164,6 +165,13 @@ func ui-handler.on-keybind
 func ui-handler.on-slash-command
 func ui-handler.on-slot
 func ui-handler.on-ui
+func ui-tree-handler.on-closed
+func ui-tree-handler.on-tree-events
+func ui-tree.apply
+func ui-tree.close
+func ui-tree.components
+func ui-tree.icons
+func ui-tree.open
 func ui.add-item
 func ui.available-decorations
 func ui.available-slots
@@ -295,3 +303,70 @@ surface channel.header
 surface voice-panel
 surface activity-panel
 surface nitro-upsell
+component text variants=[body,muted,heading,subheading,code,danger] props=[lines] events=[]
+component button variants=[secondary,primary,danger,ghost,pill,icon] props=[active,disabled,icon,label,tooltip] events=[press]
+component input variants=[default,search,multiline] props=[autofocus,label,max-length,placeholder,value] events=[input,submit]
+component switch variants=[] props=[description,label,on] events=[change]
+component select variants=[] props=[label,options,selected] events=[change]
+component slider variants=[] props=[label,markers,max,min,step,value] events=[change]
+component color-picker variants=[] props=[label,value] events=[change]
+component tabs variants=[underline,pill] props=[value] events=[change]
+component tab variants=[] props=[value] events=[]
+component row variants=[plain,tile,card] props=[align,gap,justify,wrap] events=[press]
+component column variants=[plain,tile,card] props=[align,gap,justify,wrap] events=[press]
+component scroll variants=[] props=[columns,max-height] events=[]
+component separator variants=[] props=[] events=[]
+component avatar variants=[md,sm,lg] props=[user] events=[press]
+component icon variants=[] props=[color,name,size] events=[]
+component image variants=[] props=[asset,height,width] events=[]
+component badge variants=[mention,new] props=[] events=[]
+component field variants=[] props=[label,value] events=[]
+component table variants=[] props=[columns,label,rows] events=[change]
+component string-list variants=[] props=[items,label,placeholder] events=[change]
+component popout variants=[] props=[title] events=[dismiss]
+component modal variants=[] props=[title] events=[dismiss]
+component page variants=[] props=[title] events=[dismiss]
+icon star
+icon bookmark
+icon note
+icon palette
+icon bolt
+icon heart
+icon bell
+icon gear
+icon link
+icon search
+icon sparkle
+icon eye
+icon eye-off
+icon clock
+icon pin
+icon puzzle
+icon translate
+icon microphone
+icon headphones
+icon camera
+icon shield
+icon lock
+icon user
+icon users
+icon chat
+icon reply
+icon copy
+icon trash
+icon edit
+icon check
+icon cross
+icon info
+icon warning
+icon download
+icon upload
+icon globe
+icon code
+icon hash
+icon at
+icon smile
+icon image
+icon music
+icon play
+icon pause

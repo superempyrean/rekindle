@@ -28,8 +28,8 @@ use crate::model::{
     DesktopNotification, DmSection, Element, FileError, GhostMessage, Keybind, Notice,
     OverlayImage, OverlaySprite, Panel, PickedFile, SLOT_EXPRESSION_PICKER_TAB,
     SLOT_PROFILE_SECTION, SLOT_VOICE_PANEL_STATUS, STRINGS, SURFACES, SlotError, SlotItem,
-    SurfaceStyle, ThemeValue, Tint, Toast, ToastKind, Tweak, TweakError, TweakKind, UiError, UiOp,
-    slot_kind,
+    SurfaceStyle, ThemeValue, Tint, Toast, ToastKind, TreeRoot, Tweak, TweakError, TweakKind,
+    UiError, UiOp, slot_kind,
 };
 use crate::tokens::{self, ThemeError, TintRole, TokenInfo};
 
@@ -107,6 +107,8 @@ pub struct MockBackend {
     /// (plugin, id) -> (text, since).
     voice_status: BTreeMap<(String, String), (String, Option<u64>)>,
     settings_extra: BTreeMap<String, Vec<Element>>,
+    /// (plugin, surface) -> an open `ui-tree` root.
+    trees: BTreeMap<(String, String), TreeRoot>,
     /// surface -> stack of (plugin, style).
     surface_styles: BTreeMap<String, Vec<(String, SurfaceStyle)>>,
     /// The client's elements by name, none until a test names some.
@@ -192,6 +194,7 @@ impl MockBackend {
             active: BTreeMap::new(),
             voice_status: BTreeMap::new(),
             settings_extra: BTreeMap::new(),
+            trees: BTreeMap::new(),
             surface_styles: BTreeMap::new(),
             elements: crate::model::NamedElements::default(),
             notifications: Vec::new(),
@@ -516,8 +519,12 @@ impl ClientBackend for MockBackend {
         user: u64,
         elements: Vec<Element>,
     ) {
-        self.profile_sections
-            .insert((plugin.to_string(), section.to_string(), user), elements);
+        let key = (plugin.to_string(), section.to_string(), user);
+        if elements.is_empty() {
+            self.profile_sections.remove(&key);
+        } else {
+            self.profile_sections.insert(key, elements);
+        }
         self.bump();
     }
 
@@ -547,6 +554,25 @@ impl ClientBackend for MockBackend {
 
     fn close_modal(&mut self, plugin: &str) {
         self.modals.retain(|(p, _)| p != plugin);
+        self.bump();
+    }
+
+    // ---------------- ui-tree ----------------
+
+    /// Keeps the tree, and draws it as panel elements too, which the
+    /// preview shows and tests click.
+    fn show_tree(&mut self, plugin: &str, root: &TreeRoot) -> Result<(), UiError> {
+        super::lowered::show(self, plugin, root)?;
+        self.trees
+            .insert((plugin.to_string(), root.surface.clone()), root.clone());
+        self.bump();
+        Ok(())
+    }
+
+    fn close_tree(&mut self, plugin: &str, root: &TreeRoot) {
+        super::lowered::close(self, plugin, root);
+        self.trees
+            .remove(&(plugin.to_string(), root.surface.clone()));
         self.bump();
     }
 
@@ -606,6 +632,7 @@ impl ClientBackend for MockBackend {
         self.slot_items.retain(|(p, _, _)| p != plugin);
         self.profile_sections.retain(|(p, _, _), _| p != plugin);
         self.modals.retain(|(p, _)| p != plugin);
+        self.trees.retain(|(p, _), _| p != plugin);
         for stack in self.overrides.values_mut() {
             stack.retain(|(p, _)| p != plugin);
         }

@@ -1,7 +1,7 @@
 use rekindle_plugin_host::MockBackend;
 use rekindle_plugin_host::api::{CommandReply, OptionValue};
 use rekindle_plugin_host::model::{
-    Element, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SlotItem,
+    Element, PropValue, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, Selector, SlotItem,
 };
 use rekindle_plugin_host::testing::Harness;
 
@@ -106,6 +106,55 @@ fn categories_and_search() {
             .iter()
             .any(|e| matches!(e, Element::Text { text } if text.contains("No kaomoji")))
     );
+}
+
+#[test]
+fn the_picker_is_a_tree_the_host_keeps() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    let tree = h.tree("kaomoji").expect("the modal is a ui-tree root");
+    assert_eq!(tree.component, "modal");
+    let search = tree
+        .select(&Selector::parse("input#search").unwrap())
+        .expect("a search field");
+    assert!(search.listens.iter().any(|l| l == "input"));
+
+    h.type_into("#search", "table flip");
+    let found: Vec<String> = h
+        .tree("kaomoji")
+        .unwrap()
+        .select_all(&Selector::parse("button").unwrap())
+        .iter()
+        .filter(|b| b.handle().is_some_and(|id| id.starts_with("face-")))
+        .map(|b| match b.prop("label") {
+            Some(PropValue::Text(t)) => t.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    assert!(
+        !found.is_empty() && found.iter().all(|f| f.contains('┻')),
+        "{found:?}"
+    );
+
+    let first = found[0].clone();
+    h.press("#face-0");
+    assert_eq!(composer(&h), first);
+    assert!(
+        h.tree("kaomoji").is_none(),
+        "picking a face closes the modal"
+    );
+}
+
+#[test]
+fn dismissing_the_picker_frees_it() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    h.dismiss("kaomoji");
+    assert!(h.tree("kaomoji").is_none());
+    assert!(h.modal().is_none());
+    // It opens again from the button.
+    open(&mut h);
+    assert!(h.tree("kaomoji").is_some());
 }
 
 #[test]

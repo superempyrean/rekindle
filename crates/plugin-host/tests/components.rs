@@ -1,0 +1,416 @@
+//! Everything generated from `plugin-api/components.toml`: the Rust SDK's
+//! builders, the TypeScript SDK's JSX types and the reference page. The
+//! test fails when a generated file is out of date. To regenerate them:
+//! `REKINDLE_BLESS=1 cargo test -p rekindle-plugin-host --test components`.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use rekindle_plugin_host::model::components::{
+    Children, Component, PropType, Schema, ValueType, schema,
+};
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+const HEADER: &str = "Generated from crates/plugin-api/components.toml by the plugin host's \
+                      `components` test. Do not edit.";
+
+fn snake(s: &str) -> String {
+    s.replace('-', "_")
+}
+
+fn pascal(s: &str) -> String {
+    s.split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The method a variant gets: its name, or `<name>_only` where a prop has
+/// that name (`button`'s `icon`).
+fn variant_method(c: &Component, v: &str) -> String {
+    if c.props.contains_key(v) {
+        format!("{}_only", snake(v))
+    } else {
+        snake(v)
+    }
+}
+
+/// The values of each `choice` prop, by prop name. A name means the same
+/// choice wherever it appears.
+fn choices(s: &Schema) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in &s.components {
+        for (name, p) in &c.props {
+            if p.ty == PropType::Choice {
+                let prev = out.insert(name.clone(), p.values.clone());
+                assert!(
+                    prev.is_none_or(|v| v == p.values),
+                    "`{name}` has different values on different components"
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The builder type of one component, unindented.
+fn rust_builder(c: &Component) -> String {
+    let mut b = String::new();
+    let ty = pascal(&c.name);
+    writeln!(b, "\n/// {}", c.doc).unwrap();
+    b.push_str("#[derive(Debug, Clone, PartialEq)]\n");
+    writeln!(b, "pub struct {ty}(pub Node);\n").unwrap();
+    writeln!(
+        b,
+        "impl From<{ty}> for Node {{\n    fn from(b: {ty}) -> Node {{\n        b.0\n    }}\n}}\n"
+    )
+    .unwrap();
+    writeln!(b, "impl {ty} {{").unwrap();
+    b.push_str(
+        "    /// The node's `id`: a handle for tests and for hosts that draw it as a panel.\n\
+         \x20   pub fn id(self, id: &str) -> Self {\n        Self(self.0.id(id))\n    }\n\n\
+         \x20   /// Matches the node with the one with the same key shown before.\n\
+         \x20   pub fn key(self, key: &str) -> Self {\n        Self(self.0.key(key))\n    }\n",
+    );
+    for v in &c.variants {
+        writeln!(
+            b,
+            "\n    /// `variant = {v:?}`.\n    pub fn {}(self) -> Self {{\n        Self(self.0.set(\"variant\", PropValue::Text({v:?}.into())))\n    }}",
+            variant_method(c, v)
+        )
+        .unwrap();
+    }
+    for (name, p) in &c.props {
+        let m = snake(name);
+        let (arg, val) = match p.ty {
+            PropType::Flag => ("v: bool".to_string(), "PropValue::Flag(v)".to_string()),
+            PropType::Number => ("v: f64".into(), "PropValue::Number(v)".into()),
+            PropType::Text | PropType::Icon => {
+                ("v: &str".into(), "PropValue::Text(v.into())".into())
+            }
+            PropType::Color => ("v: Color".into(), "PropValue::Color(v)".into()),
+            PropType::Texts => (
+                "v: impl IntoIterator<Item = impl Into<String>>".into(),
+                "PropValue::Texts(v.into_iter().map(Into::into).collect())".into(),
+            ),
+            PropType::Choice => (
+                format!("v: {}", pascal(name)),
+                "PropValue::Text(v.as_str().into())".into(),
+            ),
+        };
+        writeln!(
+            b,
+            "\n    /// {}\n    pub fn {m}(self, {arg}) -> Self {{\n        Self(self.0.set({name:?}, {val}))\n    }}",
+            p.doc
+        )
+        .unwrap();
+    }
+    match c.children {
+        Children::None => {}
+        Children::Text => b.push_str(
+            "\n    /// Adds a `#text` child.\n    pub fn content(self, text: &str) -> Self {\n        Self(self.0.child(Node::text(text)))\n    }\n",
+        ),
+        Children::Nodes => b.push_str(
+            "\n    /// Adds a child.\n    pub fn child(self, child: impl Into<Node>) -> Self {\n        Self(self.0.child(child))\n    }\n\n\
+             \x20   /// Adds children.\n    pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Node>>) -> Self {\n        for c in children {\n            self = self.child(c);\n        }\n        self\n    }\n",
+        ),
+    }
+    for e in &c.events {
+        writeln!(
+            b,
+            "\n    /// Listens for `{e}`.\n    pub fn listen_{}(self) -> Self {{\n        Self(self.0.listen({e:?}))\n    }}",
+            snake(e)
+        )
+        .unwrap();
+    }
+    b.push_str("}\n");
+    b
+}
+
+fn rust(s: &Schema) -> String {
+    let mut o = String::new();
+    writeln!(o, "// {HEADER}").unwrap();
+    o.push_str(
+        "\n//! Builders for every `ui-tree` component, one function per component\n\
+         //! and one method per prop, variant and event. A misspelt variant\n\
+         //! doesn't compile. Each builder turns into a [`Node`] for\n\
+         //! [`tree::show`](crate::tree::show).\n\n\
+         #![allow(\n    clippy::return_self_not_must_use,\n    reason = \"builders are chained into a node, never called for their side effects\"\n)]\n\n\
+\
+         use crate::tree::{Node, PropValue};\n\n",
+    );
+    o.push_str("/// The icon names in the schema.\npub const ICONS: &[&str] = &[\n");
+    for i in &s.icons {
+        writeln!(o, "    {i:?},").unwrap();
+    }
+    o.push_str("];\n");
+    for (name, values) in choices(s) {
+        let ty = pascal(&name);
+        writeln!(o, "\n/// The values of `{name}`.").unwrap();
+        o.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
+        writeln!(o, "pub enum {ty} {{").unwrap();
+        for v in &values {
+            writeln!(o, "    /// `{v}`.\n    {},", pascal(v)).unwrap();
+        }
+        o.push_str("}\n\n");
+        writeln!(o, "impl {ty} {{").unwrap();
+        o.push_str("    /// The value's name in the schema.\n");
+        o.push_str("    pub fn as_str(self) -> &'static str {\n        match self {\n");
+        for v in &values {
+            writeln!(o, "            {ty}::{} => {v:?},", pascal(v)).unwrap();
+        }
+        o.push_str("        }\n    }\n}\n");
+    }
+    for c in &s.components {
+        let ty = pascal(&c.name);
+        let f = snake(&c.name);
+        writeln!(o, "\n/// {}", c.doc).unwrap();
+        writeln!(
+            o,
+            "pub fn {f}() -> builders::{ty} {{\n    builders::{ty}(Node::new({:?}))\n}}",
+            c.name
+        )
+        .unwrap();
+    }
+    let enums: Vec<String> = choices(s).keys().map(|k| pascal(k)).collect();
+    writeln!(
+        o,
+        "\n/// The builder of each component, one type per component.\npub mod builders {{\n    \
+         use super::{{{}, Node, PropValue}};\n    use crate::Color;",
+        enums.join(", ")
+    )
+    .unwrap();
+    let mut b = String::new();
+    for c in &s.components {
+        b.push_str(&rust_builder(c));
+    }
+    for line in b.lines() {
+        if line.is_empty() {
+            o.push('\n');
+        } else {
+            writeln!(o, "    {line}").unwrap();
+        }
+    }
+    o.push_str("}\n");
+    o
+}
+
+fn ts_value(v: ValueType) -> &'static str {
+    match v {
+        ValueType::Flag => "boolean",
+        ValueType::Number | ValueType::Index => "number",
+        ValueType::Text => "string",
+        ValueType::Color => "Color",
+        ValueType::Texts => "string[]",
+    }
+}
+
+fn ts(s: &Schema) -> String {
+    let mut o = String::new();
+    writeln!(o, "// {HEADER}").unwrap();
+    o.push_str(
+        "//\n// The `ui-tree` components as JSX elements: `<button variant=\"ghost\" onPress={...}>`.\n\n\
+         import type { Color, Modifiers } from 'rekindle:plugin/types@0.12.0';\n\n",
+    );
+    o.push_str("/** An icon name the schema lists. A host may draw fewer: see `icons()`. */\nexport type IconName =\n");
+    for i in &s.icons {
+        writeln!(o, "  | '{i}'").unwrap();
+    }
+    o.push_str(";\n\n");
+    o.push_str(
+        "/** What every event handler receives besides its value. */\nexport interface TreeEventInfo {\n  node: number;\n  kind: string;\n  modifiers: Modifiers;\n}\n\n",
+    );
+    o.push_str("/** The props every component takes. */\nexport interface CommonProps {\n  /** A handle for tests and for hosts that draw the tree as a panel. */\n  id?: string;\n  /** Matches the node with the one with the same key shown before. */\n  key?: string | number;\n}\n");
+    for c in &s.components {
+        writeln!(o, "\n/** {} */", c.doc).unwrap();
+        writeln!(
+            o,
+            "export interface {}Props extends CommonProps {{",
+            pascal(&c.name)
+        )
+        .unwrap();
+        if !c.variants.is_empty() {
+            let vs: Vec<String> = c.variants.iter().map(|v| format!("'{v}'")).collect();
+            writeln!(o, "  variant?: {};", vs.join(" | ")).unwrap();
+        }
+        for (name, p) in &c.props {
+            let ty = match p.ty {
+                PropType::Flag => "boolean".to_string(),
+                PropType::Number => "number".into(),
+                PropType::Text => "string".into(),
+                PropType::Icon => "IconName".into(),
+                PropType::Color => "Color".into(),
+                PropType::Texts => "string[]".into(),
+                PropType::Choice => p
+                    .values
+                    .iter()
+                    .map(|v| format!("'{v}'"))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            };
+            let key = if name.contains('-') {
+                format!("'{name}'")
+            } else {
+                name.clone()
+            };
+            writeln!(o, "  /** {} */\n  {key}?: {ty};", p.doc).unwrap();
+        }
+        match c.children {
+            Children::None => {}
+            Children::Text => o.push_str("  children?: string | number | (string | number)[];\n"),
+            Children::Nodes => o.push_str("  children?: unknown;\n"),
+        }
+        for e in &c.events {
+            let value = match e.as_str() {
+                "input" | "submit" => "string",
+                "change" => ts_value(c.change.expect("change type")),
+                _ => "undefined",
+            };
+            writeln!(
+                o,
+                "  on{}?: (value: {value}, event: TreeEventInfo) => void;",
+                pascal(e)
+            )
+            .unwrap();
+        }
+        o.push_str("}\n");
+    }
+    o.push_str("\n/** The intrinsic elements, by component name. */\nexport interface IntrinsicElements {\n");
+    for c in &s.components {
+        let key = if c.name.contains('-') {
+            format!("'{}'", c.name)
+        } else {
+            c.name.clone()
+        };
+        writeln!(o, "  {key}: {}Props;", pascal(&c.name)).unwrap();
+    }
+    o.push_str("}\n");
+    o
+}
+
+fn markdown(s: &Schema) -> String {
+    let mut o = String::new();
+    writeln!(o, "<!-- {HEADER} -->\n").unwrap();
+    o.push_str("# Components\n\n");
+    o.push_str(
+        "The components of `ui-tree`, version 1. Every component also takes `id`, \
+         a handle for tests and for hosts that draw the tree as a panel. A variant \
+         a platform doesn't draw yet is drawn as the component's first variant, \
+         and `ui-tree.components` lists what the host draws.\n",
+    );
+    for c in &s.components {
+        writeln!(o, "\n## `{}`\n\n{}\n", c.name, c.doc).unwrap();
+        if !c.variants.is_empty() {
+            let vs: Vec<String> = c
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    if i == 0 {
+                        format!("`{v}` (the default)")
+                    } else {
+                        format!("`{v}`")
+                    }
+                })
+                .collect();
+            writeln!(o, "Variants: {}.", vs.join(", ")).unwrap();
+        }
+        let children = match c.children {
+            Children::None => "none",
+            Children::Text => "`#text` only",
+            Children::Nodes => "any",
+        };
+        writeln!(o, "Children: {children}.").unwrap();
+        if !c.events.is_empty() {
+            let es: Vec<String> = c.events.iter().map(|e| format!("`{e}`")).collect();
+            write!(o, "Events: {}.", es.join(", ")).unwrap();
+            if let Some(v) = c.change {
+                write!(o, " `change` carries {}.", format!("{v:?}").to_lowercase()).unwrap();
+            }
+            o.push('\n');
+        }
+        if !c.props.is_empty() {
+            o.push_str("\n| Prop | Type | |\n|---|---|---|\n");
+            for (name, p) in &c.props {
+                let ty = if p.ty == PropType::Choice {
+                    p.values
+                        .iter()
+                        .map(|v| format!("`{v}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    format!("{:?}", p.ty).to_lowercase()
+                };
+                writeln!(o, "| `{name}` | {ty} | {} |", p.doc).unwrap();
+            }
+        }
+        writeln!(o, "\nDesktop: {}\n\nPhones: {}", c.desktop, c.phones).unwrap();
+    }
+    o.push_str("\n## Icons\n\n");
+    let is: Vec<String> = s.icons.iter().map(|i| format!("`{i}`")).collect();
+    writeln!(o, "{}.", is.join(", ")).unwrap();
+    o
+}
+
+/// `code` as `cargo fmt` leaves it.
+fn rustfmt(code: &str) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024", "--emit", "stdout"])
+        .current_dir(format!("{ROOT}/sdk"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("rustfmt runs");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(code.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "rustfmt failed on the generated builders"
+    );
+    String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+}
+
+fn check(rel: &str, now: &str) -> Option<String> {
+    let path = format!("{ROOT}/{rel}");
+    let recorded = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    if recorded == now {
+        return None;
+    }
+    if std::env::var_os("REKINDLE_BLESS").is_some() {
+        std::fs::write(&path, now).unwrap();
+        return None;
+    }
+    Some(rel.to_string())
+}
+
+#[test]
+fn generated_files_are_up_to_date() {
+    let s = schema();
+    let stale: Vec<String> = [
+        ("sdk/src/components.rs", rustfmt(&rust(s))),
+        ("plugin-host/templates/sdk/js/jsx.d.ts", ts(s)),
+        ("plugin-api/COMPONENTS.md", markdown(s)),
+    ]
+    .iter()
+    .filter_map(|(rel, now)| check(rel, now))
+    .collect();
+    assert!(
+        stale.is_empty(),
+        "out of date with components.toml: {}. Regenerate with \
+         REKINDLE_BLESS=1 cargo test -p rekindle-plugin-host --test components",
+        stale.join(", ")
+    );
+}

@@ -10,9 +10,14 @@
 //!     .show();
 //! ```
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use crate::components;
 use crate::raw::rekindle::plugin::types as t;
 use crate::raw::rekindle::plugin::ui as raw;
-use crate::{Color, Icon, Span, Target, UiValue};
+use crate::tree::{self, Node, PropValue, RootKind, TreeError};
+use crate::{Color, Icon, Span, Target, UiEvent, UiValue};
 pub use raw::{Notice, ProfileArt, ToastKind, UiError};
 pub use t::Element;
 
@@ -48,16 +53,23 @@ pub const NOTICE: &str = "notice";
 ///
 /// Showing the panel replaces the closures of the panel with its id. An
 /// event that no closure takes goes to [`Plugin::on_ui`](crate::Plugin::on_ui).
+///
+/// The panel is a `ui-tree` root: a page, a picker tab's body or a modal,
+/// with one node per element. Showing it again sends only what changed.
 #[derive(Clone)]
 pub struct Panel {
-    panel: raw::Panel,
+    id: String,
+    title: String,
+    elements: Vec<Element>,
     handlers: Vec<(String, crate::__private::UiCallback)>,
 }
 
 impl std::fmt::Debug for Panel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Panel")
-            .field("panel", &self.panel)
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("elements", &self.elements)
             .field(
                 "handled",
                 &self.handlers.iter().map(|(id, _)| id).collect::<Vec<_>>(),
@@ -70,31 +82,46 @@ impl Panel {
     /// An empty panel. `id` is the surface its events carry.
     pub fn new(id: &str, title: &str) -> Self {
         Self {
-            panel: raw::Panel {
-                id: id.into(),
-                title: title.into(),
-                elements: Vec::new(),
-            },
+            id: id.into(),
+            title: title.into(),
+            elements: Vec::new(),
             handlers: Vec::new(),
         }
     }
 
-    /// Shows the panel, replacing the one with the same id.
+    /// Shows the panel, replacing the one with the same id: on the plugin's
+    /// page, or as the body of the plugin's emoji-picker tab with this id
+    /// ([`slots::picker_tab`](crate::slots::picker_tab)).
     pub fn show(&self) {
-        crate::__private::set_ui_callbacks(&self.panel.id, self.handlers.clone());
-        raw::show_panel(&self.panel);
+        crate::__private::set_ui_callbacks(&self.id, self.handlers.clone());
+        let (kind, root) = if picker_tab(&self.id) {
+            (RootKind::PickerTab(self.id.clone()), components::column().0)
+        } else {
+            (RootKind::Page, components::page().title(&self.title).0)
+        };
+        if let Err(e) = show_root(&self.id, kind, root.id(&self.id), &self.elements) {
+            crate::warn!("the panel `{}` wasn't shown: {e:?}", self.id);
+        }
     }
 
     /// Shows the panel as a modal dialog over the client. A plugin has one
-    /// modal at a time, and the user can always dismiss it.
+    /// modal at a time, and the user can always dismiss it. It opens only
+    /// during a user gesture; once open, showing it again changes it at
+    /// any time.
     pub fn show_modal(&self) {
-        crate::__private::set_ui_callbacks(&self.panel.id, self.handlers.clone());
-        raw::show_modal(&self.panel);
+        crate::__private::set_ui_callbacks(&self.id, self.handlers.clone());
+        if tree::root_of(&self.id).is_none() {
+            tree::close_kind(&RootKind::Modal);
+        }
+        let root = components::modal().title(&self.title).id(&self.id).0;
+        if let Err(e) = show_root(&self.id, RootKind::Modal, root, &self.elements) {
+            crate::warn!("the modal `{}` wasn't shown: {e:?}", self.id);
+        }
     }
 
-    /// The contract's record for the panel.
-    pub fn raw(&self) -> &raw::Panel {
-        &self.panel
+    /// The panel's elements.
+    pub fn elements(&self) -> &[Element] {
+        &self.elements
     }
 
     /// Runs `f` when the user clicks the button added last.
@@ -185,10 +212,10 @@ impl Panel {
         take: fn(&UiValue) -> Option<T>,
         f: impl Fn(&mut P, T) + 'static,
     ) -> Self {
-        let Some(id) = self.panel.elements.last().and_then(element_id) else {
+        let Some(id) = self.elements.last().and_then(element_id) else {
             panic!(
                 "an `on_*` closure follows the element it is for, and the panel `{}` has no element with an id last",
-                self.panel.id
+                self.id
             );
         };
         let id = id.to_string();
@@ -386,7 +413,7 @@ pub trait Elements: Sized {
 
 impl Elements for Panel {
     fn element(mut self, e: Element) -> Self {
-        self.panel.elements.push(e);
+        self.elements.push(e);
         self
     }
 }
@@ -462,19 +489,238 @@ impl SpanExt for Span {
 /// Removes one of the plugin's panels.
 pub fn remove_panel(id: &str) {
     crate::__private::set_ui_callbacks(id, Vec::new());
-    raw::remove_panel(id);
+    tree::close(id);
 }
 
 /// Closes the plugin's modal.
 pub fn close_modal() {
-    raw::close_modal();
+    tree::close_kind(&RootKind::Modal);
 }
 
 /// Elements under the plugin's generated settings page, for what the
 /// schema can't express (a preview, a "test" button). Their events carry
-/// the surface [`SETTINGS_PAGE`].
+/// the surface [`SETTINGS_PAGE`]. An empty list takes them down.
 pub fn set_settings_extra(elements: &[Element]) {
-    raw::set_settings_extra(elements);
+    if elements.is_empty() {
+        tree::close(SETTINGS_PAGE);
+    } else if let Err(e) = show_elements(SETTINGS_PAGE, RootKind::SettingsExtra, elements) {
+        crate::warn!("the settings page's extras weren't shown: {e:?}");
+    }
+}
+
+thread_local! {
+    /// The plugin's emoji-picker tabs, by item id.
+    static PICKER_TABS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// The surfaces element lists were shown under.
+    static ELEMENT_ROOTS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+pub(crate) fn note_picker_tab(id: &str, added: bool) {
+    PICKER_TABS.with(|t| {
+        let mut t = t.borrow_mut();
+        if added {
+            t.insert(id.to_string());
+        } else {
+            t.remove(id);
+        }
+    });
+}
+
+fn picker_tab(id: &str) -> bool {
+    PICKER_TABS.with(|t| t.borrow().contains(id))
+}
+
+/// Shows `elements` under a `column` root of `kind` at `surface`.
+pub(crate) fn show_elements(
+    surface: &str,
+    kind: RootKind,
+    elements: &[Element],
+) -> Result<(), TreeError> {
+    show_root(surface, kind, components::column().0, elements)
+}
+
+/// [`show_elements`] with an `id` on the root.
+pub(crate) fn show_elements_with_id(
+    surface: &str,
+    id: &str,
+    kind: RootKind,
+    elements: &[Element],
+) -> Result<(), TreeError> {
+    show_root(surface, kind, components::column().id(id).0, elements)
+}
+
+fn show_root(
+    surface: &str,
+    kind: RootKind,
+    root: Node,
+    elements: &[Element],
+) -> Result<(), TreeError> {
+    let root = elements.iter().fold(root, |r, e| r.child(element_node(e)));
+    ELEMENT_ROOTS.with(|r| r.borrow_mut().insert(surface.to_string()));
+    tree::show(surface, kind, root).map(|_| ())
+}
+
+/// The `ui-error` a tree error stands for, for calls that returned one
+/// before they drew trees.
+pub(crate) fn ui_error(e: TreeError) -> UiError {
+    match e {
+        TreeError::Unavailable => UiError::Unavailable,
+        TreeError::Invalid => UiError::Invalid,
+        TreeError::Limit => UiError::Limit,
+        TreeError::NoGesture => UiError::NoGesture,
+        TreeError::NotFound => UiError::NotFound,
+    }
+}
+
+/// The node an element is drawn as. Its events carry the element's id.
+fn element_node(e: &Element) -> Node {
+    use components as c;
+    let key = |n: Node, id: &str| n.id(id).key(id);
+    match e {
+        Element::Heading(t) => c::text().heading().content(t).into(),
+        Element::Text(t) => c::text().content(t).into(),
+        Element::RichText(spans) => {
+            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+            let all = |f: fn(&Span) -> bool| !spans.is_empty() && spans.iter().all(f);
+            let b = c::text().content(&text);
+            if all(|s| s.code) {
+                b.code().into()
+            } else if all(|s| matches!(&s.color, Some(t::SpanColor::Token(t)) if t == "text-muted"))
+            {
+                b.muted().into()
+            } else {
+                b.into()
+            }
+        }
+        Element::Separator => c::separator().into(),
+        Element::Toggle(x) => key(
+            c::switch().label(&x.label).on(x.value).listen_change().0,
+            &x.id,
+        ),
+        Element::Slider(x) => key(
+            c::slider()
+                .label(&x.label)
+                .min(x.min)
+                .max(x.max)
+                .step(x.step)
+                .value(x.value)
+                .listen_change()
+                .0,
+            &x.id,
+        ),
+        Element::ColorPicker(x) => key(
+            c::color_picker()
+                .label(&x.label)
+                .value(x.value)
+                .listen_change()
+                .0,
+            &x.id,
+        ),
+        Element::TextInput(x) => {
+            let b = c::input()
+                .label(&x.label)
+                .value(&x.value)
+                .placeholder(&x.placeholder)
+                .listen_input();
+            let b = if x.multiline { b.multiline() } else { b };
+            key(b.0, &x.id)
+        }
+        Element::Button(x) => {
+            let mut b = c::button().label(&x.label).listen_press();
+            if let Some(i) = x.icon {
+                b = b.icon(icon_name(i));
+            }
+            if x.danger {
+                b = b.danger();
+            }
+            key(b.0, &x.id)
+        }
+        Element::Select(x) => key(
+            c::select()
+                .label(&x.label)
+                .options(x.options.iter().cloned())
+                .selected(f64::from(x.selected))
+                .listen_change()
+                .0,
+            &x.id,
+        ),
+        Element::Table(x) => key(
+            c::table()
+                .label(&x.label)
+                .columns(x.columns.iter().cloned())
+                .rows(x.rows.concat())
+                .listen_change()
+                .0,
+            &x.id,
+        ),
+        Element::StringList(x) => key(
+            c::string_list()
+                .label(&x.label)
+                .items(x.items.iter().cloned())
+                .placeholder(&x.placeholder)
+                .listen_change()
+                .0,
+            &x.id,
+        ),
+        Element::Image((asset, w, h)) => c::image()
+            .asset(asset)
+            .width(f64::from(*w))
+            .height(f64::from(*h))
+            .into(),
+        Element::User(id) => c::avatar().user(&id.to_string()).into(),
+        Element::Field((k, v)) => c::field().label(k).value(v).into(),
+    }
+}
+
+/// The schema's name of one of the contract's icons.
+fn icon_name(i: Icon) -> &'static str {
+    let names = components::ICONS;
+    names.get(i as usize).copied().unwrap_or("star")
+}
+
+/// What a tree event on a node is to the element lists.
+pub(crate) enum ElementEvent {
+    /// The node isn't one an element list drew.
+    NotElement,
+    /// It is, and the event stands for no panel event.
+    Ignored,
+    Ui(UiEvent),
+}
+
+/// The panel event a tree event on a node of an element list stands for.
+pub(crate) fn ui_event_of(ev: &tree::TreeEvent) -> ElementEvent {
+    use tree::TreeValue as V;
+    let Some(h) = tree::handle_of(ev.node) else {
+        return ElementEvent::NotElement;
+    };
+    if !ELEMENT_ROOTS.with(|r| r.borrow().contains(&h.surface)) {
+        return ElementEvent::NotElement;
+    }
+    let Some(element) = h.id.clone() else {
+        return ElementEvent::Ignored;
+    };
+    let value = match (h.component, ev.kind.as_str(), &ev.value) {
+        (_, "press", _) => UiValue::Clicked,
+        ("switch", "change", V::Flag(b)) => UiValue::Toggled(*b),
+        (_, "change", V::Number(n)) => UiValue::Number(*n),
+        (_, "change", V::Color(c)) => UiValue::Color(*c),
+        ("input", "input", V::Text(s)) => UiValue::Text(s.clone()),
+        (_, "change", V::Index(i)) => UiValue::Selected(*i),
+        ("table", "change", V::Texts(cells)) => {
+            let width = match h.prop("columns") {
+                Some(PropValue::Texts(c)) => c.len().max(1),
+                _ => 1,
+            };
+            UiValue::Rows(cells.chunks(width).map(<[String]>::to_vec).collect())
+        }
+        (_, "change", V::Texts(items)) => UiValue::Items(items.clone()),
+        _ => return ElementEvent::Ignored,
+    };
+    ElementEvent::Ui(UiEvent {
+        surface: h.surface,
+        element,
+        value,
+    })
 }
 
 /// Adds a command-palette entry. Picking it calls

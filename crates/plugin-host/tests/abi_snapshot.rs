@@ -81,6 +81,22 @@ fn snapshot() -> String {
     for surface in SURFACES {
         writeln!(s, "surface {surface}").unwrap();
     }
+    let components = rekindle_plugin_host::model::components::schema();
+    for c in &components.components {
+        let props: Vec<&str> = c.props.keys().map(String::as_str).collect();
+        writeln!(
+            s,
+            "component {} variants=[{}] props=[{}] events=[{}]",
+            c.name,
+            c.variants.join(","),
+            props.join(","),
+            c.events.join(",")
+        )
+        .unwrap();
+    }
+    for i in &components.icons {
+        writeln!(s, "icon {i}").unwrap();
+    }
     s
 }
 

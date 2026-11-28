@@ -20,11 +20,15 @@
 // `target`, `modifiers`). Message click bindings (`bindClick`) are gestures
 // on messages themselves: double-click to edit, and so on.
 
-import * as raw from 'rekindle:plugin/ui@0.11.0';
-import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.11.0';
-import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.11.0';
+import * as raw from 'rekindle:plugin/ui@0.12.0';
+import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.12.0';
+import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
 import { __registry, call, log, optU64, RekindleError, u64, type Id } from 'rekindle';
 import { toElements, type Element, type Elements } from 'rekindle/elements';
+import { close, node, showElements } from 'rekindle/tree';
+
+/** @internal Your emoji-picker tabs, by item id: a panel with one of these ids is the tab's body. */
+export const pickerTabs = new Set<string>();
 
 export { closeModal, toast } from 'rekindle/ui';
 export type { Icon, SlotClick, SlotEvent };
@@ -187,12 +191,16 @@ export function profileSection(id: string, title: string, onOpen?: (user: UserRe
  */
 export function pickerTab(id: string, title: string, onClick?: (target: Target, click: SlotClick) => void): void {
   call('slots.pickerTab', () => raw.addItem(EXPRESSION_PICKER_TAB, { tag: 'list-item', val: { id, title } }));
+  pickerTabs.add(id);
   if (onClick) __registry.slot.set(slotKey(EXPRESSION_PICKER_TAB, id), onClick);
 }
 
 /** Your profile section's content for one user. */
 export function setProfileSection(sectionId: string, user: Id, elements: Elements | Element[]): void {
-  raw.setProfileSection(sectionId, u64(user), toElements(elements));
+  const surface = `profile:${sectionId}:${u64(user)}`;
+  const list = toElements(elements);
+  if (list.length === 0) close(surface);
+  else showElements(surface, { tag: 'profile-section', val: [sectionId, u64(user)] }, node('column'), list);
 }
 
 /**
@@ -208,6 +216,7 @@ export function setVoiceStatus(id: string, text: string, sinceMs?: Id): void {
 export function remove(slot: string, id: string): void {
   raw.removeItem(slot, id);
   __registry.slot.delete(slotKey(slot, id));
+  if (slot === EXPRESSION_PICKER_TAB) pickerTabs.delete(id);
 }
 
 /** No modifier keys. */
@@ -348,6 +357,7 @@ function track<T extends { id: string }>(slot: string, item: T, toRaw: (item: T)
       try {
         call('slots.add', () => raw.addItem(slot, toRaw(current)));
         entry.available = true;
+        if (slot === EXPRESSION_PICKER_TAB) pickerTabs.add(current.id);
       } catch (e) {
         if (!(e instanceof RekindleError && e.code === 'unavailable')) throw e;
         entry.available = false;
@@ -468,7 +478,7 @@ export const dmList = bar(DM_LIST);
 /** The client's emoji picker, beside Emoji, GIFs and Stickers. */
 export const expressionPicker = {
   name: EXPRESSION_PICKER_TAB,
-  /** A tab whose body is your panel with the same id: keep it current with `ui.showPanel`. */
+  /** A tab whose body is your `Panel` with the same id: keep it current with its `show()`. */
   addTab: (item: TabItem): SlotHandle<TabItem> =>
     track(
       EXPRESSION_PICKER_TAB,

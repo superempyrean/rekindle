@@ -4,7 +4,7 @@ use super::{MockBackend, RegisteredFont};
 use crate::api;
 use crate::model::{
     ClickBinding, Command, Decoration, DmSection, Element, GhostMessage, Keybind, Notice,
-    OverlayImage, OverlaySprite, Panel, SlotItem, SurfaceStyle, Tint, Toast,
+    OverlayImage, OverlaySprite, Panel, SlotItem, SurfaceStyle, Tint, Toast, TreeRoot,
 };
 use crate::tokens;
 
@@ -182,6 +182,20 @@ impl MockBackend {
         self.voice_status
             .get(&(plugin.to_string(), id.to_string()))
             .map(|(t, s)| (t.as_str(), *s))
+    }
+
+    /// A plugin's open `ui-tree` root at `surface`.
+    pub fn tree(&self, plugin: &str, surface: &str) -> Option<&TreeRoot> {
+        self.trees.get(&(plugin.to_string(), surface.to_string()))
+    }
+
+    /// A plugin's open `ui-tree` roots.
+    pub fn trees(&self, plugin: &str) -> Vec<&TreeRoot> {
+        self.trees
+            .iter()
+            .filter(|((p, _), _)| p == plugin)
+            .map(|(_, r)| r)
+            .collect()
     }
 
     pub fn settings_extra(&self, plugin: &str) -> &[Element] {

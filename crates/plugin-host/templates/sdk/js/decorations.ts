@@ -12,10 +12,11 @@
 // [guild]; MESSAGE_TRAILING [message]. Up to 5000 per plugin. Clicks on a
 // `clickable` one arrive as `onSlot` `decoration-clicked` (or `onClick`).
 
-import * as raw from 'rekindle:plugin/ui@0.11.0';
-import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.11.0';
+import * as raw from 'rekindle:plugin/ui@0.12.0';
+import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.12.0';
 import { __registry, call, span, u64, type Id } from 'rekindle';
 import { toElements, type Element, type Elements } from 'rekindle/elements';
+import { accessory, close, node, showElements } from 'rekindle/tree';
 
 export const NAME_BADGE = 'user.name-badge';
 export const PROFILE_BADGE = 'user.profile-badge';
@@ -71,7 +72,10 @@ export function onClick(kind: string, handler: (key: bigint) => void): void {
  * removes them. Button clicks arrive via `onUi` with surface `message:<id>`.
  */
 export function setAccessory(message: MessageRef, elements: Elements | Element[] | undefined): void {
-  call('decorations.setAccessory', () => raw.setMessageAccessory(message, elements && toElements(elements)));
+  const surface = `message:${message.id}`;
+  const list = elements && toElements(elements);
+  if (!list || list.length === 0) close(surface);
+  else showElements(surface, accessory(message), node('column'), list);
 }
 
 /**

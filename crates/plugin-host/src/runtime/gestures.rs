@@ -20,8 +20,14 @@ impl Runtime {
         self.ui_event_with(plugin, ev, Mods::default())
     }
 
+    /// An event on the surface of one of the plugin's open `ui-tree` roots
+    /// goes to its `ui-tree-handler` as the event of the node the element
+    /// was drawn for.
     pub fn ui_event_with(&mut self, plugin: &str, ev: &model::UiEvent, mods: Mods) -> Result<()> {
         let idx = self.active(plugin)?;
+        if let Some(events) = self.tree_event_from_ui(idx, ev, mods) {
+            return self.tree_events(plugin, events);
+        }
         let wit_ev = convert::ui_event_to_wit(ev);
         self.call_gesture(idx, mods, |h, store| match &h.ui {
             Some(u) => u.call_on_ui(store, &wit_ev),

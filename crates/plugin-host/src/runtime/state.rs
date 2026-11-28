@@ -135,6 +135,11 @@ pub(crate) struct PluginState {
     /// Kinds of REST route the plugin's `http-filter` sees
     /// (`host-events.intercept-http`).
     pub http_intercepts: BTreeSet<u8>,
+    /// Routes the `http-filter` is narrowed to
+    /// (`host-events.intercept-http-routes`); empty: every route.
+    pub http_routes: Vec<super::http::RoutePattern>,
+    /// The plugin's `ui-tree`.
+    pub tree: model::Tree,
     pub decorations: BTreeSet<(String, u64)>,
     pub accessories: BTreeSet<u64>,
     /// channel -> ghost ids.

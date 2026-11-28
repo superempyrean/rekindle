@@ -204,6 +204,25 @@ impl wit::host_events::Host for PluginState {
         self.http_intercepts = set;
         Ok(out)
     }
+
+    fn intercept_http_routes(
+        &mut self,
+        patterns: Vec<String>,
+    ) -> wasmtime::Result<Result<(), u32>> {
+        self.main_only("host-events.intercept-http-routes")?;
+        if patterns.len() > super::http::MAX_ROUTES {
+            return Ok(Err(super::http::MAX_ROUTES as u32));
+        }
+        let mut routes = Vec::with_capacity(patterns.len());
+        for (i, p) in patterns.iter().enumerate() {
+            match super::http::RoutePattern::parse(p) {
+                Some(r) => routes.push(r),
+                None => return Ok(Err(i as u32)),
+            }
+        }
+        self.http_routes = routes;
+        Ok(Ok(()))
+    }
 }
 
 impl wit::settings::Host for PluginState {

@@ -96,9 +96,18 @@ pub struct HarnessBuilder {
     backend: MockBackend,
     real_network: bool,
     account: Option<u64>,
+    event_time: Option<std::time::Duration>,
 }
 
 impl HarnessBuilder {
+    /// The wall-clock time the plugin may take per `on-events` call. The
+    /// default is rekindle's own (50 ms), which a test of a slow interpreter
+    /// on a loaded machine can exceed through no fault of the plugin.
+    pub fn event_time(mut self, limit: std::time::Duration) -> Self {
+        self.event_time = Some(limit);
+        self
+    }
+
     /// Use real HTTPS instead of the mock (still limited to the declared hosts). For
     /// `#[ignore]`d live tests; [`Harness::requests`] stays empty.
     pub fn real_network(mut self) -> Self {
@@ -157,9 +166,14 @@ impl HarnessBuilder {
         } else {
             self.net.clone()
         };
+        let mut limits = crate::runtime::Limits::default();
+        if let Some(t) = self.event_time {
+            limits.event_time = t;
+        }
         let config = RuntimeConfig {
             net,
             compile_cache: self.compile_cache,
+            limits,
             ..Default::default()
         };
         let mut runtime = Runtime::new(backend.clone(), config)?;
@@ -233,6 +247,7 @@ impl Harness {
             backend: MockBackend::new(),
             real_network: false,
             account: None,
+            event_time: None,
         }
     }
 
@@ -701,6 +716,116 @@ impl Harness {
     #[track_caller]
     pub fn pick_color(&mut self, panel: &str, element: &str, c: Color) {
         self.ui(panel, element, UiValue::Color(c));
+    }
+
+    /// One of this plugin's open `ui-tree` roots, by its surface: a panel's
+    /// or modal's id, `settings-page`, `message:<id>`, `insert:<id>`,
+    /// `profile:<section>:<user>`, or `tree-<node>` for a root without an
+    /// `id`.
+    pub fn tree(&self, root: &str) -> Option<model::TreeView> {
+        self.backend().tree(&self.id, root).map(|r| r.view.clone())
+    }
+
+    /// The first node of an open root that `selector` matches
+    /// ([`model::Selector`]), and the surface of its root. Panics if none
+    /// does.
+    #[track_caller]
+    fn node(&self, selector: &str) -> (String, model::TreeView) {
+        let sel = model::Selector::parse(selector).unwrap_or_else(|e| panic!("{e}"));
+        let b = self.backend();
+        let roots = b.trees(&self.id);
+        if let Some(found) = roots
+            .iter()
+            .find_map(|r| r.view.select(&sel).map(|n| (r.surface.clone(), n.clone())))
+        {
+            return found;
+        }
+        let surfaces: Vec<&str> = roots.iter().map(|r| r.surface.as_str()).collect();
+        panic!(
+            "no node of `{}` matches `{selector}` (open roots: {})",
+            self.id,
+            list(&surfaces)
+        );
+    }
+
+    #[track_caller]
+    fn tree_event(&mut self, selector: &str, kind: &str, value: model::TreeValue, mods: Mods) {
+        let (_, node) = self.node(selector);
+        assert!(
+            node.listens.iter().any(|l| l == kind),
+            "`{selector}` ({}) doesn't listen for `{kind}` (it listens for: {})",
+            node.component,
+            list(&node.listens.iter().map(String::as_str).collect::<Vec<_>>())
+        );
+        let ev = model::TreeEvent {
+            node: node.node,
+            kind: kind.into(),
+            value,
+            mods,
+        };
+        self.watch(&format!("{kind}({selector:?})"), |h| {
+            ok(h.runtime.tree_events(&h.id, vec![ev]));
+        });
+    }
+
+    /// Press the node `selector` matches ([`model::Selector`]): a button,
+    /// a tile, an avatar. A gesture.
+    #[track_caller]
+    pub fn press(&mut self, selector: &str) {
+        self.press_with(selector, Mods::default());
+    }
+
+    /// [`Self::press`] with modifier keys held.
+    #[track_caller]
+    pub fn press_with(&mut self, selector: &str, mods: Mods) {
+        self.tree_event(selector, "press", model::TreeValue::None, mods);
+    }
+
+    /// Type `text` into the `input` node `selector` matches, as one
+    /// coalesced `input` event. A trailing newline is the Enter key: it
+    /// sends `submit` after the text.
+    #[track_caller]
+    pub fn type_into(&mut self, selector: &str, text: &str) {
+        let (_, node) = self.node(selector);
+        assert_eq!(node.component, "input", "`{selector}` isn't an input");
+        let (text, enter) = match text.strip_suffix('\n') {
+            Some(t) => (t, true),
+            None => (text, false),
+        };
+        let listens = |k: &str| node.listens.iter().any(|l| l == k);
+        if listens("input") || !enter {
+            self.tree_event(
+                selector,
+                "input",
+                model::TreeValue::Text(text.into()),
+                Mods::default(),
+            );
+        }
+        if enter {
+            self.tree_event(
+                selector,
+                "submit",
+                model::TreeValue::Text(text.into()),
+                Mods::default(),
+            );
+        }
+    }
+
+    /// Change the node `selector` matches to `value`: a switch, select,
+    /// slider, colour picker, tabs, table or string list. A gesture.
+    #[track_caller]
+    pub fn change(&mut self, selector: &str, value: model::TreeValue) {
+        self.tree_event(selector, "change", value, Mods::default());
+    }
+
+    /// The user closes the root at `surface` (Escape, a click outside,
+    /// Back). Panics if none is open there.
+    #[track_caller]
+    pub fn dismiss(&mut self, surface: &str) {
+        let closed = self.watch(&format!("dismiss({surface:?})"), |h| {
+            ok(h.runtime.close_root(&h.id, surface))
+        });
+        assert!(closed, "`{}` has no root open at `{surface}`", self.id);
     }
 
     /// Run one of this plugin's palette commands. Panics if it never

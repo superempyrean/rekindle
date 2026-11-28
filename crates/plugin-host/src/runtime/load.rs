@@ -223,6 +223,8 @@ impl Runtime {
             subscriptions: None,
             intercepts: BTreeSet::new(),
             http_intercepts: BTreeSet::new(),
+            http_routes: Vec::new(),
+            tree: crate::model::Tree::default(),
             decorations: BTreeSet::new(),
             accessories: BTreeSet::new(),
             ghosts: BTreeMap::new(),
@@ -267,6 +269,7 @@ impl Runtime {
                 load!(lifecycle, lifecycle, None);
                 load!(events, event_handler, None);
                 load!(ui, ui_handler, None);
+                load!(tree, ui_tree_handler, Some(Capability::Ui));
                 load!(timer, timer_handler, None);
                 load!(compose, compose_handler, Some(Capability::Compose));
                 load!(filter, event_filter, Some(Capability::Intercept));

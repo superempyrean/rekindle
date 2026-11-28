@@ -39,6 +39,78 @@ pub enum RequestOutcome {
     Drop,
 }
 
+/// Route patterns one plugin may register.
+pub(super) const MAX_ROUTES: usize = 64;
+
+/// A pattern of `host-events.intercept-http-routes`:
+/// `GET /users/:id/profile`, `/channels/:c/messages/*`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutePattern {
+    method: Option<String>,
+    segments: Vec<String>,
+    /// A trailing `*`: the rest of the path.
+    rest: bool,
+}
+
+impl RoutePattern {
+    /// `None` for a pattern that isn't one.
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s.len() > 256 {
+            return None;
+        }
+        let (method, path) = match s.split_once(' ') {
+            Some((m, p)) => (Some(m.to_ascii_uppercase()), p.trim()),
+            None => (None, s),
+        };
+        if method
+            .as_deref()
+            .is_some_and(|m| !matches!(m, "GET" | "POST" | "PATCH" | "PUT" | "DELETE"))
+        {
+            return None;
+        }
+        let path = path.strip_prefix('/')?;
+        let mut segments: Vec<String> = path.split('/').map(str::to_string).collect();
+        let rest = segments.last().is_some_and(|l| l == "*");
+        if rest {
+            segments.pop();
+        }
+        let ok = segments.iter().all(|seg| {
+            !seg.is_empty()
+                && seg != "*"
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '-' | '_' | '.' | ':'))
+        });
+        ok.then_some(Self {
+            method,
+            segments,
+            rest,
+        })
+    }
+
+    /// Whether a request of `method` on `path` (below the API version, the
+    /// query ignored) matches.
+    pub fn matches(&self, method: &str, path: &str) -> bool {
+        if self
+            .method
+            .as_deref()
+            .is_some_and(|m| !m.eq_ignore_ascii_case(method))
+        {
+            return false;
+        }
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let got: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if got.len() < self.segments.len() || (!self.rest && got.len() != self.segments.len()) {
+            return false;
+        }
+        self.segments
+            .iter()
+            .zip(&got)
+            .all(|(want, got)| want.starts_with(':') || want == got)
+    }
+}
+
 /// The kinds whose routes the host knows.
 pub(super) fn routable(kind: api::EventKind) -> bool {
     use api::EventKind as K;
@@ -132,7 +204,10 @@ impl Runtime {
         };
         let mut body = req.body.clone();
         for idx in 0..self.plugins.len() {
-            if !self.http_filters(idx, kind) || !visible(body.as_ref()) || !self.take_http_call(idx)
+            if !self.http_filters(idx, kind)
+                || !self.routes_match(idx, req)
+                || !visible(body.as_ref())
+                || !self.take_http_call(idx)
             {
                 continue;
             }
@@ -171,7 +246,10 @@ impl Runtime {
         };
         let mut body = body;
         for idx in 0..self.plugins.len() {
-            if !self.http_filters(idx, kind) || !visible(body.as_ref()) || !self.take_http_call(idx)
+            if !self.http_filters(idx, kind)
+                || !self.routes_match(idx, req)
+                || !visible(body.as_ref())
+                || !self.take_http_call(idx)
             {
                 continue;
             }
@@ -212,6 +290,13 @@ impl Runtime {
             && p.hooks.http.is_some()
             && st.http_intercepts.contains(&(kind as u8))
             && st.grants.has(super::convert::kind_capability(kind))
+    }
+
+    /// Whether `req` is on one of the routes plugin `idx` narrowed its
+    /// `http-filter` to, if it narrowed it.
+    fn routes_match(&self, idx: usize, req: &RestRequest) -> bool {
+        let routes = &self.plugins[idx].store.data().http_routes;
+        routes.is_empty() || routes.iter().any(|r| r.matches(&req.method, &req.path))
     }
 
     /// Count one `http-filter` call against plugin `idx`'s rate.
@@ -322,5 +407,27 @@ mod tests {
         assert!(!acceptable(&big));
         assert!(visible(None));
         assert!(!visible(Some(&"a".repeat(MAX_BODY + 1))));
+    }
+
+    #[test]
+    fn route_patterns_match_method_segments_and_rest() {
+        let p = RoutePattern::parse("GET /users/:id/profile").unwrap();
+        assert!(p.matches("GET", "/users/42/profile?with_mutual_guilds=true"));
+        assert!(p.matches("get", "/users/42/profile"));
+        assert!(!p.matches("PATCH", "/users/42/profile"));
+        assert!(!p.matches("GET", "/users/42/profile/extra"));
+        let any = RoutePattern::parse("/channels/:c/messages/*").unwrap();
+        assert!(any.matches("POST", "/channels/1/messages"));
+        assert!(any.matches("DELETE", "/channels/1/messages/2/reactions/x/@me"));
+        assert!(!any.matches("GET", "/channels/1/pins"));
+        for bad in [
+            "users/1",
+            "FETCH /users",
+            "/users//profile",
+            "/a/*/b",
+            "/a b",
+        ] {
+            assert_eq!(RoutePattern::parse(bad), None, "{bad}");
+        }
     }
 }
