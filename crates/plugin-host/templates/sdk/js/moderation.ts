@@ -3,7 +3,7 @@
 // like `rekindle/actions`. Each call needs the Discord permission for it,
 // and the host asks the user to confirm.
 //
-//   moderation.timeout(guild, user, Date.now() + 600_000, 'spam');
+//   moderation.timeout(guild, user, time.snowflakeMs(message.id) + 600_000, 'spam');
 
 import * as rawImport from 'rekindle:plugin/moderation@0.14.0';
 import { call, optU64, u64, type Id, wit } from 'rekindle';
