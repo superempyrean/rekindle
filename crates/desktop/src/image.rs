@@ -1,26 +1,37 @@
 //! A read-only view of the client image, by virtual address.
 //!
-//! Everything the resolver does is reading the file the client's loader
-//! mapped: section bytes, `.pdata` function extents, and RIP-relative
-//! references. Nothing here calls into the client.
+//! Everything the resolver does is reading the image the client's loader
+//! mapped: section bytes, function extents (`.pdata`, `.eh_frame` or
+//! `LC_FUNCTION_STARTS`), and the addresses code forms. The image is a PE
+//! on Windows, an ELF on Linux and a Mach-O on macOS, with x86-64 or AArch64
+//! code; [`Image::abi`] says which calling convention its code follows.
+//! Nothing here calls into the client.
 
 use anyhow::{Context, Result, bail};
 use rekindle_sigmatch::short::PeImage;
+pub use rekindle_sigmatch::short::{Format, Machine};
+
+use crate::a64;
+use crate::flow::{self, Abi, Flow};
 
 /// The image as a file: sections plus the function table.
 pub struct Image<'a> {
     pe: PeImage<'a>,
     bytes: &'a [u8],
+    /// The address of RVA 0 in this view: the file's own base, or the live
+    /// module's for [`Image::mapped`] and [`Image::loaded`].
+    base: u64,
 }
 
 impl<'a> Image<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
         let pe = PeImage::parse(bytes).context("parse the client image")?;
-        Ok(Self { pe, bytes })
+        let base = pe.image_base;
+        Ok(Self { pe, bytes, base })
     }
 
-    /// An image in its mapped layout, such as a live module, whose RVA 0 is
-    /// at `base`. Its addresses are the live ones.
+    /// A PE in its mapped layout, such as a live module, whose RVA 0 is at
+    /// `base`. Its addresses are the live ones.
     pub fn mapped(bytes: &'a [u8], base: u64) -> Result<Self> {
         let mut pe = PeImage::parse(bytes).context("parse the mapped image")?;
         pe.image_base = base;
@@ -46,24 +57,60 @@ impl<'a> Image<'a> {
             .collect();
         pe.functions.sort_unstable();
         pe.functions.dedup();
-        Ok(Self { pe, bytes })
+        Ok(Self { pe, bytes, base })
+    }
+
+    /// The file of a module loaded with its RVA 0 at `base`: an ELF or a
+    /// Mach-O, whose section table and function extents the loader leaves
+    /// out of memory. Reads come from the file, addresses are the live
+    /// ones, and a pointer is the one the loader writes ([`Image::qword`]).
+    pub fn loaded(file: &'a [u8], base: u64) -> Result<Self> {
+        let pe = PeImage::parse(file).context("parse the client image")?;
+        Ok(Self {
+            pe,
+            bytes: file,
+            base,
+        })
     }
 
     #[must_use]
     pub fn base(&self) -> u64 {
-        self.pe.image_base
+        self.base
     }
 
     #[must_use]
     pub fn entry(&self, rva: u32) -> u64 {
-        self.pe.image_base + u64::from(rva)
+        self.base + u64::from(rva)
+    }
+
+    #[must_use]
+    pub fn format(&self) -> Format {
+        self.pe.format
+    }
+
+    #[must_use]
+    pub fn machine(&self) -> Machine {
+        self.pe.machine
+    }
+
+    /// The calling convention of the image's code.
+    #[must_use]
+    pub fn abi(&self) -> Abi {
+        match (self.pe.machine, self.pe.format) {
+            (Machine::Aarch64, _) => Abi::Aapcs64,
+            (Machine::X86_64, Format::Pe) => Abi::Win64,
+            (Machine::X86_64, _) => Abi::SysV,
+        }
+    }
+
+    fn rva(&self, va: u64) -> Option<u32> {
+        u32::try_from(va.checked_sub(self.base)?).ok()
     }
 
     /// The bytes at a virtual address, if the whole range is mapped.
     #[must_use]
     pub fn read(&self, va: u64, len: usize) -> Option<&'a [u8]> {
-        let rva = u32::try_from(va.checked_sub(self.pe.image_base)?).ok()?;
-        let off = self.pe.rva_to_offset(rva)?;
+        let off = self.pe.rva_to_offset(self.rva(va)?)?;
         self.bytes.get(off..off + len)
     }
 
@@ -71,19 +118,15 @@ impl<'a> Image<'a> {
     /// addresses.
     #[must_use]
     pub fn function(&self, va: u64) -> Option<(u64, u64)> {
-        let rva = u32::try_from(va.checked_sub(self.pe.image_base)?).ok()?;
+        let rva = self.rva(va)?;
         let index = self
             .pe
             .functions
             .binary_search_by(|(start, _)| start.cmp(&rva))
             .unwrap_or_else(|i| i.saturating_sub(1));
         let &(start, end) = self.pe.functions.get(index)?;
-        (start <= rva && rva < end).then(|| {
-            (
-                self.pe.image_base + u64::from(start),
-                self.pe.image_base + u64::from(end),
-            )
-        })
+        (start <= rva && rva < end)
+            .then(|| (self.base + u64::from(start), self.base + u64::from(end)))
     }
 
     /// The function extent containing `va`, or an error naming it.
@@ -92,36 +135,67 @@ impl<'a> Image<'a> {
             .with_context(|| format!("{what} at {va:#x} is outside the function table"))
     }
 
-    /// The executable sections, as `(start, end)` virtual addresses.
+    /// What the function starting at `start` does with its registers.
     #[must_use]
-    pub fn text(&self) -> Vec<(u64, u64)> {
+    pub fn flow(&self, start: u64) -> Option<Flow> {
+        let (start, end) = self.function(start)?;
+        let code = self.read(start, usize::try_from(end - start).ok()?)?;
+        Some(flow::read(self.abi(), code, start))
+    }
+
+    fn extents(
+        &self,
+        keep: impl Fn(&rekindle_sigmatch::short::Section) -> bool,
+    ) -> Vec<(u64, u64)> {
         self.pe
             .sections
             .iter()
-            .filter(|s| s.executable)
+            .filter(|s| keep(s))
             .map(|s| {
-                (
-                    self.pe.image_base + u64::from(s.rva),
-                    self.pe.image_base + u64::from(s.rva) + u64::from(s.virtual_size),
-                )
+                let start = self.base + u64::from(s.rva);
+                (start, start + u64::from(s.virtual_size))
             })
             .collect()
+    }
+
+    /// The executable sections, as `(start, end)` virtual addresses.
+    #[must_use]
+    pub fn text(&self) -> Vec<(u64, u64)> {
+        self.extents(|s| s.executable)
     }
 
     /// The non-executable, initialized data sections.
     #[must_use]
     pub fn data(&self) -> Vec<(u64, u64)> {
+        self.extents(|s| !s.executable && s.name != ".reloc" && s.virtual_size > 0)
+    }
+
+    fn section_at(&self, va: u64) -> Option<&rekindle_sigmatch::short::Section> {
+        let rva = self.rva(va)?;
         self.pe
             .sections
             .iter()
-            .filter(|s| !s.executable && s.name != ".reloc" && s.virtual_size > 0)
-            .map(|s| {
-                (
-                    self.pe.image_base + u64::from(s.rva),
-                    self.pe.image_base + u64::from(s.rva) + u64::from(s.virtual_size),
-                )
-            })
-            .collect()
+            .find(|s| s.rva <= rva && rva < s.rva + s.virtual_size)
+    }
+
+    /// Whether `va` is in an executable section.
+    #[must_use]
+    pub fn is_code(&self, va: u64) -> bool {
+        self.section_at(va).is_some_and(|s| s.executable)
+    }
+
+    /// Whether `va` is in data that is read-only once loaded: `.rdata`,
+    /// `.rodata` and `.data.rel.ro`, `__TEXT,__const` and `__DATA_CONST`.
+    #[must_use]
+    pub fn is_constant(&self, va: u64) -> bool {
+        self.section_at(va)
+            .is_some_and(|s| !s.executable && !s.writable)
+    }
+
+    /// Whether `va` is in data the client writes: `.data`, `__DATA`.
+    #[must_use]
+    pub fn is_writable(&self, va: u64) -> bool {
+        self.section_at(va).is_some_and(|s| s.writable)
     }
 
     /// Every VA where `needle` starts in an initialized section.
@@ -139,13 +213,57 @@ impl<'a> Image<'a> {
             };
             let mut pos = 0;
             while let Some(at) = find_from(bytes, needle, pos) {
-                out.push(self.pe.image_base + u64::from(section.rva) + at as u64);
+                out.push(self.base + u64::from(section.rva) + at as u64);
                 pos = at + 1;
             }
         }
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The functions that pass `text` as a `&str`: its address and its
+    /// length as consecutive arguments of a call, or stored side by side.
+    ///
+    /// A Rust string literal carries no NUL, and the linker packs literals
+    /// end to end and merges one that ends another into it, so the bytes
+    /// alone don't say where a literal starts or ends. The address and the
+    /// length the code passes do.
+    #[must_use]
+    pub fn str_users(&self, text: &[u8]) -> Vec<u64> {
+        let Ok(len) = u64::try_from(text.len()) else {
+            return Vec::new();
+        };
+        let places = self.find(text);
+        let mut functions: Vec<u64> = self
+            .leas_into(&places)
+            .into_iter()
+            .filter_map(|(site, _)| Some(self.function(site)?.0))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        functions.retain(|&f| {
+            let Some(flow) = self.flow(f) else {
+                return false;
+            };
+            let is_text =
+                |v: flow::Value| v.addr().is_some_and(|a| places.binary_search(&a).is_ok());
+            let as_arg = flow.calls.iter().any(|c| {
+                c.args
+                    .windows(2)
+                    .any(|w| is_text(w[0]) && w[1] == flow::Value::Imm(len))
+            });
+            as_arg
+                || flow.stores.iter().any(|s| {
+                    is_text(s.value)
+                        && flow.stores.iter().any(|l| {
+                            l.base == s.base
+                                && l.disp == s.disp + 8
+                                && l.value == flow::Value::Imm(len)
+                        })
+                })
+        });
+        functions
     }
 
     /// A NUL-terminated UTF-8 string at `va`, if printable.
@@ -159,50 +277,42 @@ impl<'a> Image<'a> {
             .then_some(text)
     }
 
-    /// Every `lea r64, [rip + disp]` in executable code whose target lies in
-    /// `[lo, hi)`. The eight REX.W LEA encodings are scanned directly; each
-    /// is exactly seven bytes.
+    /// Every instruction in executable code that forms an address in
+    /// `[lo, hi)`: on x86-64 a `lea r64, [rip + disp]` (the eight REX.W
+    /// encodings, scanned directly; each is seven bytes), on AArch64 an
+    /// `adr`, or the `add` that completes an `adrp`.
     #[must_use]
     pub fn leas_to(&self, lo: u64, hi: u64) -> Vec<u64> {
-        const MODRM: [u8; 8] = [0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d];
-        let mut out = Vec::new();
-        for (start, end) in self.text() {
-            let len = (end - start) as usize;
-            let Some(code) = self.read(start, len) else {
-                continue;
-            };
-            let mut at = 0;
-            while at + 7 <= code.len() {
-                if (code[at] == 0x48 || code[at] == 0x4c)
-                    && code[at + 1] == 0x8d
-                    && MODRM.contains(&code[at + 2])
-                {
-                    let disp = i32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap());
-                    let target = (start + at as u64 + 7).wrapping_add_signed(i64::from(disp));
-                    if (lo..hi).contains(&target) {
-                        out.push(start + at as u64);
-                    }
-                }
-                at += 1;
-            }
-        }
+        let mut out: Vec<u64> = self
+            .addresses(|t| (lo..hi).contains(&t))
+            .into_iter()
+            .map(|(site, _)| site)
+            .collect();
         out.sort_unstable();
         out
     }
 
-    /// Every `lea r64, [rip + disp]` whose target is one of `targets`, as
-    /// `(lea, target)`, from one pass over the code.
+    /// Every instruction that forms one of `targets` ([`Image::leas_to`]'s),
+    /// as `(site, target)`, from one pass over the code.
     #[must_use]
     pub fn leas_into(&self, targets: &[u64]) -> Vec<(u64, u64)> {
-        const MODRM: [u8; 8] = [0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d];
         let mut sorted = targets.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
+        self.addresses(|t| sorted.binary_search(&t).is_ok())
+    }
+
+    fn addresses(&self, keep: impl Fn(u64) -> bool) -> Vec<(u64, u64)> {
+        const MODRM: [u8; 8] = [0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d];
         let mut out = Vec::new();
         for (start, end) in self.text() {
             let Some(code) = self.read(start, (end - start) as usize) else {
                 continue;
             };
+            if self.pe.machine == Machine::Aarch64 {
+                a64_addresses(code, start, &keep, &mut out);
+                continue;
+            }
             for at in 0..code.len().saturating_sub(6) {
                 if (code[at] == 0x48 || code[at] == 0x4c)
                     && code[at + 1] == 0x8d
@@ -210,7 +320,7 @@ impl<'a> Image<'a> {
                 {
                     let disp = i32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap());
                     let target = (start + at as u64 + 7).wrapping_add_signed(i64::from(disp));
-                    if sorted.binary_search(&target).is_ok() {
+                    if keep(target) {
                         out.push((start + at as u64, target));
                     }
                 }
@@ -219,8 +329,8 @@ impl<'a> Image<'a> {
         out
     }
 
-    /// Every direct `call rel32` to one of `targets`, as `(site, target)`,
-    /// from one pass over the code.
+    /// Every direct call (`call rel32`, `bl`) to one of `targets`, as
+    /// `(site, target)`, from one pass over the code.
     #[must_use]
     pub fn calls_into(&self, targets: &[u64]) -> Vec<(u64, u64)> {
         let mut sorted = targets.to_vec();
@@ -231,6 +341,16 @@ impl<'a> Image<'a> {
             let Some(code) = self.read(start, (end - start) as usize) else {
                 continue;
             };
+            if self.pe.machine == Machine::Aarch64 {
+                for (pc, insn) in a64::instructions(code, start) {
+                    if let a64::Insn::Bl { target } = insn
+                        && sorted.binary_search(&target).is_ok()
+                    {
+                        out.push((pc, target));
+                    }
+                }
+                continue;
+            }
             for at in 0..code.len().saturating_sub(4) {
                 if code[at] != 0xe8 {
                     continue;
@@ -245,10 +365,24 @@ impl<'a> Image<'a> {
         out
     }
 
-    /// A qword at `va`.
+    /// A pointer-sized value at `va`, as the client sees it once loaded:
+    /// a slot an ELF's relocation or a Mach-O's chained fixup fills reads
+    /// as the pointer written there, and a stored pointer moves with the
+    /// module.
     #[must_use]
     pub fn qword(&self, va: u64) -> Option<u64> {
-        Some(u64::from_le_bytes(self.read(va, 8)?.try_into().ok()?))
+        if let Some(target) = self.rva(va).and_then(|rva| self.pe.loaded_pointer(rva)) {
+            return Some(self.base + u64::from(target));
+        }
+        let raw = u64::from_le_bytes(self.read(va, 8)?.try_into().ok()?);
+        let file_base = self.pe.image_base;
+        if self.base != file_base
+            && let Some(rva) = raw.checked_sub(file_base)
+            && self.pe.rva_to_offset(u32::try_from(rva).ok()?).is_some()
+        {
+            return Some(self.base + rva);
+        }
+        Some(raw)
     }
 
     /// A u32 at `va`.
@@ -260,31 +394,83 @@ impl<'a> Image<'a> {
     /// The section name containing `va`, for reports.
     #[must_use]
     pub fn section(&self, va: u64) -> Option<&str> {
-        let rva = u32::try_from(va.checked_sub(self.pe.image_base)?).ok()?;
-        self.pe
-            .sections
-            .iter()
-            .find(|s| s.rva <= rva && rva < s.rva + s.virtual_size)
-            .map(|s| s.name.as_str())
+        self.section_at(va).map(|s| s.name.as_str())
     }
 
     /// The `(data_va, end_va)` extents of an aligned pointer table in a data
-    /// section: every qword in `[start, end)` that points into executable
+    /// section: every pointer in `[start, end)` that points into executable
     /// code.
     pub fn data_pointers(&self, start: u64, end: u64) -> Result<Vec<(u64, u64)>> {
         let len = usize::try_from(end - start).context("table too large")?;
-        let bytes = self
-            .read(start, len)
+        self.read(start, len)
             .with_context(|| format!("table {start:#x}..{end:#x} is not mapped"))?;
         let text = self.text();
         let mut out = Vec::new();
-        for (i, chunk) in bytes.chunks_exact(8).enumerate() {
-            let value = u64::from_le_bytes(chunk.try_into().unwrap());
+        for slot in (start..end).step_by(8) {
+            let Some(value) = self.qword(slot) else {
+                continue;
+            };
             if text.iter().any(|&(lo, hi)| (lo..hi).contains(&value)) {
-                out.push((start + i as u64 * 8, value));
+                out.push((slot, value));
             }
         }
         Ok(out)
+    }
+}
+
+/// How many instructions after an `adrp` an `add` on its register still
+/// completes the address.
+const PAGE_REACH: usize = 32;
+
+/// The addresses AArch64 code forms: `adr`, and `adrp` completed by an `add`
+/// on the same register, reported at the `add`.
+fn a64_addresses(code: &[u8], start: u64, keep: &impl Fn(u64) -> bool, out: &mut Vec<(u64, u64)>) {
+    // Register -> (page, instructions since the adrp).
+    let mut pages: [Option<(u64, usize)>; 32] = [None; 32];
+    for (pc, insn) in a64::instructions(code, start) {
+        for page in pages.iter_mut().flatten() {
+            page.1 += 1;
+        }
+        for page in &mut pages {
+            if page.is_some_and(|(_, age)| age > PAGE_REACH) {
+                *page = None;
+            }
+        }
+        match insn {
+            a64::Insn::Adrp { rd, page } => pages[usize::from(rd)] = Some((page, 0)),
+            a64::Insn::Adr { target, rd } => {
+                pages[usize::from(rd)] = None;
+                if keep(target) {
+                    out.push((pc, target));
+                }
+            }
+            a64::Insn::AddImm { rd, rn, imm } => {
+                let from = pages.get(usize::from(rn)).copied().flatten();
+                if let Some(slot) = pages.get_mut(usize::from(rd)) {
+                    *slot = None;
+                }
+                if let Some((page, _)) = from {
+                    let target = page.wrapping_add_signed(imm);
+                    if keep(target) {
+                        out.push((pc, target));
+                    }
+                }
+            }
+            a64::Insn::Bl { .. } | a64::Insn::Blr { .. } | a64::Insn::Ret | a64::Insn::B { .. } => {
+                pages = [None; 32];
+            }
+            a64::Insn::Load { rt, .. } | a64::Insn::MovImm { rd: rt, .. } => {
+                if let Some(slot) = pages.get_mut(usize::from(rt)) {
+                    *slot = None;
+                }
+            }
+            a64::Insn::Other { writes } => {
+                for r in writes.into_iter().flatten() {
+                    pages[usize::from(r)] = None;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -318,5 +504,19 @@ mod tests {
         assert_eq!(find_from(hay, b"abc", 0), Some(0));
         assert_eq!(find_from(hay, b"abc", 1), Some(3));
         assert_eq!(find_from(hay, b"zzz", 0), None);
+    }
+
+    #[test]
+    fn an_adrp_and_its_add_form_one_address() {
+        let words = [
+            0x9000_0001u32, // adrp x1, page of 0x1000
+            0xaa00_03e2,    // mov x2, x0
+            0x9104_0021,    // add x1, x1, #0x100
+            0x1000_0003,    // adr x3, #0
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut out = Vec::new();
+        a64_addresses(&code, 0x1000, &|_| true, &mut out);
+        assert_eq!(out, vec![(0x1008, 0x1100), (0x100c, 0x100c)]);
     }
 }

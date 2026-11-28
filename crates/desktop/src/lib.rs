@@ -10,6 +10,7 @@
 //! [`symbols::Symbols::resolve`] is the entry point; `rekindle-desktop check`
 //! runs it on a build and fails loudly when a shape changed.
 
+pub mod a64;
 pub mod activity;
 pub mod assets;
 pub mod components;
@@ -18,6 +19,7 @@ pub mod cursor;
 pub mod debug;
 pub mod div;
 pub mod field;
+pub mod flow;
 pub mod fonts;
 pub mod gate;
 pub mod idle;
@@ -40,6 +42,7 @@ pub mod toolbar;
 
 pub use debug::StyleOffsets;
 pub use div::Div;
+pub use flow::{Abi, Flow, Value};
 pub use image::Image;
 pub use menu::{Builder, Label, Menu, Target};
 pub use native::{Written, write_style};

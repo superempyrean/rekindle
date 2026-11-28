@@ -34,6 +34,10 @@ pub struct Section {
     pub raw_offset: u32,
     pub raw_size: u32,
     pub executable: bool,
+    /// Writable once loaded: a PE's `.data`, an ELF's `.data` (not
+    /// `.data.rel.ro`), a Mach-O's `__DATA` (not `__DATA_CONST`). The two
+    /// exceptions are made read-only once their pointers are written.
+    pub writable: bool,
 }
 
 /// A PE32+ image, an x86-64 or AArch64 ELF image, or an x86-64 or AArch64
@@ -196,6 +200,7 @@ impl<'a> PeImage<'a> {
                 raw_size: u32_at(bytes, sh + 16).ok_or_else(bad)?,
                 raw_offset: u32_at(bytes, sh + 20).ok_or_else(bad)?,
                 executable: characteristics & 0x2000_0000 != 0,
+                writable: characteristics & 0x8000_0000 != 0,
             });
             sh += 40;
         }
@@ -254,6 +259,11 @@ impl<'a> PeImage<'a> {
                 raw_offset: u32::try_from(raw_offset)?,
                 raw_size: u32::try_from(raw_size)?,
                 executable: s.kind() == SectionKind::Text,
+                // `.data.rel.ro` is writable only until the loader has
+                // applied its relocations.
+                writable: matches!(s.flags(), object::SectionFlags::Elf { sh_flags, .. }
+                    if sh_flags.0 & object::elf::SHF_WRITE.0 != 0)
+                    && !s.name().unwrap_or_default().starts_with(".data.rel.ro"),
             });
         }
         let mut functions = Vec::new();
@@ -323,6 +333,7 @@ impl<'a> PeImage<'a> {
                 raw_offset: u32::try_from(raw_offset)?,
                 raw_size: u32::try_from(raw_size)?,
                 executable: s.kind() == SectionKind::Text,
+                writable: s.segment_name().ok().flatten() == Some("__DATA"),
             });
         }
         let starts = function_starts(bytes).unwrap_or_default();

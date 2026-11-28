@@ -20,14 +20,20 @@
 //! the first field (`text`, at offset 0), or one the code reached with
 //! `add rsi, 0x18` first, as `EdgesRefinement::fmt` does for `left`.
 //!
+//! The code is read with [`crate::flow`], which names each argument by
+//! where it came from, so the same scan reads the Linux and macOS builds:
+//! there the name is in `rsi` and the field in `rcx` (System V), or in `x1`
+//! and `x3` (AArch64).
+//!
 //! Nested structs (`text`, `padding`, `gap`, ...) have their own derived
 //! `Debug::fmt`, reached through the field's `&dyn Debug` vtable at `+0x18`.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
 
+use crate::flow::{Flow, Value};
 use crate::image::Image;
 
 /// A style field's byte offset, keyed by the name its `Debug::fmt` prints.
@@ -116,34 +122,25 @@ fn width(name: &str) -> usize {
 
 /// Decode the offsets from the image's own `StyleRefinement` Debug impl.
 pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
-    let names: Vec<u64> = image
-        .find(b"StyleRefinement")
-        .into_iter()
-        .filter(|&va| standalone(image, va))
-        .collect();
-    if names.is_empty() {
-        bail!("no standalone \"StyleRefinement\" string in the image");
+    let users = image.str_users(b"StyleRefinement");
+    if users.is_empty() {
+        bail!("no function passes the string \"StyleRefinement\"");
     }
     let mut found = Vec::new();
-    for name in names {
-        for lea in image.leas_to(name, name + 1) {
-            let Some((start, end)) = image.function(lea) else {
-                continue;
-            };
-            let fields = scan(image, start, end, 1);
-            if std::env::var_os("REKINDLE_DEBUG_RESOLVE").is_some() {
-                eprintln!(
-                    "debug: StyleRefinement xref {lea:#x} in {start:#x}..{end:#x}: {} field(s) {:?}",
-                    fields.len(),
-                    fields.keys().collect::<Vec<_>>()
-                );
-            }
-            if fields.contains_key("background")
-                && fields.contains_key("padding")
-                && fields.contains_key("gap")
-            {
-                found.push(fields);
-            }
+    for start in users {
+        let fields = scan(image, start, 1);
+        if std::env::var_os("REKINDLE_DEBUG_RESOLVE").is_some() {
+            eprintln!(
+                "debug: StyleRefinement in {start:#x}: {} field(s) {:?}",
+                fields.len(),
+                fields.keys().collect::<Vec<_>>()
+            );
+        }
+        if fields.contains_key("background")
+            && fields.contains_key("padding")
+            && fields.contains_key("gap")
+        {
+            found.push(fields);
         }
     }
     let fields = match found.as_slice() {
@@ -166,11 +163,11 @@ pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
         let Some(fmt) = image.qword(vtable as u64 + 0x18) else {
             continue;
         };
-        let Some((start, end)) = image.function(fmt) else {
+        let Some((start, _)) = image.function(fmt) else {
             continue;
         };
         let base = all.get(&key).copied().unwrap_or(0);
-        let inner = scan(image, start, end, 0);
+        let inner = scan(image, start, 0);
         for (name, offset) in inner {
             if name.starts_with('@') {
                 continue;
@@ -200,12 +197,6 @@ pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
         fields: all,
         size: max.next_multiple_of(8),
     })
-}
-
-fn standalone(image: &Image<'_>, va: u64) -> bool {
-    let prev = image.read(va.wrapping_sub(1), 1).map_or(0, |b| b[0]);
-    let after = image.read(va + 15, 1).map_or(0, |b| b[0]);
-    !prev.is_ascii_alphanumeric() && prev != b'_' && after == 0
 }
 
 /// How `box_shadow`, an `Option<Vec<BoxShadow>>`, is stored, from its
@@ -262,121 +253,55 @@ fn box_shadow_encoding(image: &Image<'_>, vtable: u64) -> Option<(u64, usize)> {
 }
 
 /// Scan one `Debug::fmt` for `name -> offset` and `@name -> vtable`.
-fn scan(image: &Image<'_>, start: u64, end: u64, depth: u8) -> BTreeMap<String, usize> {
-    let len = usize::try_from(end.saturating_sub(start)).unwrap_or(0);
-    let Some(code) = image.read(start, len) else {
+fn scan(image: &Image<'_>, start: u64, depth: u8) -> BTreeMap<String, usize> {
+    let Some(flow) = image.flow(start) else {
         return BTreeMap::new();
     };
-    scan_code(code, start, depth, |va, len| image.read(va, len))
+    scan_flow(&flow, depth, |va, len| image.read(va, len))
 }
 
-/// [`scan`] over `code` at `start`, reading field names with `read`.
-fn scan_code<'a>(
-    code: &[u8],
-    start: u64,
+/// [`scan`] over `flow`, reading field names with `read`. Each field is a
+/// call of `DebugStruct::field(&mut builder, name, len, &self.field,
+/// vtable)`: the name an address the code formed, its length a constant,
+/// the field the function's own first argument plus the field's offset.
+fn scan_flow<'a>(
+    flow: &Flow,
     depth: u8,
     read: impl Fn(u64, usize) -> Option<&'a [u8]>,
 ) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut insn = Instruction::default();
-    let mut name: Option<(u64, usize)> = None;
-    let mut value: Option<usize> = None;
-    let mut vtable: Option<u64> = None;
-    // The register holding `self` (`mov rsi, rcx` at entry), and how far the
-    // code has moved it in the current block.
-    let mut this: Option<Register> = None;
-    let mut moved = 0usize;
-    while decoder.can_decode() {
-        decoder.decode_out(&mut insn);
-        match insn.mnemonic() {
-            iced_x86::Mnemonic::Lea => {
-                if insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Memory
-                    && insn.memory_base() == Register::RIP
-                {
-                    let target = insn.ip_rel_memory_address();
-                    if insn.op0_register() == Register::RDX
-                        && (insn.code() == Code::Lea_r64_m || insn.code() == Code::Lea_r32_m)
-                    {
-                        name = Some((target, 0));
-                    } else if insn.op0_register() == Register::RAX {
-                        vtable = Some(target);
-                    }
-                } else if insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Memory
-                    && insn.op0_register() == Register::R9
-                {
-                    let base = insn.memory_base();
-                    if !matches!(
-                        base,
-                        Register::RSP | Register::RBP | Register::RIP | Register::None
-                    ) {
-                        let shift = if this == Some(base) { moved } else { 0 };
-                        value = Some(shift.wrapping_add(insn.memory_displacement64() as usize));
-                    }
-                }
-            }
-            // `self` moved forward to a field: `add rsi, 0x18` before the
-            // `mov r9, rsi` that passes it.
-            iced_x86::Mnemonic::Add
-                if this.is_some_and(|r| insn.op0_register() == r)
-                    && matches!(
-                        insn.op1_kind(),
-                        OpKind::Immediate8to64 | OpKind::Immediate32to64
-                    ) =>
-            {
-                moved = moved.wrapping_add(insn.immediate(1) as usize);
-            }
-            // The `add` belongs to one branch; the next block starts from `self`.
-            iced_x86::Mnemonic::Jmp | iced_x86::Mnemonic::Ret => moved = 0,
-            iced_x86::Mnemonic::Mov => {
-                if this.is_none()
-                    && insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Register
-                    && insn.op1_register() == Register::RCX
-                {
-                    this = Some(insn.op0_register());
-                }
-                // A field at `self`'s current offset is passed as
-                // `mov r9, rsi`, not a `lea`: the first field, or one the
-                // code moved `self` to.
-                if insn.op0_kind() == OpKind::Register
-                    && insn.op0_register() == Register::R9
-                    && insn.op1_kind() == OpKind::Register
-                    && this.is_some_and(|r| insn.op1_register() == r)
-                {
-                    value = Some(moved);
-                }
-                if insn.op0_kind() == OpKind::Register
-                    && insn.op0_register() == Register::R8D
-                    && insn.op1_kind() == OpKind::Immediate32
-                    && let Some((_, len)) = &mut name
-                {
-                    *len = insn.immediate32() as usize;
-                }
-            }
-            iced_x86::Mnemonic::Call => {
-                if let (Some((name_va, name_len)), Some(offset)) = (name, value)
-                    && (1..=64).contains(&name_len)
-                    && let Some(text) = read(name_va, name_len)
-                    && let Ok(text) = std::str::from_utf8(text)
-                    && text
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
-                {
-                    out.entry(text.to_string()).or_insert(offset);
-                    if depth > 0
-                        && let Some(vtable) = vtable
-                    {
-                        out.entry(format!("@{text}")).or_insert(vtable as usize);
-                    }
-                }
-                name = None;
-                value = None;
-                vtable = None;
-            }
-            _ => {}
+    let Some(Value::Entry(this, _)) = flow.entry_arg(0) else {
+        return out;
+    };
+    for call in &flow.calls {
+        let (Some(name_va), Some(name_len)) = (call.arg(1).addr(), call.arg(2).imm()) else {
+            continue;
+        };
+        let Value::Entry(base, offset) = call.arg(3) else {
+            continue;
+        };
+        let (Ok(offset), Ok(name_len)) = (usize::try_from(offset), usize::try_from(name_len))
+        else {
+            continue;
+        };
+        if base != this || !(1..=64).contains(&name_len) {
+            continue;
+        }
+        let Some(text) = read(name_va, name_len).and_then(|t| std::str::from_utf8(t).ok()) else {
+            continue;
+        };
+        if !text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+        {
+            continue;
+        }
+        out.entry(text.to_string()).or_insert(offset);
+        if depth > 0
+            && let Some(vtable) = call.arg(4).addr()
+        {
+            out.entry(format!("@{text}"))
+                .or_insert(usize::try_from(vtable).unwrap_or(0));
         }
     }
     out
@@ -385,6 +310,7 @@ fn scan_code<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::Abi;
 
     const START: u64 = 0x1000;
     const NAMES: u64 = 0x9000;
@@ -424,9 +350,20 @@ mod tests {
             self.code.extend_from_slice(&[0x48, 0x83, 0xc6, by]);
         }
 
-        /// `jmp` to the next instruction.
-        fn jmp(&mut self) {
-            self.code.extend_from_slice(&[0xeb, 0x00]);
+        /// `jne rel32`, to a target [`Asm::land`] sets.
+        fn branch(&mut self) -> usize {
+            self.code.extend_from_slice(&[0x0f, 0x85, 0, 0, 0, 0]);
+            self.code.len()
+        }
+
+        /// The branch that ends at `after` lands here.
+        fn land(&mut self, after: usize) {
+            let rel = u32::try_from(self.code.len() - after).unwrap();
+            self.code[after - 4..after].copy_from_slice(&rel.to_le_bytes());
+        }
+
+        fn ret(&mut self) {
+            self.code.push(0xc3);
         }
 
         /// `lea rdx, [rip + name]; mov r8d, len; call DebugStruct::field`
@@ -445,7 +382,8 @@ mod tests {
 
         fn scan(&self) -> BTreeMap<String, usize> {
             let names = self.names.as_slice();
-            scan_code(&self.code, START, 0, |va, len| {
+            let flow = crate::flow::read(Abi::Win64, &self.code, START);
+            scan_flow(&flow, 0, |va, len| {
                 let at = usize::try_from(va.checked_sub(NAMES)?).ok()?;
                 names.get(at..at + len)
             })
@@ -476,16 +414,19 @@ mod tests {
     #[test]
     fn a_moved_self_is_followed_within_its_block() {
         // `EdgesRefinement::fmt`: `left` is `add rsi, 0x18; mov r9, rsi`,
-        // and the block after a `jmp` starts from `self` again.
+        // and the block a branch before the `add` reaches starts from
+        // `self` again.
         let mut asm = Asm::new();
         asm.mov_self();
         asm.field("top");
         asm.lea_field(0x10);
         asm.field("bottom");
+        let branch = asm.branch();
         asm.add_self(0x18);
         asm.mov_self();
         asm.field("left");
-        asm.jmp();
+        asm.ret();
+        asm.land(branch);
         asm.mov_self();
         asm.field("first");
         let fields = asm.scan();
@@ -493,5 +434,43 @@ mod tests {
         assert_eq!(fields.get("bottom"), Some(&0x10));
         assert_eq!(fields.get("left"), Some(&0x18));
         assert_eq!(fields.get("first"), Some(&0));
+    }
+
+    /// One field, `background` at `0x150`, as each calling convention
+    /// passes it.
+    fn one_field(abi: Abi, code: &[u8]) -> BTreeMap<String, usize> {
+        let flow = crate::flow::read(abi, code, START);
+        scan_flow(&flow, 0, |va, len| {
+            (va == 0x2000 && len == 10).then_some(b"background".as_slice())
+        })
+    }
+
+    #[test]
+    fn system_v_passes_the_name_in_rsi_and_the_field_in_rcx() {
+        // mov rbx, rdi; lea rcx, [rbx + 0x150]; lea rsi, [rip + 0x2000];
+        // mov edx, 10; call
+        let mut code = vec![0x48, 0x89, 0xfb, 0x48, 0x8d, 0x8b, 0x50, 0x01, 0, 0];
+        let next = START + code.len() as u64 + 7;
+        code.extend_from_slice(&[0x48, 0x8d, 0x35]);
+        code.extend_from_slice(&u32::try_from(0x2000 - next).unwrap().to_le_bytes());
+        code.extend_from_slice(&[0xba, 10, 0, 0, 0, 0xe8, 0, 0, 0, 0]);
+        assert_eq!(one_field(Abi::SysV, &code).get("background"), Some(&0x150));
+    }
+
+    #[test]
+    fn aarch64_passes_the_name_in_x1_and_the_field_in_x3() {
+        let words = [
+            0xaa00_03f3u32, // mov x19, x0
+            0x9105_4263,    // add x3, x19, #0x150
+            0xb000_0001,    // adrp x1, 0x2000 (from 0x1008)
+            0x9100_0021,    // add x1, x1, #0
+            0x5280_0142,    // mov w2, #10
+            0x9400_0000,    // bl
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(
+            one_field(Abi::Aapcs64, &code).get("background"),
+            Some(&0x150)
+        );
     }
 }
