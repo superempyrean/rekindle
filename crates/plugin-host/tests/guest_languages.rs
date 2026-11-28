@@ -1024,6 +1024,13 @@ mod kaomoji_ts {
         h.type_into(SEARCH, "zzzzzz");
         assert!(faces(&h).is_empty());
         assert!(!select(&h, "text[text=No kaomoji found]").is_empty());
+
+        // A keystroke isn't a gesture, and filling the grid again takes
+        // more ops than one apply carries outside one, so the SDK sends them
+        // in parts.
+        h.type_into(SEARCH, "s");
+        assert!(faces(&h).len() >= 25, "{:?}", faces(&h));
+        assert!(!h.logged(LogLevel::Warn, "refused"), "{}", h.log_text());
     }
 
     #[test]
