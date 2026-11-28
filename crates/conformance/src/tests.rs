@@ -210,6 +210,19 @@ fn a_perfect_run_passes_and_each_kind_of_mistake_fails() {
     let r = check("phones", &wrong);
     assert!(r.failed.iter().any(|f| f.contains("want a Index")), "{r}");
 
+    // A root opened and closed on the way to another counts from its last
+    // opening.
+    let r = root_named("popout-2").unwrap();
+    let mut again = vec![
+        opened(&r),
+        Line::Closed {
+            root: r.name.clone(),
+        },
+    ];
+    again.extend(lines.iter().cloned());
+    let r = check("phones", &again);
+    assert!(r.ok(), "{r}");
+
     // A step the driver couldn't take is not run, not failed.
     let Line::Event { root, id, .. } = &lines[at] else {
         unreachable!()

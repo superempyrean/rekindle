@@ -845,10 +845,12 @@ fn received(lines: &[Line], root: &str) -> Vec<(String, String, Value)> {
 }
 
 fn check_root(r: &Root, lines: &[Line], report: &mut Report) {
-    let opened = lines
+    // A run may open a root more than once, such as a popout it passes on
+    // the way to another: what counts is from its last opening on.
+    let Some(from) = lines
         .iter()
-        .any(|l| matches!(l, Line::Opened { root, .. } if *root == r.name));
-    if !opened {
+        .rposition(|l| matches!(l, Line::Opened { root, .. } if *root == r.name))
+    else {
         match lines.iter().find_map(|l| match l {
             Line::Refused { root, error } if *root == r.name => Some(error),
             _ => None,
@@ -859,7 +861,8 @@ fn check_root(r: &Root, lines: &[Line], report: &mut Report) {
             None => report.not_run.push(format!("{}: never opened", r.name)),
         }
         return;
-    }
+    };
+    let lines = &lines[from..];
     let skipped = |s: &Step| {
         lines.iter().find_map(|l| match l {
             Line::Skipped {
