@@ -372,7 +372,9 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
 /// What `platform` draws of a theme's `radius-scale`.
 pub fn radius_scale_support(platform: Option<Platform>) -> (Support, &'static str) {
     match platform {
-        Some(Platform::Desktop | Platform::Preview) => (Support::Full, ""),
+        Some(Platform::Desktop | Platform::Preview | Platform::Android | Platform::Ios) => {
+            (Support::Full, "")
+        }
         _ => (
             Support::None,
             "Corner radii keep the client's sizes on this device.",

@@ -62,7 +62,7 @@ mod database;
 mod menus;
 mod player;
 mod runtime;
-mod sounds;
+pub(crate) mod sounds;
 mod theme;
 mod typing;
 
@@ -555,6 +555,7 @@ impl Panel {
             work.mounts
                 .extend(p.mounts.iter().filter(|m| menus::shown(m.root)).cloned());
             work.back.clone_from(&p.back);
+            work.radius_scale = p.radius_scale;
             let raw = p.raw.clone();
             work.mounts.extend(raw.mounts);
             work.cells.extend(raw.cells);

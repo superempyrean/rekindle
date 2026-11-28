@@ -114,18 +114,24 @@ mod imp {
             if class.is_null() {
                 return Err("no android.media.MediaPlayer".into());
             }
-            let m = |name: &std::ffi::CStr, sig: &std::ffi::CStr| method(env, class, name.as_ptr(), sig.as_ptr());
+            let m = |name: &std::ffi::CStr, sig: &std::ffi::CStr| {
+                method(env, class, name.as_ptr(), sig.as_ptr())
+            };
             let init = m(c"<init>", c"()V");
             let source = m(c"setDataSource", c"(Ljava/lang/String;)V");
             let prepare = m(c"prepare", c"()V");
             let start = m(c"start", c"()V");
             let release = m(c"release", c"()V");
-            if [init, source, prepare, start, release].iter().any(|p| p.is_null()) {
+            if [init, source, prepare, start, release]
+                .iter()
+                .any(|p| p.is_null())
+            {
                 return Err("MediaPlayer has no such method".into());
             }
             let p = new_object(env, class, init, std::ptr::null());
             threw("<init>")?;
-            let path = CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+            let path =
+                CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
             let s = string(env, path.as_ptr());
             call_void(env, p, source, [s as u64].as_ptr());
             threw("setDataSource")?;
@@ -133,7 +139,9 @@ mod imp {
             threw("prepare")?;
             call_void(env, p, start, std::ptr::null());
             threw("start")?;
-            let mut keep = PLAYERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut keep = PLAYERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             keep.push(global(env, p) as usize);
             while keep.len() > super::KEEP {
                 let old = keep.remove(0) as Ptr;
@@ -175,7 +183,8 @@ mod imp {
                 c"/System/Library/Frameworks/AVFoundation.framework/AVFoundation".as_ptr(),
                 2,
             );
-            let send0: unsafe extern "C" fn(Id, Sel) -> Id = std::mem::transmute(objc_msgSend as *const ());
+            let send0: unsafe extern "C" fn(Id, Sel) -> Id =
+                std::mem::transmute(objc_msgSend as *const ());
             let send1: unsafe extern "C" fn(Id, Sel, *const c_void) -> Id =
                 std::mem::transmute(objc_msgSend as *const ());
             let send2: unsafe extern "C" fn(Id, Sel, Id, *mut Id) -> Id =
@@ -184,7 +193,8 @@ mod imp {
             if class.is_null() {
                 return Err("no AVAudioPlayer".into());
             }
-            let path = CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+            let path =
+                CString::new(file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
             let s = send1(
                 objc_getClass(c"NSString".as_ptr()),
                 sel(c"stringWithUTF8String:"),
@@ -203,7 +213,9 @@ mod imp {
             }
             send0(p, sel(c"prepareToPlay"));
             send0(p, sel(c"play"));
-            let mut keep = PLAYERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut keep = PLAYERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             keep.push(p as usize);
             while keep.len() > super::KEEP {
                 send0(keep.remove(0) as Id, sel(c"release"));

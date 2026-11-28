@@ -62,7 +62,7 @@ fn of_rule(r: &StyleRule) -> Style {
             color: argb(s.color),
         }),
         opacity: p.opacity,
-        color: None,
+        color: p.color.map(argb),
         hidden: p.hidden,
     }
 }
@@ -74,6 +74,7 @@ fn merge(base: &mut Style, over: Style) {
     base.radius = over.radius.or(base.radius);
     base.shadow = over.shadow.or(base.shadow);
     base.opacity = over.opacity.or(base.opacity);
+    base.color = over.color.or(base.color);
     base.hidden |= over.hidden;
 }
 
@@ -226,7 +227,21 @@ pub(crate) fn data_uri(bytes: &[u8]) -> String {
     let mime = match bytes {
         [0x89, b'P', b'N', b'G', ..] => "image/png",
         [0xff, 0xd8, ..] => "image/jpeg",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
         [b'G', b'I', b'F', ..] => "image/gif",
         _ if bytes.trim_ascii_start().starts_with(b"<") => "image/svg+xml",
         _ => "application/octet-stream",
@@ -281,6 +296,88 @@ pub(crate) fn background(
     dim: f32,
 ) -> rekindle_wire_inject::Mount {
     style::backdrop(under.clone(), BACKDROP_IDS, uri, fit, dim)
+}
+
+/// What the themes' files make on the phone: the background's mount, the
+/// icon rules, and the sound pack, kept while the files stay the same.
+#[derive(Default)]
+pub(crate) struct Drawn {
+    key: Vec<(usize, usize)>,
+    pub(crate) mounts: Vec<rekindle_wire_inject::Mount>,
+    pub(crate) rows: Vec<RowRule>,
+}
+
+/// The themes' files (`assets`, as the Driver holds them) as mounts and
+/// rules on the nodes `map` finds, and the sound pack written under `dir`.
+/// A later theme's background, icon or sound wins.
+pub(crate) fn assets(
+    assets: &[(String, rekindle_plugin_host::model::assets::ThemeAssets)],
+    map: &BTreeMap<String, Selector>,
+    dir: &std::path::Path,
+    drawn: &mut Drawn,
+    set_sounds: impl FnOnce(BTreeMap<String, std::path::PathBuf>),
+) {
+    use rekindle_plugin_host::model::assets::{Fit, Under};
+    let key: Vec<(usize, usize)> = assets
+        .iter()
+        .flat_map(|(_, a)| {
+            a.background
+                .iter()
+                .filter_map(|b| b.image.as_ref())
+                .chain(a.icons.values())
+                .chain(a.sounds.values())
+                .map(|f| (f.as_ptr() as usize, f.len()))
+        })
+        .collect();
+    if key == drawn.key {
+        return;
+    }
+    drawn.key = key;
+    drawn.mounts.clear();
+    drawn.rows.clear();
+    let mut icons = BTreeMap::new();
+    let mut sounds = BTreeMap::new();
+    let mut background = None;
+    for (plugin, a) in assets {
+        if a.background.as_ref().is_some_and(|b| b.image.is_some()) {
+            background = a.background.clone();
+        }
+        icons.extend(a.icons.iter().map(|(k, v)| (k.clone(), v.clone())));
+        for (name, bytes) in &a.sounds {
+            let ext = match &bytes[..] {
+                [b'O', b'g', b'g', b'S', ..] => "ogg",
+                [b'R', b'I', b'F', b'F', ..] => "wav",
+                _ => "mp3",
+            };
+            let file = dir.join(format!("{plugin}-{name}.{ext}"));
+            if std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::write(&file, bytes))
+                .is_ok()
+            {
+                sounds.insert(name.clone(), file);
+            }
+        }
+    }
+    set_sounds(sounds);
+    for (name, svg) in &icons {
+        drawn.rows.push(icon_rule(name, &data_uri(svg)));
+    }
+    if let Some(b) = background {
+        let place = match b.under {
+            Under::App => "app",
+            Under::Chat => "chat",
+        };
+        if let (Some(under), Some(image)) = (map.get(place), b.image.as_ref()) {
+            let fit = match b.fit {
+                Fit::Cover => "cover",
+                Fit::Contain => "fit",
+                Fit::Fill => "fill",
+            };
+            drawn
+                .mounts
+                .push(background(under, &data_uri(image), fit, b.dim));
+        }
+    }
 }
 
 #[cfg(test)]

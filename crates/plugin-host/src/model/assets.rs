@@ -127,9 +127,11 @@ impl AssetKind {
 pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &'static str) {
     match (platform, kind) {
         (Some(Platform::Preview), _)
-        | (Some(Platform::Desktop), AssetKind::Icons | AssetKind::Sounds | AssetKind::Fonts) => {
-            (Support::Full, "")
-        }
+        | (Some(Platform::Desktop), AssetKind::Icons | AssetKind::Sounds | AssetKind::Fonts)
+        | (
+            Some(Platform::Android | Platform::Ios),
+            AssetKind::Background | AssetKind::Icons | AssetKind::Sounds,
+        ) => (Support::Full, ""),
         (_, AssetKind::Background) => (
             Support::None,
             "The background image isn't drawn on this device yet.",

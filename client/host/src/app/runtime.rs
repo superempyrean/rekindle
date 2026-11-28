@@ -110,6 +110,9 @@ pub(crate) struct State {
     /// The field of a plugin's tree that takes the keyboard focus, once,
     /// when its root opens.
     pub(crate) focus: Option<rekindle_wire::NodeId>,
+    /// Every corner radius the guest draws, times this: the themes'
+    /// `radius-scale`.
+    pub(crate) radius_scale: Option<f32>,
 }
 
 /// What the guest's thread hands the runtime.
@@ -371,6 +374,8 @@ struct Surfaces {
     /// The client's named surfaces, from the wire map, for the plugins'
     /// styles of them.
     named: BTreeMap<String, rekindle_wire_inject::Selector>,
+    /// What the themes' files made, kept while they stay the same.
+    assets: crate::styles::Drawn,
     insert_slots: crate::elements::Slots,
     raw_slots: crate::elements::RawSlots,
     /// The plugin's tab shown in the picker, as (plugin, tab id).
@@ -473,6 +478,7 @@ impl Surfaces {
             token_cells,
             elements,
             named,
+            assets: crate::styles::Drawn::default(),
             insert_slots: crate::elements::Slots::default(),
             raw_slots: crate::elements::RawSlots::default(),
             picker_shown: None,
@@ -1510,6 +1516,17 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         &driver.style_rules(),
         &surfaces.named,
     ));
+    crate::styles::assets(
+        &driver.theme_assets(),
+        &surfaces.named,
+        &super::config_file("theme-sounds"),
+        &mut surfaces.assets,
+        |pack| {
+            super::sounds::set_pack(pack);
+        },
+    );
+    rows.extend(surfaces.assets.rows.iter().cloned());
+    mounts.extend(surfaces.assets.mounts.iter().cloned());
     let mut presses = drawn.presses;
     presses.extend(named.presses);
     let state = State {
@@ -1523,6 +1540,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         presses,
         raw,
         focus,
+        radius_scale: driver.radius_scale(),
     };
     super::set_plugins(state.clone());
     state

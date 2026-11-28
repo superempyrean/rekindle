@@ -127,7 +127,10 @@ mod tests {
             )
             .to_bytes()
         };
-        set_pack(BTreeMap::from([("message1".to_string(), PathBuf::from("pop.mp3"))]));
+        set_pack(BTreeMap::from([(
+            "message1".to_string(),
+            PathBuf::from("pop.mp3"),
+        )]));
         assert!(drops(&call("message1"), Some(play)));
         assert!(!drops(&call("call_ringing"), Some(play)));
         assert!(!drops(&call("message1"), None));
