@@ -211,7 +211,7 @@ pub fn dismiss_notice() {
 }
 
 /// Registers a PNG of at most 256 KiB and 256x256 under `id`, for icons,
-/// badges, panel images and rich-presence assets. Images come with the
+/// badges, images and rich-presence assets. Images come with the
 /// plugin and are never fetched.
 pub fn register_image(id: &str, png: &[u8]) -> Result<(), UiError> {
     raw::register_image(id, png)

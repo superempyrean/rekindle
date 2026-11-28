@@ -38,8 +38,8 @@ interface ui {
 
     // ---- Assets ----
 
-    /// Register a PNG (max 256 KiB, 256x256) for icons, badges, images in
-    /// panels and rich-presence assets. Plugin-bundled; never fetched.
+    /// Register a PNG (max 256 KiB, 256x256) for icons, badges, images and
+    /// rich-presence assets. Plugin-bundled; never fetched.
     register-image: func(id: string, png: list<u8>) -> result<_, ui-error>;
 
     // ---- Commands ----

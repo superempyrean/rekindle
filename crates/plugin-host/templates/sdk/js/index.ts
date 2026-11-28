@@ -21,14 +21,14 @@
 // `rekindle/consts` need nothing.
 //
 //   import { definePlugin, log } from 'rekindle';
-//   import { Panel } from 'rekindle/ui';
+//   import { notice, NOTICE } from 'rekindle/ui';
 //
 //   export default definePlugin({
 //     activate() {
-//       new Panel('main', 'My Plugin').toggle('on', 'Enabled', true).show();
+//       notice('My plugin is on', 'info', 'Say hi');
 //     },
 //     onUi(ev) {
-//       if (ev.element === 'on' && ev.value.tag === 'toggled') log.info(`now ${ev.value.val}`);
+//       if (ev.surface === NOTICE) log.info('the button was pressed');
 //     },
 //   });
 
@@ -133,9 +133,9 @@ export interface Plugin {
   onEvents?(events: Event[]): void;
   /** One client event. The contract adds kinds over time: ignore ones you don't know. */
   onEvent?(event: Event): void;
-  /** The user changed an element on one of your surfaces: a panel or modal (by id), `settings-page`, `notice`, or `message:<id>` (an accessory). */
+  /** A press on the notice's button (surface `notice`), one of the client's elements (`element:<name>`), a `wire-raw` handler, or a button in a render accessory (`message:<id>`). */
   onUi?(event: UiEvent): void;
-  /** Interactions with nodes of roots you opened with `rekindle/tree`. A panel's elements go to `onUi` instead. */
+  /** A press, input or change on a node of a root you opened (a page, modal or popout) that has no handler of its own. The notice, client elements and accessories go to `onUi`. */
   onTreeEvents?(batch: TreeEvent[]): void;
   /** The user closed one of your roots, and the host freed its nodes. */
   onClosed?(root: number): void;

@@ -63,7 +63,7 @@ interface types {
         pointer,
 
         // ---- showing ----
-        /// Panels, settings page, palette and slash commands, slots, keyed
+        /// Pages, settings page, palette and slash commands, slots, keyed
         /// decorations, toasts, notices, modals, keybinds, navigation.
         ui,
         /// Theme tokens, tint, fonts, named surfaces, background image.

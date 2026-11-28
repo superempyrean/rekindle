@@ -52,7 +52,8 @@ interface ui-handler {
         message-clicked(tuple<string, message-ref>),
     }
 
-    /// Panel / modal / settings-extra / accessory / notice interactions.
+    /// A press on the notice, a client element, a wire-raw handler or a
+    /// render accessory (see ui-event's surfaces).
     on-ui: func(ev: ui-event);
     on-command: func(id: string);
     on-slot: func(ev: slot-event);
