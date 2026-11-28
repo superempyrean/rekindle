@@ -20,6 +20,7 @@ default = ["entry"]
 entry = []
 
 [dependencies]
+base64 = "0.22"
 # The PE reader that maps an anchor's file offset to its address.
 rekindle-sigmatch = { workspace = true }
 # Hook points as anchors (redundant locators, resolved per build).

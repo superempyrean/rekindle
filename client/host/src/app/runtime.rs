@@ -368,6 +368,9 @@ struct Surfaces {
     /// The client's elements by name, from the wire map, and the ids of the
     /// plugins' inserts next to them.
     elements: BTreeMap<String, rekindle_wire_inject::Selector>,
+    /// The client's named surfaces, from the wire map, for the plugins'
+    /// styles of them.
+    named: BTreeMap<String, rekindle_wire_inject::Selector>,
     insert_slots: crate::elements::Slots,
     raw_slots: crate::elements::RawSlots,
     /// The plugin's tab shown in the picker, as (plugin, tab id).
@@ -439,6 +442,7 @@ impl Surfaces {
         };
         let mut map = map.unwrap_or_default();
         let status_dots = std::mem::take(&mut map.status_dots);
+        let named = std::mem::take(&mut map.surfaces);
         let token_cells = std::mem::take(&mut map.token_cells);
         let (chat_bar, messages, menus, values, picker, decorations, elements) = (
             map.slots.remove(SLOT_CHAT_BAR_BUTTON),
@@ -461,6 +465,7 @@ impl Surfaces {
             status_dots,
             token_cells,
             elements,
+            named,
             insert_slots: crate::elements::Slots::default(),
             raw_slots: crate::elements::RawSlots::default(),
             picker_shown: None,
@@ -945,7 +950,17 @@ fn up() -> anyhow::Result<(Driver, Home)> {
         registry: None,
         compose: None,
         framework: None,
-        surfaces: Vec::new(),
+        // The named surfaces the wire map finds, for the plugins' styles.
+        surfaces: map
+            .as_ref()
+            .map(|m| {
+                m.surfaces
+                    .keys()
+                    .filter(|s| rekindle_plugin_host::model::SURFACES.contains(&s.as_str()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
         slash_commands: true,
         wire_menus: true,
         wire_picker_tabs: picker,
@@ -979,6 +994,7 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     rekindle_extension::trees::draw(layer.then(|| crate::tree::drawing(picker)));
     // SAFETY: the profile has no addresses, so the Driver installs nothing.
     let mut driver = unsafe { Driver::start(args, profile) }.map_err(|e| anyhow::anyhow!(e))?;
+    driver.set_style_platform(crate::styles::PLATFORM);
     driver.use_framework_theme(palettes);
     driver.use_wire_theme();
     driver.use_wire_chat_bar();
@@ -1390,6 +1406,11 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     rows.extend(media_rules(driver, surfaces));
     rows.extend(drawn.rows);
     rows.extend(named.rows);
+    rows.extend(crate::styles::rows(
+        &driver.surface_styles(),
+        &driver.style_rules(),
+        &surfaces.named,
+    ));
     let mut presses = drawn.presses;
     presses.extend(named.presses);
     let state = State {

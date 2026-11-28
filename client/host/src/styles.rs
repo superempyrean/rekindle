@@ -1,0 +1,297 @@
+//! The plugins' styles of the client's named surfaces, as row rules on the
+//! nodes `wire.json`'s `surfaces` finds.
+//!
+//! A theme's format-2 `styles` reach the host already reduced to this
+//! platform's support table, and a format-1 `surfaces` style is the same
+//! thing with fewer properties. Both become `rekindle_wire_inject::style`
+//! rules, which write the guest's own cells, so Android and the iPhone draw
+//! one set of rules. A rule for a surface the map lacks, or for a state,
+//! is left out: the phones draw no states yet.
+
+use std::collections::BTreeMap;
+
+use rekindle_plugin_host::model::style::{Fill, Platform, StyleRule};
+use rekindle_plugin_host::model::{Color, SurfaceStyle};
+use rekindle_wire_inject::style::{self, Shadow, Style};
+use rekindle_wire_inject::{RowRule, Selector};
+
+/// This platform, for the runtime's support table.
+pub(crate) const PLATFORM: Platform = if cfg!(target_os = "ios") {
+    Platform::Ios
+} else {
+    Platform::Android
+};
+
+fn argb(c: Color) -> u32 {
+    u32::from_be_bytes([c.a, c.r, c.g, c.b])
+}
+
+fn fill(f: Fill) -> style::Fill {
+    match f {
+        Fill::Solid(c) => style::Fill::Solid(argb(c)),
+        Fill::Linear { angle, from, to } => style::Fill::Linear {
+            angle,
+            from: argb(from),
+            to: argb(to),
+        },
+    }
+}
+
+/// A format-1 surface style.
+fn of_surface(s: &SurfaceStyle) -> Style {
+    Style {
+        background: s.background.map(|c| style::Fill::Solid(argb(c))),
+        radius: s.radius,
+        opacity: s.opacity,
+        hidden: s.hidden,
+        ..Style::default()
+    }
+}
+
+/// A format-2 rule's properties.
+fn of_rule(r: &StyleRule) -> Style {
+    let p = &r.props;
+    Style {
+        background: p.background.map(fill),
+        border: p.border.map(|b| (b.width, argb(b.color))),
+        radius: p.radius,
+        shadow: p.shadow.map(|s| Shadow {
+            x: s.x,
+            y: s.y,
+            blur: s.blur,
+            color: argb(s.color),
+        }),
+        opacity: p.opacity,
+        hidden: p.hidden,
+    }
+}
+
+/// Merge `over` onto `base`: each property it sets wins.
+fn merge(base: &mut Style, over: Style) {
+    base.background = over.background.or(base.background);
+    base.border = over.border.or(base.border);
+    base.radius = over.radius.or(base.radius);
+    base.shadow = over.shadow.or(base.shadow);
+    base.opacity = over.opacity.or(base.opacity);
+    base.hidden |= over.hidden;
+}
+
+/// The row rules for the plugins' surface styles (`surfaces`, the style
+/// that applies per surface) and style rules (`rules`, each plugin's in the
+/// order they were set), on the nodes `map` finds. The format-2 rules go
+/// over the format-1 styles, and a later rule for a surface over an
+/// earlier one.
+pub(crate) fn rows(
+    surfaces: &[(String, SurfaceStyle)],
+    rules: &[(String, Vec<StyleRule>)],
+    map: &BTreeMap<String, Selector>,
+) -> Vec<RowRule> {
+    let mut by_surface: BTreeMap<&str, Style> = BTreeMap::new();
+    for (name, s) in surfaces {
+        merge(by_surface.entry(name).or_default(), of_surface(s));
+    }
+    for r in rules.iter().flat_map(|(_, r)| r) {
+        if r.select.state.is_some() {
+            continue;
+        }
+        merge(by_surface.entry(&r.select.surface).or_default(), of_rule(r));
+    }
+    let mut out = Vec::new();
+    for (name, s) in by_surface {
+        let Some(select) = map.get(name) else {
+            continue;
+        };
+        if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
+            out.push(stack_opacity(select, o));
+        }
+        out.extend(style::rule(select.clone(), &s));
+    }
+    out
+}
+
+const IOS: bool = cfg!(target_os = "ios");
+
+/// The iPhone's host draws no `opacity` on a `stack`, so a surface that is
+/// one has it on its children.
+fn stack_opacity(select: &Selector, opacity: f32) -> RowRule {
+    RowRule {
+        select: Selector::ChildOf(Box::new(Selector::All(vec![
+            Selector::Kind(rekindle_wire::ElementKind::STACK),
+            select.clone(),
+        ]))),
+        action: rekindle_wire_inject::RowAction::Cells(vec![rekindle_wire_inject::Cell::new(
+            rekindle_wire::PropId::from_name("opacity").expect("`opacity` is a PropId"),
+            rekindle_wire::Value::F64(f64::from(opacity)),
+        )]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rekindle_plugin_host::model::style::{Selector as Sel, StyleProps};
+    use rekindle_wire_inject::RowAction;
+
+    fn rule(surface: &str, props: StyleProps) -> StyleRule {
+        StyleRule {
+            select: Sel {
+                surface: surface.into(),
+                state: None,
+            },
+            props,
+            fallback: StyleProps::default(),
+        }
+    }
+
+    #[test]
+    fn rules_over_surfaces_on_the_mapped_nodes() {
+        let map: BTreeMap<String, Selector> = [
+            ("channel-list", Selector::Label("a".into())),
+            ("chat.gift-button", Selector::Label("b".into())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let v1 = vec![(
+            "channel-list".to_string(),
+            SurfaceStyle {
+                hidden: false,
+                opacity: Some(0.5),
+                radius: Some(4.0),
+                background: None,
+            },
+        )];
+        let v2 = vec![(
+            "dev.x".to_string(),
+            vec![
+                rule(
+                    "channel-list",
+                    StyleProps {
+                        radius: Some(12.0),
+                        background: Some(Fill::Solid(red)),
+                        ..StyleProps::default()
+                    },
+                ),
+                rule(
+                    "chat.gift-button",
+                    StyleProps {
+                        hidden: true,
+                        ..StyleProps::default()
+                    },
+                ),
+                // Not on the map.
+                rule(
+                    "title-bar",
+                    StyleProps {
+                        hidden: true,
+                        ..StyleProps::default()
+                    },
+                ),
+            ],
+        )];
+        let out = rows(&v1, &v2, &map);
+        assert_eq!(out.len(), 2);
+        let RowAction::Cells(cells) = &out[0].action else {
+            panic!("channel-list is restyled")
+        };
+        let get = |n: &str| {
+            cells
+                .iter()
+                .find(|c| c.prop.name() == Some(n))
+                .map(|c| c.value.clone())
+        };
+        assert_eq!(get("radius"), Some(rekindle_wire::Value::F64(12.0)));
+        assert_eq!(get("opacity"), Some(rekindle_wire::Value::F64(0.5)));
+        assert_eq!(
+            get("background"),
+            Some(rekindle_wire::Value::color(0xffff_0000))
+        );
+        assert_eq!(out[1].action, RowAction::Drop);
+    }
+}
+
+/// The first node of the theme's background mount.
+const BACKDROP_IDS: rekindle_wire::NodeId = rekindle_wire_inject::RESERVED + 0x0C00_0000;
+
+/// A file's bytes as a `data:` URI, by its first bytes.
+pub(crate) fn data_uri(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    let mime = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xff, 0xd8, ..] => "image/jpeg",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        [b'G', b'I', b'F', ..] => "image/gif",
+        _ if bytes.trim_ascii_start().starts_with(b"<") => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+    format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+/// The phone's image name for an icon a theme names: the client's
+/// desktop name (`MagnifyingGlass`) as the phones spell it
+/// (`ic_mana_magnifying_glass`), or a phone name as it is.
+pub(crate) fn icon_name(name: &str) -> String {
+    if name.contains('_') || name.chars().all(|c| !c.is_ascii_uppercase()) {
+        return name.to_string();
+    }
+    let mut out = String::from("ic_mana_");
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// The rules that draw a theme's icon `name` from `uri` wherever the guest
+/// draws the client's own.
+pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
+    let from = format!("res://{}", icon_name(name));
+    let prop = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
+    RowRule {
+        select: Selector::Cell {
+            prop,
+            value: rekindle_wire::Value::Str(from.clone()),
+        },
+        action: rekindle_wire_inject::RowAction::Replace {
+            prop,
+            from,
+            to: uri.to_string(),
+        },
+    }
+}
+
+/// The mount that draws a theme's background image (`uri`) under the
+/// node `under` finds, at `dim`.
+pub(crate) fn background(
+    under: &Selector,
+    uri: &str,
+    fit: &str,
+    dim: f32,
+) -> rekindle_wire_inject::Mount {
+    style::backdrop(under.clone(), BACKDROP_IDS, uri, fit, dim)
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn icon_names_follow_the_phones_spelling() {
+        assert_eq!(icon_name("MagnifyingGlass"), "ic_mana_magnifying_glass");
+        assert_eq!(icon_name("Bell"), "ic_mana_bell");
+        assert_eq!(icon_name("ic_mana_gift"), "ic_mana_gift");
+        assert!(data_uri(b"<svg/>").starts_with("data:image/svg+xml;base64,"));
+        assert!(data_uri(&[0x89, b'P', b'N', b'G']).starts_with("data:image/png"));
+    }
+}

@@ -113,7 +113,7 @@ pub(crate) struct WireMap {
     pub(crate) slots: BTreeMap<String, SlotMap>,
     /// The node of each named surface (`member-list`), by name.
     #[serde(default)]
-    surfaces: BTreeMap<String, Selector>,
+    pub(crate) surfaces: BTreeMap<String, Selector>,
     /// The client's elements plugins reach by name (`composer.gift`), and
     /// the ones the host draws its own surfaces against: the composer's
     /// field and send button (`composer`, `composer.send`) and the emoji
