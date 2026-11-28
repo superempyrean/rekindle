@@ -69,15 +69,23 @@ fn on_edited(m: &Message, before: Option<String>) {
     let mut history: Vec<String> = storage::get(&edits_key(m.id))
         .map(|s| s.split('\u{1f}').map(str::to_string).collect())
         .unwrap_or_default();
-    history.push(before);
+    history.dedup();
+    // A dispatch the client gets again carries the same earlier text.
+    if history.last() != Some(&before) {
+        history.push(before);
+    }
     if history.len() > MAX_HISTORY {
         history.remove(0);
     }
     if let Err(e) = storage::set(&edits_key(m.id), history.join("\u{1f}")) {
         warn!("couldn't keep an edit: {e:?}");
     }
+    let title = match history.len() {
+        1 => "Before it was edited".to_string(),
+        n => format!("Edited {n} times, newest first"),
+    };
     let node: c::Node = c::column()
-        .child(c::text().content(&format!("Edited {} time(s). Before:", history.len())))
+        .child(c::text().subheading().content(&title))
         .children(
             history
                 .iter()
