@@ -44,7 +44,10 @@ pub struct Component {
 #[serde(rename_all = "lowercase")]
 pub enum Children {
     None,
+    /// `#text` nodes.
     Text,
+    /// `#text` and `span` nodes.
+    Inline,
     Nodes,
 }
 

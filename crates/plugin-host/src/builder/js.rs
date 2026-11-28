@@ -161,7 +161,10 @@ const SDK: [(&str, &str); 36] = [
     ("view.ts", include_str!("../../templates/sdk/js/view.ts")),
     ("ui.ts", include_str!("../../templates/sdk/js/ui.ts")),
     ("tree.ts", include_str!("../../templates/sdk/js/tree.ts")),
-    ("jsx.d.ts", include_str!("../../templates/sdk/js/jsx.d.ts")),
+    (
+        "components.d.ts",
+        include_str!("../../templates/sdk/js/components.d.ts"),
+    ),
     ("slots.ts", include_str!("../../templates/sdk/js/slots.ts")),
     (
         "decorations.ts",

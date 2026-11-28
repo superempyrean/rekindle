@@ -633,7 +633,28 @@ mod sdk_ts {
         assert_eq!(h.stored("name").as_deref(), Some("maple"));
         assert_eq!(h.stored("on").as_deref(), Some("true"));
         assert_eq!(h.stored("count").as_deref(), Some("2"));
-        assert!(format!("{:?}", h.panel("settings").unwrap().elements).contains("count is 2"));
+        // Rich text keeps each span's style, and a span with a target follows
+        // it when pressed.
+        let spans = match &h.panel("settings").unwrap().elements[0] {
+            rekindle_plugin_host::model::Element::RichText { spans } => spans.clone(),
+            e => panic!("not rich text: {e:?}"),
+        };
+        assert_eq!(
+            spans
+                .iter()
+                .map(|s| (s.text.as_str(), s.bold))
+                .collect::<Vec<_>>(),
+            [("count is ", false), ("2", true), (" (docs)", false)]
+        );
+        h.press("span[token=text-link]");
+        assert!(
+            h.performed().iter().any(|a| matches!(
+                a,
+                rekindle_plugin_host::model::Action::OpenUrl { url } if url == "https://rekindle.dev/docs"
+            )),
+            "{:?}",
+            h.performed()
+        );
 
         h.command("copy");
         assert_eq!(h.clipboard().as_deref(), Some("maple"));
@@ -683,11 +704,11 @@ mod sdk_ts {
             Some(h.id())
         );
         assert_eq!(
-            h.performed(),
-            vec![Action::StartReply {
+            h.performed().last(),
+            Some(&Action::StartReply {
                 message: r,
                 mention: false
-            }],
+            }),
             "{}",
             h.log_text()
         );
@@ -728,7 +749,8 @@ mod sdk_ts {
             "{}",
             h.log_text()
         );
-        assert_eq!(h.performed().len(), 2, "nothing done off a gesture");
+        // The docs link and two replies.
+        assert_eq!(h.performed().len(), 3, "nothing done off a gesture");
         h.assert_active();
     }
 

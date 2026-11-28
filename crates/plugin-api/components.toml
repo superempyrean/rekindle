@@ -1,7 +1,7 @@
 # The components of `ui-tree`, version 1.
 #
 # The source for the host's validation (`rekindle-plugin-host`'s
-# `model::components`), the TypeScript `jsx.d.ts`, the Rust SDK's
+# `model::components`), the TypeScript `components.d.ts`, the Rust SDK's
 # `components` builders, the reference page (`COMPONENTS.md`) and the ABI
 # snapshot. After an edit, regenerate them with
 # `REKINDLE_BLESS=1 cargo test -p rekindle-plugin-host --test components`.
@@ -10,7 +10,8 @@
 #   name      what `create` takes
 #   doc       one line for the reference page
 #   variants  the values of its `variant` prop; the first is the default
-#   children  "none", "text" (only `#text` nodes) or "nodes" (anything)
+#   children  "none", "text" (only `#text` nodes), "inline" (`#text` and
+#             `span` nodes) or "nodes" (anything)
 #   events    what `listen` may ask for
 #   change    the type of the value `change` carries: flag, number, index,
 #             text, color or texts. `press` and `dismiss` carry none,
@@ -37,14 +38,29 @@ icons = [
 
 [[component]]
 name = "text"
-doc = "A paragraph of text, from its `#text` children."
+doc = "A paragraph of text, from its `#text` and `span` children."
 variants = ["body", "muted", "heading", "subheading", "code", "danger"]
-children = "text"
+children = "inline"
 events = []
 desktop = "The client's `Text`, seen in the element tree but not built yet."
 phones = "The guest's text cell."
 [component.props]
 lines = { type = "number", doc = "At most this many lines, then an ellipsis." }
+
+[[component]]
+name = "span"
+doc = "A run of styled text inside `text`, from its `#text` children."
+variants = []
+children = "text"
+events = ["press"]
+desktop = "A span of the text's rich text."
+phones = "A span of the guest's text cell."
+[component.props]
+bold = { type = "flag", doc = "Bold." }
+italic = { type = "flag", doc = "Italic." }
+code = { type = "flag", doc = "In the code font." }
+color = { type = "color", doc = "A plugin colour." }
+token = { type = "text", doc = "A theme token for the colour, such as `text-muted`. It wins over `color`." }
 
 [[component]]
 name = "button"

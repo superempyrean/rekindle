@@ -1,6 +1,7 @@
 // Generated from crates/plugin-api/components.toml by the plugin host's `components` test. Do not edit.
 //
 // The `ui-tree` components as JSX elements: `<button variant="ghost" onPress={...}>`.
+// A prop with a hyphen in the schema is camelCase here: `max-height` is `maxHeight`.
 
 import type { Color, Modifiers } from 'rekindle:plugin/types@0.12.0';
 
@@ -67,12 +68,28 @@ export interface CommonProps {
   key?: string | number;
 }
 
-/** A paragraph of text, from its `#text` children. */
+/** A paragraph of text, from its `#text` and `span` children. */
 export interface TextProps extends CommonProps {
   variant?: 'body' | 'muted' | 'heading' | 'subheading' | 'code' | 'danger';
   /** At most this many lines, then an ellipsis. */
   lines?: number;
+  children?: unknown;
+}
+
+/** A run of styled text inside `text`, from its `#text` children. */
+export interface SpanProps extends CommonProps {
+  /** Bold. */
+  bold?: boolean;
+  /** In the code font. */
+  code?: boolean;
+  /** A plugin colour. */
+  color?: Color;
+  /** Italic. */
+  italic?: boolean;
+  /** A theme token for the colour, such as `text-muted`. It wins over `color`. */
+  token?: string;
   children?: string | number | (string | number)[];
+  onPress?: (event: TreeEventInfo) => void;
 }
 
 /** A button. Its label is `label`, or its `#text` children. */
@@ -89,7 +106,7 @@ export interface ButtonProps extends CommonProps {
   /** Shown on hover. */
   tooltip?: string;
   children?: string | number | (string | number)[];
-  onPress?: (value: undefined, event: TreeEventInfo) => void;
+  onPress?: (event: TreeEventInfo) => void;
 }
 
 /** A text field. `input` fires per keystroke, coalesced to the latest value per host tick, and `submit` on Enter. */
@@ -100,7 +117,7 @@ export interface InputProps extends CommonProps {
   /** A label above the field. */
   label?: string;
   /** At most this many characters. */
-  'max-length'?: number;
+  maxLength?: number;
   /** Shown while it is empty. */
   placeholder?: string;
   /** The text. A value equal to the last one the host reported is ignored, so a controlled field never fights the user's typing. */
@@ -185,7 +202,7 @@ export interface RowProps extends CommonProps {
   /** Wraps onto more lines. */
   wrap?: boolean;
   children?: unknown;
-  onPress?: (value: undefined, event: TreeEventInfo) => void;
+  onPress?: (event: TreeEventInfo) => void;
 }
 
 /** Lays its children out top to bottom. */
@@ -200,7 +217,7 @@ export interface ColumnProps extends CommonProps {
   /** Wraps into more columns. */
   wrap?: boolean;
   children?: unknown;
-  onPress?: (value: undefined, event: TreeEventInfo) => void;
+  onPress?: (event: TreeEventInfo) => void;
 }
 
 /** Scrolls its children when they are taller than `max-height`. */
@@ -208,7 +225,7 @@ export interface ScrollProps extends CommonProps {
   /** Lays the children out in this many columns. */
   columns?: number;
   /** In logical pixels. */
-  'max-height'?: number;
+  maxHeight?: number;
   children?: unknown;
 }
 
@@ -221,7 +238,7 @@ export interface AvatarProps extends CommonProps {
   variant?: 'md' | 'sm' | 'lg';
   /** The user's id. */
   user?: string;
-  onPress?: (value: undefined, event: TreeEventInfo) => void;
+  onPress?: (event: TreeEventInfo) => void;
 }
 
 /** One of the client's icons. */
@@ -285,7 +302,7 @@ export interface PopoutProps extends CommonProps {
   /** Its title. */
   title?: string;
   children?: unknown;
-  onDismiss?: (value: undefined, event: TreeEventInfo) => void;
+  onDismiss?: (event: TreeEventInfo) => void;
 }
 
 /** The root of a `modal` surface. A plugin has one modal open at a time. */
@@ -293,7 +310,7 @@ export interface ModalProps extends CommonProps {
   /** Its title. */
   title?: string;
   children?: unknown;
-  onDismiss?: (value: undefined, event: TreeEventInfo) => void;
+  onDismiss?: (event: TreeEventInfo) => void;
 }
 
 /** The root of a `page` surface: the plugin's page beside its generated settings. */
@@ -301,12 +318,13 @@ export interface PageProps extends CommonProps {
   /** Its title. */
   title?: string;
   children?: unknown;
-  onDismiss?: (value: undefined, event: TreeEventInfo) => void;
+  onDismiss?: (event: TreeEventInfo) => void;
 }
 
 /** The intrinsic elements, by component name. */
 export interface IntrinsicElements {
   text: TextProps;
+  span: SpanProps;
   button: ButtonProps;
   input: InputProps;
   switch: SwitchProps;

@@ -481,6 +481,7 @@ impl Tree {
         let fits = match takes {
             Children::None => false,
             Children::Text => c.component == TEXT_NODE,
+            Children::Inline => c.component == TEXT_NODE || c.component == "span",
             Children::Nodes => p.component != "tabs" || c.component == "tab",
         };
         if !fits {
@@ -1037,6 +1038,9 @@ fn lower_into(v: &TreeView, out: &mut Vec<Element>) {
         TEXT_NODE => out.push(Element::Text {
             text: v.text.clone(),
         }),
+        "text" if v.children.iter().any(|c| c.component == "span") => {
+            out.push(Element::RichText { spans: spans(v) });
+        }
         "text" | "badge" => {
             let text = v.text_content();
             out.push(match v.variant() {
@@ -1100,6 +1104,43 @@ fn lower_into(v: &TreeView, out: &mut Vec<Element>) {
             }
         }
     }
+}
+
+/// A `text` node's children as rich-text spans, each styled by its `span`
+/// props over the style of the text's variant.
+fn spans(v: &TreeView) -> Vec<Span> {
+    let token = match v.variant() {
+        Some("muted") => Some("text-muted"),
+        Some("danger") => Some("text-feedback-critical"),
+        _ => None,
+    };
+    let base = Span {
+        bold: matches!(v.variant(), Some("heading" | "subheading")),
+        code: v.variant() == Some("code"),
+        color: token.map(|t| SpanColor::Token(t.into())),
+        ..Span::plain("")
+    };
+    let flag = |c: &TreeView, name: &str| c.prop(name).and_then(PropValue::as_flag);
+    v.children
+        .iter()
+        .map(|c| {
+            let mut s = Span {
+                text: c.text_content(),
+                ..base.clone()
+            };
+            if c.component == "span" {
+                s.bold = flag(c, "bold").unwrap_or(s.bold);
+                s.italic = flag(c, "italic").unwrap_or(s.italic);
+                s.code = flag(c, "code").unwrap_or(s.code);
+                if let Some(t) = c.prop("token").and_then(PropValue::as_text) {
+                    s.color = Some(SpanColor::Token(t.into()));
+                } else if let Some(PropValue::Color(rgba)) = c.prop("color") {
+                    s.color = Some(SpanColor::Rgba(*rgba));
+                }
+            }
+            s
+        })
+        .collect()
 }
 
 fn tab_value(t: &TreeView) -> String {
@@ -1252,6 +1293,53 @@ mod tests {
         );
         // The heading doesn't listen.
         assert_eq!(event_from_ui(&v, "n2", &UiValue::Clicked), None);
+    }
+
+    #[test]
+    fn spans_lower_to_rich_text() {
+        let mut t = Tree::default();
+        let word = |node: NodeId, s: &str| {
+            [
+                create(node, TEXT_NODE),
+                TreeOp::Text {
+                    node,
+                    text: s.into(),
+                },
+            ]
+        };
+        let mut ops = vec![create(1, "page"), create(2, "text")];
+        ops.push(set(2, "variant", text("muted")));
+        ops.extend(word(3, "Seen by "));
+        ops.push(create(4, "span"));
+        ops.push(set(4, "bold", PropValue::Flag(true)));
+        ops.push(set(4, "token", text("text-link")));
+        ops.extend(word(5, "Ada"));
+        ops.extend([insert(4, 5), insert(2, 3), insert(2, 4), insert(1, 2)]);
+        t.apply(ops, false).unwrap();
+        assert_eq!(
+            t.apply(vec![create(6, "button"), insert(4, 6)], false)
+                .unwrap_err()
+                .1,
+            TreeError::Invalid,
+            "a span takes only text"
+        );
+        let muted = Some(SpanColor::Token("text-muted".into()));
+        assert_eq!(
+            lower(&t.view(1).unwrap()),
+            vec![Element::RichText {
+                spans: vec![
+                    Span {
+                        color: muted,
+                        ..Span::plain("Seen by ")
+                    },
+                    Span {
+                        bold: true,
+                        color: Some(SpanColor::Token("text-link".into())),
+                        ..Span::plain("Ada")
+                    },
+                ]
+            }]
+        );
     }
 
     #[test]

@@ -18,6 +18,15 @@ fn snake(s: &str) -> String {
     s.replace('-', "_")
 }
 
+/// A prop's name in JSX: `max-height` is `maxHeight`.
+fn camel(s: &str) -> String {
+    let p = pascal(s);
+    let mut c = p.chars();
+    c.next()
+        .map(|f| f.to_ascii_lowercase().to_string() + c.as_str())
+        .unwrap_or_default()
+}
+
 fn pascal(s: &str) -> String {
     s.split('-')
         .map(|w| {
@@ -113,6 +122,10 @@ fn rust_builder(c: &Component) -> String {
         Children::None => {}
         Children::Text => b.push_str(
             "\n    /// Adds a `#text` child.\n    pub fn content(self, text: &str) -> Self {\n        Self(self.0.child(Node::text(text)))\n    }\n",
+        ),
+        Children::Inline => b.push_str(
+            "\n    /// Adds a `#text` child.\n    pub fn content(self, text: &str) -> Self {\n        Self(self.0.child(Node::text(text)))\n    }\n\n\
+             \x20   /// Adds a `span` child.\n    pub fn span(self, span: Span) -> Self {\n        Self(self.0.child(span))\n    }\n",
         ),
         Children::Nodes => b.push_str(
             "\n    /// Adds a child.\n    pub fn child(self, child: impl Into<Node>) -> Self {\n        Self(self.0.child(child))\n    }\n\n\
@@ -213,7 +226,8 @@ fn ts(s: &Schema) -> String {
     let mut o = String::new();
     writeln!(o, "// {HEADER}").unwrap();
     o.push_str(
-        "//\n// The `ui-tree` components as JSX elements: `<button variant=\"ghost\" onPress={...}>`.\n\n\
+        "//\n// The `ui-tree` components as JSX elements: `<button variant=\"ghost\" onPress={...}>`.\n\
+         // A prop with a hyphen in the schema is camelCase here: `max-height` is `maxHeight`.\n\n\
          import type { Color, Modifiers } from 'rekindle:plugin/types@0.12.0';\n\n",
     );
     o.push_str("/** An icon name the schema lists. A host may draw fewer: see `icons()`. */\nexport type IconName =\n");
@@ -252,30 +266,23 @@ fn ts(s: &Schema) -> String {
                     .collect::<Vec<_>>()
                     .join(" | "),
             };
-            let key = if name.contains('-') {
-                format!("'{name}'")
-            } else {
-                name.clone()
-            };
-            writeln!(o, "  /** {} */\n  {key}?: {ty};", p.doc).unwrap();
+            writeln!(o, "  /** {} */\n  {}?: {ty};", p.doc, camel(name)).unwrap();
         }
         match c.children {
             Children::None => {}
             Children::Text => o.push_str("  children?: string | number | (string | number)[];\n"),
-            Children::Nodes => o.push_str("  children?: unknown;\n"),
+            Children::Inline | Children::Nodes => o.push_str("  children?: unknown;\n"),
         }
         for e in &c.events {
-            let value = match e.as_str() {
-                "input" | "submit" => "string",
-                "change" => ts_value(c.change.expect("change type")),
-                _ => "undefined",
+            let args = match e.as_str() {
+                "input" | "submit" => "value: string, event: TreeEventInfo".to_string(),
+                "change" => format!(
+                    "value: {}, event: TreeEventInfo",
+                    ts_value(c.change.expect("change type"))
+                ),
+                _ => "event: TreeEventInfo".to_string(),
             };
-            writeln!(
-                o,
-                "  on{}?: (value: {value}, event: TreeEventInfo) => void;",
-                pascal(e)
-            )
-            .unwrap();
+            writeln!(o, "  on{}?: ({args}) => void;", pascal(e)).unwrap();
         }
         o.push_str("}\n");
     }
@@ -322,6 +329,7 @@ fn markdown(s: &Schema) -> String {
         let children = match c.children {
             Children::None => "none",
             Children::Text => "`#text` only",
+            Children::Inline => "`#text` and `span`",
             Children::Nodes => "any",
         };
         writeln!(o, "Children: {children}.").unwrap();
@@ -401,7 +409,7 @@ fn generated_files_are_up_to_date() {
     let s = schema();
     let stale: Vec<String> = [
         ("sdk/src/components.rs", rustfmt(&rust(s))),
-        ("plugin-host/templates/sdk/js/jsx.d.ts", ts(s)),
+        ("plugin-host/templates/sdk/js/components.d.ts", ts(s)),
         ("plugin-api/COMPONENTS.md", markdown(s)),
     ]
     .iter()

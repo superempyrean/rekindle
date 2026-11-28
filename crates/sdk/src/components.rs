@@ -138,9 +138,14 @@ impl Justify {
     }
 }
 
-/// A paragraph of text, from its `#text` children.
+/// A paragraph of text, from its `#text` and `span` children.
 pub fn text() -> builders::Text {
     builders::Text(Node::new("text"))
+}
+
+/// A run of styled text inside `text`, from its `#text` children.
+pub fn span() -> builders::Span {
+    builders::Span(Node::new("span"))
 }
 
 /// A button. Its label is `label`, or its `#text` children.
@@ -258,7 +263,7 @@ pub mod builders {
     use super::{Align, Gap, Justify, Node, PropValue};
     use crate::Color;
 
-    /// A paragraph of text, from its `#text` children.
+    /// A paragraph of text, from its `#text` and `span` children.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Text(pub Node);
 
@@ -317,6 +322,68 @@ pub mod builders {
         /// Adds a `#text` child.
         pub fn content(self, text: &str) -> Self {
             Self(self.0.child(Node::text(text)))
+        }
+
+        /// Adds a `span` child.
+        pub fn span(self, span: Span) -> Self {
+            Self(self.0.child(span))
+        }
+    }
+
+    /// A run of styled text inside `text`, from its `#text` children.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Span(pub Node);
+
+    impl From<Span> for Node {
+        fn from(b: Span) -> Node {
+            b.0
+        }
+    }
+
+    impl Span {
+        /// The node's `id`: a handle for tests and for hosts that draw it as a panel.
+        pub fn id(self, id: &str) -> Self {
+            Self(self.0.id(id))
+        }
+
+        /// Matches the node with the one with the same key shown before.
+        pub fn key(self, key: &str) -> Self {
+            Self(self.0.key(key))
+        }
+
+        /// Bold.
+        pub fn bold(self, v: bool) -> Self {
+            Self(self.0.set("bold", PropValue::Flag(v)))
+        }
+
+        /// In the code font.
+        pub fn code(self, v: bool) -> Self {
+            Self(self.0.set("code", PropValue::Flag(v)))
+        }
+
+        /// A plugin colour.
+        pub fn color(self, v: Color) -> Self {
+            Self(self.0.set("color", PropValue::Color(v)))
+        }
+
+        /// Italic.
+        pub fn italic(self, v: bool) -> Self {
+            Self(self.0.set("italic", PropValue::Flag(v)))
+        }
+
+        /// A theme token for the colour, such as `text-muted`. It wins over `color`.
+        pub fn token(self, v: &str) -> Self {
+            Self(self.0.set("token", PropValue::Text(v.into())))
+        }
+
+        /// Adds a `#text` child.
+        pub fn content(self, text: &str) -> Self {
+            Self(self.0.child(Node::text(text)))
+        }
+
+        /// Listens for `press`.
+        pub fn listen_press(self) -> Self {
+            Self(self.0.listen("press"))
         }
     }
 

@@ -14,7 +14,8 @@
 // which node it was. `Panel` (`rekindle/ui`) is built on this module.
 
 import * as raw from 'rekindle:plugin/ui-tree@0.12.0';
-import type { MessageRef, Span, UiEvent, UiValue } from 'rekindle:plugin/types@0.12.0';
+import * as ui from 'rekindle:plugin/ui@0.12.0';
+import type { MessageRef, Span, Target, UiEvent, UiValue } from 'rekindle:plugin/types@0.12.0';
 import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.12.0';
 import { __registry, log } from 'rekindle';
 import type { Element } from 'rekindle/elements';
@@ -36,6 +37,8 @@ export interface Node {
   text?: string;
   children: Node[];
   listens: string[];
+  /** A rich-text span's click target, which the SDK follows when the span is pressed. */
+  target?: Target;
 }
 
 /** A node of `component`. A string child is a `#text` node. */
@@ -202,6 +205,8 @@ export interface Handle {
   id?: string;
   component: string;
   props: Record<string, Prop>;
+  /** A rich-text span's click target. */
+  target?: Target;
 }
 
 export function handleOf(id: number): Handle | undefined {
@@ -210,7 +215,7 @@ export function handleOf(id: number): Handle | undefined {
     const m = find(s.root);
     if (m) {
       const h = m.node.props.id;
-      return { surface, id: typeof h === 'string' ? h : undefined, component: m.node.component, props: m.node.props };
+      return { surface, id: typeof h === 'string' ? h : undefined, component: m.node.component, props: m.node.props, target: m.node.target };
     }
   }
   return undefined;
@@ -238,13 +243,8 @@ function elementNode(e: Element): Node {
       return node('text', { variant: 'heading' }, [e.val]);
     case 'text':
       return node('text', {}, [e.val]);
-    case 'rich-text': {
-      const spans: Span[] = e.val;
-      const text = spans.map((s) => s.text).join('');
-      const all = (f: (s: Span) => boolean) => spans.length > 0 && spans.every(f);
-      const variant = all((s) => s.code) ? 'code' : all((s) => s.color?.tag === 'token' && s.color.val === 'text-muted') ? 'muted' : undefined;
-      return node('text', { variant }, [text]);
-    }
+    case 'rich-text':
+      return node('text', {}, e.val.map(spanNode));
     case 'separator':
       return node('separator');
     case 'toggle':
@@ -278,6 +278,32 @@ function elementNode(e: Element): Node {
   }
 }
 
+/** A rich-text span as a `span` node, or a `#text` node if it has no style. A span with a target listens for `press`. */
+function spanNode(s: Span): Node {
+  const plain = !s.bold && !s.italic && !s.code && !s.color && !s.target;
+  if (plain) return textNode(s.text);
+  const n = node(
+    'span',
+    {
+      bold: s.bold || undefined,
+      italic: s.italic || undefined,
+      code: s.code || undefined,
+      token: s.color?.tag === 'token' ? s.color.val : undefined,
+      color: s.color?.tag === 'rgba' ? s.color.val : undefined,
+    },
+    [s.text],
+    s.target ? ['press'] : [],
+  );
+  return { ...n, target: s.target };
+}
+
+/** Do what pressing a span with a target does: open the link, or go to what it names. */
+function follow(target: Target): void {
+  if (target.tag === 'none' || target.tag === 'selection') return;
+  if (target.tag === 'link') ui.openUrl(target.val);
+  else ui.navigate(target);
+}
+
 /** @internal Show `elements` under a root at `surface`. */
 export function showElements(surface: string, kind: RootKind, root: Node, elements: Element[]): void {
   elementRoots.add(surface);
@@ -288,6 +314,14 @@ export function showElements(surface: string, kind: RootKind, root: Node, elemen
 function uiEventOf(ev: TreeEvent): UiEvent | 'ignored' | undefined {
   const h = handleOf(ev.node);
   if (!h || !elementRoots.has(h.surface)) return undefined;
+  if (h.target && ev.kind === 'press') {
+    try {
+      follow(h.target);
+    } catch (e) {
+      log.warn(`couldn't follow a span's target: ${e}`);
+    }
+    return 'ignored';
+  }
   if (h.id === undefined) return 'ignored';
   const v = ev.value;
   let value: UiValue | undefined;

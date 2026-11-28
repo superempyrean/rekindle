@@ -6,10 +6,10 @@ The components of `ui-tree`, version 1. Every component also takes `id`, a handl
 
 ## `text`
 
-A paragraph of text, from its `#text` children.
+A paragraph of text, from its `#text` and `span` children.
 
 Variants: `body` (the default), `muted`, `heading`, `subheading`, `code`, `danger`.
-Children: `#text` only.
+Children: `#text` and `span`.
 
 | Prop | Type | |
 |---|---|---|
@@ -18,6 +18,25 @@ Children: `#text` only.
 Desktop: The client's `Text`, seen in the element tree but not built yet.
 
 Phones: The guest's text cell.
+
+## `span`
+
+A run of styled text inside `text`, from its `#text` children.
+
+Children: `#text` only.
+Events: `press`.
+
+| Prop | Type | |
+|---|---|---|
+| `bold` | flag | Bold. |
+| `code` | flag | In the code font. |
+| `color` | color | A plugin colour. |
+| `italic` | flag | Italic. |
+| `token` | text | A theme token for the colour, such as `text-muted`. It wins over `color`. |
+
+Desktop: A span of the text's rich text.
+
+Phones: A span of the guest's text cell.
 
 ## `button`
 

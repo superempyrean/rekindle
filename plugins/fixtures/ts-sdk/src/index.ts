@@ -18,7 +18,11 @@ import { Panel, registerCommand, registerKeybind, toast, uiValue } from 'rekindl
 
 function show(): void {
   new Panel('settings', 'SDK fixture')
-    .text(`count is ${storage.getOr('count', 0)}`)
+    .richText([
+      span('count is '),
+      span(String(storage.getOr('count', 0)), { bold: true }),
+      span(' (docs)', { color: 'text-link', target: { tag: 'link', val: 'https://rekindle.dev/docs' } }),
+    ])
     .toggle('on', 'Enabled', storage.getOr('on', false))
     .textInput('name', 'Name', storage.get('name') ?? '', 'your name')
     .button('bump', 'Bump')
