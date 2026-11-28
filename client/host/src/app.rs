@@ -59,6 +59,7 @@
 //! over what the guest sends and receives.
 
 mod database;
+mod db_resolve;
 mod fonts;
 mod menus;
 mod player;
@@ -327,6 +328,7 @@ pub fn poll() {
     poll_test_press();
     poll_test_gateway();
     poll_tree_dump();
+    database::poll_req();
     poll_test_compose();
     poll_pick();
     poll_test_http();

@@ -25,25 +25,13 @@ use rekindle_plugin_host::backend::cache::StoreReader;
 use rekindle_wire::frame::{self, Frame};
 use rekindle_wire::{PropId, Value};
 
-/// The module's id, and its methods'.
-const MODULE: u16 = 22;
-const OPEN: u16 = 379;
-const GET: u16 = 380;
-const SCAN: u16 = 381;
-const CLOSE: u16 = 387;
-const DESTROY: u16 = 388;
-const GET_MANY: u16 = 2838;
+use super::db_resolve::{self, default};
 
-/// Record keys, from the host's id table.
-const NAME: PropId = PropId(394);
-const HANDLE: PropId = PropId(400);
-const TABLE: PropId = PropId(404);
-const KEY: PropId = PropId(405);
-const FOUND: PropId = PropId(406);
-const PREFIX: PropId = PropId(407);
-const KEYS_ONLY: PropId = PropId(408);
-const ERROR: PropId = PropId(403);
-const KEYS: PropId = PropId(2796);
+/// The record keys that aren't resolved by shape (`getMany`'s keys, a
+/// reply's found and error): these stay at build 357201's numbers.
+const FOUND: PropId = PropId(default::FOUND);
+const ERROR: PropId = PropId(default::ERROR);
+const KEYS: PropId = PropId(default::KEYS);
 
 /// How long a query from another thread waits for the guest's thread.
 pub(crate) const STORE_WAIT: Duration = Duration::from_millis(500);
@@ -81,57 +69,86 @@ fn field(record: &Value, k: PropId) -> Option<&Value> {
 }
 
 /// A host call the guest made: an open, a close or a destroy of its store.
+/// Every call teaches the resolver the module and method numbers by shape.
 pub(crate) fn on_call(buf: &[u8]) {
     let Ok(f) = Frame::from_bytes(buf) else {
         return;
     };
-    if f.kind != frame::CALL || f.module != MODULE {
+    if f.kind != frame::CALL {
         return;
     }
     let Ok(record) = f.record_value() else {
         return;
     };
-    match f.method {
-        OPEN => {
-            if let Some(Value::Str(name)) = field(&record, NAME) {
-                *lock(&OPENING) = Some((f.call, name.clone()));
-            }
+    db_resolve::on_call(f.module, f.method, f.call, &record);
+    apply_reopen();
+    if f.module != db_resolve::module() {
+        return;
+    }
+    // The open, by its shape (a string and an array, no handle): its name
+    // for the log, until the reply carries the handle.
+    if let Value::Object(pairs) = &record {
+        let has_int = pairs
+            .iter()
+            .any(|(_, v)| matches!(v, Value::I32(_) | Value::I64(_)));
+        let has_arr = pairs
+            .iter()
+            .any(|(_, v)| matches!(v, Value::Array(_) | Value::U32Array(_)));
+        if !has_int && has_arr {
+            let name = pairs.iter().find_map(|(_, v)| match v {
+                Value::Str(s) => Some(s.clone()),
+                _ => None,
+            });
+            *lock(&OPENING) = Some((f.call, name.unwrap_or_default()));
+            return;
         }
-        CLOSE => {
-            let closed = field(&record, HANDLE).and_then(Value::as_int);
-            let mut store = lock(&STORE);
-            if store
-                .as_ref()
-                .is_some_and(|(_, h)| Some(i64::from(*h)) == closed)
-            {
-                *store = None;
-            }
+    }
+    // A close or destroy clears the store's handle.
+    if f.method == default::CLOSE {
+        let closed = field(&record, db_resolve::handle_id()).and_then(Value::as_int);
+        let mut store = lock(&STORE);
+        if store
+            .as_ref()
+            .is_some_and(|(_, h)| Some(i64::from(*h)) == closed)
+        {
+            *store = None;
         }
-        DESTROY => *lock(&STORE) = None,
-        _ => {}
+    } else if f.method == default::DESTROY {
+        *lock(&STORE) = None;
     }
 }
 
-/// The reply to a host call the guest made: the handle of the store it
-/// opened.
+/// The reply to a host call the guest made. The resolver confirms the
+/// open's module and the handle it returned.
 pub(crate) fn on_reply(reply: &[u8]) {
     let Ok(f) = Frame::from_bytes(reply) else {
         return;
     };
-    if f.kind != frame::REPLY || f.module != MODULE || f.method != OPEN {
+    if f.kind != frame::REPLY {
         return;
     }
-    let Some((call, name)) = lock(&OPENING).take() else {
+    let Ok(record) = f.record_value() else {
         return;
     };
-    let handle = f
-        .record_value()
-        .ok()
-        .and_then(|r| field(&r, HANDLE).and_then(Value::as_int))
-        .and_then(|h| i32::try_from(h).ok());
-    if let (true, Some(h)) = (call == f.call, handle) {
+    if let Some(h) = db_resolve::on_reply(f.module, f.method, f.call, &record) {
+        let name = lock(&OPENING).take().map_or_else(String::new, |(_, n)| n);
         super::log(&format!("store: the guest opened its store as handle {h}"));
         *lock(&STORE) = Some((name, h));
+    }
+    apply_reopen();
+}
+
+/// When resolving the module corrected the handle field, re-read the open
+/// store's handle from the open reply.
+fn apply_reopen() {
+    if let Some(h) = db_resolve::reopen_handle() {
+        let mut store = lock(&STORE);
+        if let Some((name, old)) = store.take() {
+            if old != h {
+                super::log(&format!("store: handle re-read as {h} (was {old})"));
+            }
+            *store = Some((name, h));
+        }
     }
 }
 
@@ -184,10 +201,10 @@ fn run(call: Vec<u8>) -> Option<Vec<u8>> {
 fn query(method: u16, fields: Vec<(PropId, Value)>) -> Option<(Value, Vec<u8>)> {
     let (_, handle) = lock(&STORE).clone()?;
     let mut fields = fields;
-    fields.push((HANDLE, Value::I32(handle)));
+    fields.push((db_resolve::handle_id(), Value::I32(handle)));
     fields.sort_by_key(|(p, _)| p.0);
     let id = CALL_IDS | (NEXT_CALL.fetch_add(1, Ordering::Relaxed) & 0xffff);
-    let call = Frame::call(MODULE, method, id, &Value::Object(fields)).to_bytes();
+    let call = Frame::call(db_resolve::module(), method, id, &Value::Object(fields)).to_bytes();
     let n = CALLS.fetch_add(1, Ordering::Relaxed);
     let reply = Frame::from_bytes(&run(call)?).ok()?;
     let record = reply.record_value().ok()?;
@@ -224,20 +241,83 @@ fn text(s: &str) -> Value {
     Value::Str(s.to_string())
 }
 
+/// A debug read: `store.req` holds one line (`sel`, `get <table> <key>`,
+/// `many <table> <k1,k2>` or `scan <table> [prefix]`) and the host logs
+/// what the guest's store answers. Cleared after. For checking a
+/// client-state read on a build.
+pub(crate) fn poll_req() {
+    let path = super::config_file("store.req");
+    let Ok(line) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let line = line.trim().to_string();
+    if line.is_empty() {
+        return;
+    }
+    let _ = std::fs::write(&path, "");
+    let store = GuestStore;
+    super::log(&format!(
+        "store.req: {line:?} (open={:?}, on_guest={})",
+        lock(&STORE).clone(),
+        on_guest_thread()
+    ));
+    let mut w = line.split_whitespace();
+    match (w.next(), w.next(), w.next()) {
+        (Some("sel"), ..) => super::log(&format!(
+            "store.req sel -> {:?}",
+            store
+                .get("meta", "selected")
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        )),
+        (Some("get"), Some(t), Some(k)) => super::log(&format!(
+            "store.req get {t}/{k} -> {} bytes",
+            store.get(t, k).as_ref().map_or(0, Vec::len)
+        )),
+        (Some("many"), Some(t), Some(ks)) => {
+            let keys: Vec<String> = ks.split(',').map(str::to_string).collect();
+            super::log(&format!(
+                "store.req many {t} -> {} rows",
+                store.get_many(t, &keys).len()
+            ));
+        }
+        (Some("scan"), Some(t), prefix) => {
+            let rows = store.scan(t, prefix.unwrap_or(""));
+            super::log(&format!(
+                "store.req scan {t} -> {} rows {:?}",
+                rows.len(),
+                rows.iter()
+                    .take(6)
+                    .map(|(k, _)| k.clone())
+                    .collect::<Vec<_>>()
+            ));
+        }
+        other => super::log(&format!("store.req: unknown {other:?}")),
+    }
+}
+
 /// The guest's store, read with rekindle's own calls into its module.
 pub(crate) struct GuestStore;
 
 impl StoreReader for GuestStore {
     fn get(&self, table: &str, key: &str) -> Option<Vec<u8>> {
-        let (record, body) = query(GET, vec![(TABLE, text(table)), (KEY, text(key))])?;
+        let (record, body) = query(
+            db_resolve::get(),
+            vec![
+                (db_resolve::table_id(), text(table)),
+                (db_resolve::key_id(), text(key)),
+            ],
+        )?;
         (field(&record, FOUND) == Some(&Value::Bool(true))).then_some(body)
     }
 
     fn get_many(&self, table: &str, keys: &[String]) -> Vec<(String, Vec<u8>)> {
         let keys = Value::Array(keys.iter().map(|k| text(k)).collect());
-        query(GET_MANY, vec![(TABLE, text(table)), (KEYS, keys)])
-            .map(|(_, body)| rows(&body))
-            .unwrap_or_default()
+        query(
+            default::GET_MANY,
+            vec![(db_resolve::table_id(), text(table)), (KEYS, keys)],
+        )
+        .map(|(_, body)| rows(&body))
+        .unwrap_or_default()
     }
 
     fn scan(&self, table: &str, prefix: &str) -> Vec<(String, Vec<u8>)> {
@@ -254,11 +334,11 @@ impl StoreReader for GuestStore {
 
 fn scan(table: &str, prefix: &str, keys_only: bool) -> Vec<(String, Vec<u8>)> {
     let fields = vec![
-        (TABLE, text(table)),
-        (PREFIX, text(prefix)),
-        (KEYS_ONLY, Value::Bool(keys_only)),
+        (db_resolve::table_id(), text(table)),
+        (db_resolve::prefix_id(), text(prefix)),
+        (db_resolve::keys_only_id(), Value::Bool(keys_only)),
     ];
-    query(SCAN, fields)
+    query(db_resolve::scan(), fields)
         .map(|(_, body)| rows(&body))
         .unwrap_or_default()
 }
