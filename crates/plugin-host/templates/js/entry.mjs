@@ -6,9 +6,10 @@
 // when the manifest's capabilities cover them) from the plugin's handlers:
 // its named exports, or a default-exported object. Each handler the plugin
 // leaves out gets a default. Interactions go to callbacks registered through
-// the SDK (`panel.on(...)`, `registerCommand(id, title, run)`,
-// `slots.add(slot, item, onClick)`, ...) before the plugin's own handler
-// sees them.
+// the SDK (JSX handlers, `registerCommand(id, title, run)`,
+// `slots.chatBar.add({ onClick })`, ...) before the plugin's own handler
+// sees them. Intercepted events and REST requests go only to the callbacks
+// given to `events.intercept`, `events.onRequest` and `events.onResponse`.
 //
 // A handler that throws has the error and its stack logged, and the plugin
 // carries on with the hook's default (`onCompose` then leaves the message as
@@ -48,10 +49,14 @@ const HANDLERS = [
   'onUpload',
   'render',
   'onNotification',
-  'onIntercept',
-  'onRequest',
-  'onResponse',
 ];
+
+/** Handlers that were replaced, and what replaced them. */
+const REPLACED = {
+  onIntercept: '`events.intercept(tag, handler)`, one handler per event tag',
+  onRequest: '`events.onRequest(route, handler)`, one handler per route',
+  onResponse: '`events.onResponse(route, handler)`, one handler per route',
+};
 
 /** Handlers the client calls only with a capability, and the export that carries them. */
 const GATED = {
@@ -59,11 +64,8 @@ const GATED = {
   onUpload: ['compose-handler', 'compose'],
   render: ['renderer', 'render-messages'],
   onNotification: ['notification-filter', 'notifications'],
-  onIntercept: ['event-filter', 'intercept'],
-  onRequest: ['http-filter', 'intercept-http'],
   onTreeEvents: ['ui-tree-handler', 'ui'],
   onClosed: ['ui-tree-handler', 'ui'],
-  onResponse: ['http-filter', 'intercept-http'],
 };
 
 // Checked at build time (this module runs during `rekindle build`), so a
@@ -83,6 +85,7 @@ function distance(a, b) {
 }
 for (const [name, value] of Object.entries(handlers)) {
   if (typeof value !== 'function' || name.startsWith('_')) continue;
+  if (REPLACED[name]) throw new Error(`\`${name}\` is no longer a handler; use ${REPLACED[name]}`);
   // (`async` handlers are refused by the build from the source: the bundler
   // lowers async functions, so they can't be told apart here. A handler that
   // returns a Promise anyway is logged when it runs; see `safely`.)
@@ -220,8 +223,8 @@ const uiHandler = {
   },
 };
 
-// Tree events on a panel's elements go the way panel events go: the SDK
-// callback for the element, then `onUi`. The rest reach `onTreeEvents`.
+// Tree events go to the JSX handlers of their nodes first. The rest reach
+// `onTreeEvents`.
 const uiTreeHandler = {
   onTreeEvents(batch) {
     const split = registry.treeEvents ? safely('the SDK on tree events', () => registry.treeEvents(batch), undefined) : undefined;
@@ -270,18 +273,23 @@ const notificationFilter = {
   },
 };
 
+const PASS = { tag: 'pass' };
+
 const eventFilter = {
   onIntercept(event) {
-    return orDefault(handle('onIntercept', [event]), { tag: 'pass' });
+    const f = registry.filters.event;
+    return (f && safely(`the intercept handler for \`${event.tag}\``, () => f(event), PASS)) || PASS;
   },
 };
 
 const httpFilter = {
   onRequest(req) {
-    return orDefault(handle('onRequest', [req]), { tag: 'pass' });
+    const f = registry.filters.request;
+    return (f && safely(`the request handler for \`${req.method} ${req.path}\``, () => f(req), PASS)) || PASS;
   },
   onResponse(res) {
-    return orDefault(handle('onResponse', [res]), { tag: 'pass' });
+    const f = registry.filters.response;
+    return (f && safely(`the response handler for \`${res.method} ${res.path}\``, () => f(res), PASS)) || PASS;
   },
 };
 

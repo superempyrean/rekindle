@@ -20,13 +20,15 @@
 // JSX, a binding that reads `store.tint` updates when the user changes it.
 //
 // Types: toggle, select, slider, number, text, secret, color, keybind,
-// string-list, table, users, channels, guilds. A secret is text the settings
-// page masks, such as an API key; read it with `text`. Changes arrive in `onSettingsChanged(key)`
+// string-list, table, users, channels, guilds, custom. A secret is text the
+// settings page masks, such as an API key; read it with `text`. A custom
+// setting has no value: it is a place in the page that `field(key, view)`
+// draws (needs `ui`). Changes arrive in `onSettingsChanged(key)`
 // (and `onChange` callbacks); renders re-run by themselves.
 
-import * as raw from 'rekindle:plugin/settings@0.12.0';
-import type { Color } from 'rekindle:plugin/types@0.12.0';
-import { __registry, call, RekindleError } from 'rekindle';
+import * as raw from 'rekindle:plugin/settings@0.13.0';
+import type { Color } from 'rekindle:plugin/types@0.13.0';
+import { __registry, call, RekindleError, views, type Root, type View } from 'rekindle';
 
 export type SettingValue = raw.SettingValue;
 
@@ -87,6 +89,17 @@ export const store: Settings = new Proxy({} as Record<string, unknown>, {
       ? { enumerable: true, configurable: true, writable: true, value: fromValue(key, raw.get(key)) }
       : undefined,
 }) as unknown as Settings;
+
+/**
+ * Draw the custom setting `key` in your generated settings page, under its
+ * label and description, with `view`, a JSX component.
+ *
+ *   { "key": "preview", "type": "custom", "label": "Preview" }
+ *   settings.field('preview', () => <text>{settings.store.greeting}, world</text>);
+ */
+export function field(key: string, view: View): Root {
+  return views().open({ tag: 'settings-field', val: key }, view);
+}
 
 /** The current value (the schema default if the user never changed it). */
 export function get(key: string): SettingValue | undefined {

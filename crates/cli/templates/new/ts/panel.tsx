@@ -1,42 +1,41 @@
-// {{TITLE}}: a settings panel driving the theme, saved in storage.
+// {{TITLE}}: a page driving the theme, saved in storage.
 //
-// Panels are stateless: show the panel again with current values after a
-// change. Read storage in `activate`, not at the top level (which runs at
-// build time).
+// The page is JSX. Storage reads inside it re-run when the value changes, so
+// the client always shows the current values. Read storage in `activate`
+// or in the page, not at the top level (which runs at build time).
 
 import { definePlugin, hex, toHex, type Color } from 'rekindle';
 import * as storage from 'rekindle/storage';
 import * as theme from 'rekindle/theme';
-import { Panel } from 'rekindle/ui';
+import { page } from 'rekindle/ui';
 
-let accent: Color = hex('#eb459e');
-let enabled = true;
+const accent = (): Color => hex(storage.get('accent') ?? '#eb459e');
+const enabled = (): boolean => storage.getOr('enabled', true);
 
-function update(): void {
-  if (enabled) theme.set('background-brand', accent);
+function apply(): void {
+  if (enabled()) theme.set('background-brand', accent());
   else theme.reset('background-brand');
+}
 
-  new Panel('settings', '{{TITLE}}')
-    .text('Pick an accent color for the client.')
-    .toggle('enabled', 'Enabled', enabled)
-    .colorPicker('accent', 'Accent', accent)
-    .on('enabled', (on: boolean) => {
-      enabled = on;
-      storage.set('enabled', on);
-      update();
-    })
-    .on('accent', (c: Color) => {
-      accent = c;
-      storage.set('accent', toHex(c));
-      update();
-    })
-    .show();
+function Settings() {
+  return (
+    <page title="{{TITLE}}">
+      <text>Pick an accent color for the client.</text>
+      <switch id="enabled" label="Enabled" on={enabled()} onChange={(on: boolean) => {
+        storage.set('enabled', on);
+        apply();
+      }} />
+      <color-picker id="accent" label="Accent" value={accent()} onChange={(c: Color) => {
+        storage.set('accent', toHex(c));
+        apply();
+      }} />
+    </page>
+  );
 }
 
 export default definePlugin({
   activate() {
-    accent = hex(storage.get('accent') ?? '#eb459e');
-    enabled = storage.getOr('enabled', true);
-    update();
+    apply();
+    page('settings', Settings);
   },
 });

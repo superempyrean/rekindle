@@ -10,7 +10,7 @@ import * as commands from 'rekindle/commands';
 import * as compose from 'rekindle/compose';
 import { channelKind, messageFlags, perms, permissionNames } from 'rekindle/consts';
 import * as decorations from 'rekindle/decorations';
-import { Elements, element, uiValue } from 'rekindle/elements';
+import { Elements, uiValue } from 'rekindle/elements';
 import * as events from 'rekindle/events';
 import * as files from 'rekindle/files';
 import * as http from 'rekindle/http';
@@ -55,7 +55,8 @@ export const surface = definePlugin({
     slots.userMenuItem(new slots.MenuItem('u', 'U'), (u, guild) => log.info(`${u.name} ${guild}`));
     slots.button(slots.GUILD_LIST, 'b', 'check', 'Tip', { active: true, onClick: () => local.markAllRead() });
     slots.bindClick('edit', { label: 'Edit', when: ['own-message'], modifiers: slots.mods('shift') }, (m) => local.startEdit(m));
-    slots.profileSection('p', 'P', (u) => slots.setProfileSection('p', u.id, new Elements().field('a', 'b')));
+    slots.profileSections.add({ id: 'p', title: 'P', render: (u) => () => <field label="a" value={u.name} /> });
+    slots.chatBar.add({ id: 'c', icon: 'smile', tooltip: 'C', popout: () => <popout title="C"><text>c</text></popout> });
     slots.setVoiceStatus('v', 'Call', 1n);
     decorations.set(decorations.NAME_BADGE, 1n, { icon: 'shield', tooltip: 'Mod' });
     decorations.onClick(decorations.NAME_BADGE, (k) => log.info(`${k}`));
@@ -64,8 +65,23 @@ export const surface = definePlugin({
     commands.register(new commands.SlashCommand('x', 'X').text('t', 'T').choice('c', 'C', [['a', 'a']]).autocomplete(), (inv) =>
       commands.local([span(commands.text(inv, 't') ?? '', { bold: true, color: 'text-muted' })]),
     );
-    new ui.Panel('p', 'P').toggle('t', 'T', true).slider('s', 'S', 1, { min: 0, max: 2 }).on('t', (v: boolean) => log.info(`${v}`)).show();
-    ui.setSettingsExtra([element.button('test', 'Test')]);
+    ui.page('p', () => (
+      <page title="P">
+        <switch label="T" on onChange={(v: boolean) => log.info(`${v}`)} />
+        <slider label="S" min={0} max={2} value={1} />
+      </page>
+    ));
+    ui.settingsExtra(() => <button label="Test" onPress={() => log.info('test')} />);
+    settings.field('preview', () => <text>{settings.text('t')}</text>);
+    decorations.accessory({ id: 1n, channel: 2n, guild: undefined, author: 3n }, () => <text variant="muted">a</text>);
+    events.intercept('message-created', (m) => (m.content.includes('x') ? events.drop() : undefined));
+    events.intercept('typing', () => events.pass());
+    events.onRequest('POST /channels/:id/messages', (req) => (req.params.id === '1' ? events.dropRequest() : { ...req.json<{ content: string }>(), content: 'y' }));
+    events.onResponse('GET /users/:id/profile', (res) => {
+      const p = res.json();
+      delete p.theme_colors;
+      return p;
+    });
     ui.registerKeybind('k', 'K', 'Ctrl+K', () => ui.toast('k'));
     ui.notice('hi', 'info', 'OK', () => ui.dismissNotice());
     theme.hideSurface('chat.gift-button');

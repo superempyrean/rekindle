@@ -3,31 +3,29 @@
 
 import { definePlugin, log } from 'rekindle';
 import * as events from 'rekindle/events';
+import { createSignal } from 'rekindle/jsx';
 import * as state from 'rekindle/state';
-import { Panel } from 'rekindle/ui';
+import { page } from 'rekindle/ui';
 
-let switches = 0;
-let current = '(none yet)';
-
-function show(): void {
-  new Panel('status', '{{TITLE}}')
-    .text(`Channel switches this session: ${switches}`)
-    .text(`Current channel: ${current}`)
-    .show();
-}
+const [switches, setSwitches] = createSignal(0);
+const [current, setCurrent] = createSignal('(none yet)');
 
 export default definePlugin({
   activate() {
     events.on('selection-changed', (sel) => {
       if (sel.channel === undefined) return;
-      switches += 1;
+      setSwitches(switches() + 1);
       // Events carry ids; the records come from client state.
-      current = `#${state.channel(sel.channel)?.name ?? sel.channel}`;
-      show();
+      setCurrent(`#${state.channel(sel.channel)?.name ?? sel.channel}`);
     });
     events.on('my-presence', (status) => log.info(`presence is now ${status}`));
     // Only these kinds reach the plugin.
     events.subscribe(['selection-changed', 'my-presence']);
-    show();
+    page('status', () => (
+      <page title="{{TITLE}}">
+        <text>Channel switches this session: {switches()}</text>
+        <text>Current channel: {current()}</text>
+      </page>
+    ));
   },
 });

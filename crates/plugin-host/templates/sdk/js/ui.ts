@@ -1,130 +1,72 @@
-// rekindle/ui: panels, modals, the settings page's extras, palette commands,
-// keybinds, toasts, notices, images and navigation (needs `ui`).
+// rekindle/ui: pages, modals, popouts, the settings page's extras, palette
+// commands, keybinds, toasts, notices, images and navigation (needs `ui`).
 //
-//   new Panel('main', 'My Plugin')
-//     .text('Shown at the top.')
-//     .toggle('enabled', 'Enabled', true)
-//     .textInput('name', 'Name', '', 'your name')
-//     .button('save', 'Save')
-//     .on('save', () => save())
-//     .show();
+// A page, modal or popout is a view, a JSX component, so write it in a .tsx
+// file. It draws from signals and settings, and the client gets only what
+// changed:
 //
-// React to an element right where you add it, with `.on(element, value =>
-// ...)`, or in an `onUi` handler (`{ surface, element, value }`; `uiValue`
-// reads the value). Panels are stateless: the client doesn't remember what
-// was typed, so show the panel again with current values after a change.
-// A text input reports its whole text after every edit in the client
-// (desktop, Android and iOS). The `rekindle dev` preview reports it once,
-// on Enter or when the field loses focus.
+//   const [count, setCount] = createSignal(0);
+//   ui.page('main', () => (
+//     <page title="Counter">
+//       <text>{count()} clicks</text>
+//       <button label="Add one" onPress={() => setCount(count() + 1)} />
+//     </page>
+//   ));
 //
 // Slots (menus, buttons) are `rekindle/slots`; badges and accessories
 // `rekindle/decorations`; slash commands `rekindle/commands`.
 
-import * as raw from 'rekindle:plugin/ui@0.12.0';
-import type { Target, UiEvent } from 'rekindle:plugin/types@0.12.0';
+import * as raw from 'rekindle:plugin/ui@0.13.0';
+import type { Target } from 'rekindle:plugin/types@0.13.0';
 import { __registry, call, u64, views, type Id, type Root, type View } from 'rekindle';
-import { Elements, on, toElements, type Element } from 'rekindle/elements';
-import { close, closeKind, node, rootOf, showElements } from 'rekindle/tree';
-import { pickerTabs } from 'rekindle/slots';
+import { on } from 'rekindle/elements';
 
-export { element, Elements, on, uiValue } from 'rekindle/elements';
+export { on, uiValue } from 'rekindle/elements';
 export { span, token, rgba } from 'rekindle';
 export type { Root, View } from 'rekindle';
 export * as slots from 'rekindle/slots';
-export type { Element };
 export type ToastKind = raw.ToastKind;
 export type UiError = raw.UiError;
 
-/** The `onUi` surface of your settings page's extra elements. */
-export const SETTINGS_PAGE = 'settings-page';
 /** The `onUi` surface of your notice's button (element `button`). */
 export const NOTICE = 'notice';
-
-/** A panel (or, with `showModal`, a dialog). Builder methods chain. */
-export class Panel extends Elements {
-  /** `id` is unique within your plugin; showing an id again replaces that panel. */
-  constructor(
-    readonly id: string,
-    readonly title: string,
-  ) {
-    super();
-  }
-
-  /**
-   * Call `handler` when the user changes `element` of this panel, with the
-   * new value (a toggle gives a boolean, a text input a string, ...; a button
-   * gives `undefined`). Replaces any earlier callback for that element.
-   */
-  on(element: string, handler: (value: any, event: UiEvent) => void): this {
-    on(this.id, element, handler);
-    return this;
-  }
-
-  /**
-   * Show (or replace) the panel: on your page, or as the body of your
-   * emoji-picker tab with this id (`slots.pickerTab`). Showing it again
-   * sends only what changed.
-   */
-  show(): this {
-    if (pickerTabs.has(this.id)) showElements(this.id, { tag: 'picker-tab', val: this.id }, node('column', { id: this.id }), this.elements);
-    else showElements(this.id, { tag: 'page' }, node('page', { id: this.id, title: this.title }), this.elements);
-    return this;
-  }
-  /**
-   * Show it as a modal dialog over the client (one per plugin; the user can
-   * always dismiss it). It opens only during a user gesture; once open,
-   * showing it again changes it at any time.
-   */
-  showModal(): this {
-    if (rootOf(this.id) === undefined) closeKind('modal');
-    showElements(this.id, { tag: 'modal' }, node('modal', { id: this.id, title: this.title }), this.elements);
-    return this;
-  }
-  remove(): void {
-    close(this.id);
-  }
-}
-
-export function removePanel(id: string): void {
-  close(id);
-}
-
-export function closeModal(): void {
-  closeKind('modal');
-  __registry.views?.close((k) => k.tag === 'modal');
-}
 
 /** Where a popout opens beside its anchor. */
 export type Placement = 'above' | 'below' | 'start' | 'end';
 
 /**
- * Open `view`, a JSX component, in a popout beside one of your slot items
+ * Open your page `id` beside your generated settings, in rekindle's
+ * settings. `view` returns a `<page title="...">`. Opening it again with the
+ * same id gives it a new view.
+ */
+export function page(id: string, view: View): Root {
+  return views().open({ tag: 'page' }, view, id);
+}
+
+/**
+ * Open `view` in a popout beside one of your slot items
  * (`slots.chatBar.add(...)` returns one). It opens only during a user
  * gesture, such as the click on that item. Opening it again replaces the
- * one open there. Hosts that don't draw popouts yet draw it as a modal.
+ * one open there. A bar item's `popout` field opens one on every click.
  */
 export function popout(anchor: { readonly slot: string; readonly id: string }, view: View, placement: Placement = 'above'): Root {
   return views().open({ tag: 'popout', val: [anchor.slot, anchor.id, placement] }, view, anchor.id);
 }
 
 /**
- * Open `view`, a JSX component, as a modal dialog. A plugin has one modal
- * open at a time, and it opens only during a user gesture. `id` names its
- * surface in tests.
+ * Open `view` as a modal dialog. A plugin has one modal open at a time, and
+ * it opens only during a user gesture. `id` names its surface in tests.
  */
 export function modal(view: View, id?: string): Root {
   return views().open({ tag: 'modal' }, view, id);
 }
 
 /**
- * Extra elements under your generated settings page, for what the schema
- * can't express (a preview, a "test" button). Interactions arrive via `onUi`
- * with surface `settings-page` (or `on(SETTINGS_PAGE, element, ...)`).
+ * Draw `view` under your generated settings page, for what the schema
+ * can't express (a preview, a "test" button).
  */
-export function setSettingsExtra(elements: Elements | Element[]): void {
-  const list = toElements(elements);
-  if (list.length === 0) close(SETTINGS_PAGE);
-  else showElements(SETTINGS_PAGE, { tag: 'settings-extra' }, node('column'), list);
+export function settingsExtra(view: View): Root {
+  return views().open({ tag: 'settings-extra' }, view, 'settings-extra');
 }
 
 /**

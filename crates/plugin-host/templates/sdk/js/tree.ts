@@ -11,14 +11,12 @@
 // with a new description: it compares the two and sends only the ops that
 // change the host's tree. Nodes with a `key` keep their identity when they
 // move. Events arrive at the plugin's `onTreeEvents`; `handleOf(node)` says
-// which node it was. `Panel` (`rekindle/ui`) is built on this module.
+// which node it was. A view that changes as the plugin's state does is JSX
+// (`rekindle/jsx`).
 
-import * as raw from 'rekindle:plugin/ui-tree@0.12.0';
-import * as ui from 'rekindle:plugin/ui@0.12.0';
-import type { MessageRef, Span, Target, UiEvent, UiValue } from 'rekindle:plugin/types@0.12.0';
-import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.12.0';
+import * as raw from 'rekindle:plugin/ui-tree@0.13.0';
+import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.13.0';
 import { __registry, log } from 'rekindle';
-import type { Element } from 'rekindle/elements';
 
 export type RootKind = raw.RootKind;
 export type PropValue = raw.PropValue;
@@ -37,8 +35,6 @@ export interface Node {
   text?: string;
   children: Node[];
   listens: string[];
-  /** A rich-text span's click target, which the SDK follows when the span is pressed. */
-  target?: Target;
 }
 
 /** A node of `component`. A string child is a `#text` node. */
@@ -212,8 +208,6 @@ export interface Handle {
   id?: string;
   component: string;
   props: Record<string, Prop>;
-  /** A rich-text span's click target. */
-  target?: Target;
 }
 
 export function handleOf(id: number): Handle | undefined {
@@ -222,7 +216,7 @@ export function handleOf(id: number): Handle | undefined {
     const m = find(s.root);
     if (m) {
       const h = m.node.props.id;
-      return { surface, id: typeof h === 'string' ? h : undefined, component: m.node.component, props: m.node.props, target: m.node.target };
+      return { surface, id: typeof h === 'string' ? h : undefined, component: m.node.component, props: m.node.props };
     }
   }
   return undefined;
@@ -238,132 +232,6 @@ export function icons(): string[] {
   return raw.icons();
 }
 
-// ---- Element lists drawn as trees (panels, accessories, profile sections) ----
-
-/** The surfaces element lists were shown under. */
-const elementRoots = new Set<string>();
-
-function elementNode(e: Element): Node {
-  const withId = (id: string, n: Node): Node => ({ ...n, key: id, props: { ...n.props, id } });
-  switch (e.tag) {
-    case 'heading':
-      return node('text', { variant: 'heading' }, [e.val]);
-    case 'text':
-      return node('text', {}, [e.val]);
-    case 'rich-text':
-      return node('text', {}, e.val.map(spanNode));
-    case 'separator':
-      return node('separator');
-    case 'toggle':
-      return withId(e.val.id, node('switch', { label: e.val.label, on: e.val.value }, [], ['change']));
-    case 'slider': {
-      const s = e.val;
-      return withId(s.id, node('slider', { label: s.label, min: s.min, max: s.max, step: s.step, value: s.value }, [], ['change']));
-    }
-    case 'color-picker':
-      return withId(e.val.id, node('color-picker', { label: e.val.label, value: e.val.value }, [], ['change']));
-    case 'text-input': {
-      const t = e.val;
-      return withId(t.id, node('input', { label: t.label, value: t.value, placeholder: t.placeholder, variant: t.multiline ? 'multiline' : undefined }, [], ['input']));
-    }
-    case 'button': {
-      const b = e.val;
-      return withId(b.id, node('button', { label: b.label, icon: b.icon, variant: b.danger ? 'danger' : undefined }, [], ['press']));
-    }
-    case 'select':
-      return withId(e.val.id, node('select', { label: e.val.label, options: e.val.options, selected: e.val.selected }, [], ['change']));
-    case 'table':
-      return withId(e.val.id, node('table', { label: e.val.label, columns: e.val.columns, rows: e.val.rows.flat() }, [], ['change']));
-    case 'string-list':
-      return withId(e.val.id, node('string-list', { label: e.val.label, items: e.val.items, placeholder: e.val.placeholder }, [], ['change']));
-    case 'image':
-      return node('image', { asset: e.val[0], width: e.val[1], height: e.val[2] });
-    case 'user':
-      return node('avatar', { user: e.val.toString() });
-    case 'field':
-      return node('field', { label: e.val[0], value: e.val[1] });
-  }
-}
-
-/** A rich-text span as a `span` node, or a `#text` node if it has no style. A span with a target listens for `press`. */
-function spanNode(s: Span): Node {
-  const plain = !s.bold && !s.italic && !s.code && !s.color && !s.target;
-  if (plain) return textNode(s.text);
-  const n = node(
-    'span',
-    {
-      bold: s.bold || undefined,
-      italic: s.italic || undefined,
-      code: s.code || undefined,
-      token: s.color?.tag === 'token' ? s.color.val : undefined,
-      color: s.color?.tag === 'rgba' ? s.color.val : undefined,
-    },
-    [s.text],
-    s.target ? ['press'] : [],
-  );
-  return { ...n, target: s.target };
-}
-
-/** Do what pressing a span with a target does: open the link, or go to what it names. */
-function follow(target: Target): void {
-  if (target.tag === 'none' || target.tag === 'selection') return;
-  if (target.tag === 'link') ui.openUrl(target.val);
-  else ui.navigate(target);
-}
-
-/** @internal Show `elements` under a root at `surface`. */
-export function showElements(surface: string, kind: RootKind, root: Node, elements: Element[]): void {
-  elementRoots.add(surface);
-  show(surface, kind, { ...root, children: elements.map(elementNode) });
-}
-
-/** The panel event a tree event on an element list's node stands for. */
-function uiEventOf(ev: TreeEvent): UiEvent | 'ignored' | undefined {
-  const h = handleOf(ev.node);
-  if (!h || !elementRoots.has(h.surface)) return undefined;
-  if (h.target && ev.kind === 'press') {
-    try {
-      follow(h.target);
-    } catch (e) {
-      log.warn(`couldn't follow a span's target: ${e}`);
-    }
-    return 'ignored';
-  }
-  if (h.id === undefined) return 'ignored';
-  const v = ev.value;
-  let value: UiValue | undefined;
-  if (ev.kind === 'press') value = { tag: 'clicked' };
-  else if (ev.kind === 'input' && v.tag === 'text' && h.component === 'input') value = { tag: 'text', val: v.val };
-  else if (ev.kind === 'change') {
-    if (v.tag === 'flag') value = { tag: 'toggled', val: v.val };
-    else if (v.tag === 'number') value = { tag: 'number', val: v.val };
-    else if (v.tag === 'color') value = { tag: 'color', val: v.val };
-    else if (v.tag === 'index') value = { tag: 'selected', val: v.val };
-    else if (v.tag === 'texts' && h.component === 'table') {
-      const cols = h.props.columns;
-      const width = Array.isArray(cols) && cols.length > 0 ? cols.length : 1;
-      const rows: string[][] = [];
-      for (let i = 0; i < v.val.length; i += width) rows.push(v.val.slice(i, i + width));
-      value = { tag: 'rows', val: rows };
-    } else if (v.tag === 'texts') value = { tag: 'items', val: v.val };
-  }
-  return value ? { surface: h.surface, element: h.id, value } : 'ignored';
-}
-
-__registry.treeEvents = (batch: TreeEvent[]) => {
-  const ui: UiEvent[] = [];
-  const rest: TreeEvent[] = [];
-  for (const ev of batch) {
-    const u = uiEventOf(ev);
-    if (u === undefined) rest.push(ev);
-    else if (u !== 'ignored') ui.push(u);
-  }
-  return { ui, rest };
-};
-
 __registry.treeClosed = (root: number) => {
   for (const [k, s] of shown) if (s.root.id === root) shown.delete(k);
 };
-
-/** @internal The accessory root kind of a message. */
-export const accessory = (message: MessageRef): RootKind => ({ tag: 'accessory', val: message });

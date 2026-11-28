@@ -20,17 +20,12 @@
 // `target`, `modifiers`). Message click bindings (`bindClick`) are gestures
 // on messages themselves: double-click to edit, and so on.
 
-import * as raw from 'rekindle:plugin/ui@0.12.0';
-import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.12.0';
-import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
-import { __registry, call, log, optU64, RekindleError, u64, views, type Id, type Root, type View } from 'rekindle';
-import { toElements, type Element, type Elements } from 'rekindle/elements';
-import { close, node, showElements } from 'rekindle/tree';
+import * as raw from 'rekindle:plugin/ui@0.13.0';
+import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.13.0';
+import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.13.0';
+import { __registry, call, log, optU64, RekindleError, views, type Id, type Root, type View } from 'rekindle';
 
-/** @internal Your emoji-picker tabs, by item id: a panel with one of these ids is the tab's body. */
-export const pickerTabs = new Set<string>();
-
-export { closeModal, toast } from 'rekindle/ui';
+export { toast } from 'rekindle/ui';
 export type { Icon, SlotClick, SlotEvent };
 export type MenuPredicate = raw.MenuPredicate;
 export type ClickArea = raw.ClickArea;
@@ -176,34 +171,6 @@ export function setActive(slot: string, id: string, active: boolean): void {
 }
 
 /**
- * A section in user profiles. `onOpen` runs when someone's profile opens
- * (before `onSlot`): answer with `setProfileSection(id, user.id, elements)`.
- */
-export function profileSection(id: string, title: string, onOpen?: (user: UserRef) => void): void {
-  call('slots.profileSection', () => raw.addItem(PROFILE_SECTION, { tag: 'list-item', val: { id, title } }));
-  if (onOpen) __registry.profile.set(id, (user) => onOpen(user));
-}
-
-/**
- * A tab in the client's emoji picker. Its body is your panel with the same
- * id: keep it current with `ui.showPanel`. `onClick` runs when the user
- * picks the tab, before `onSlot`.
- */
-export function pickerTab(id: string, title: string, onClick?: (target: Target, click: SlotClick) => void): void {
-  call('slots.pickerTab', () => raw.addItem(EXPRESSION_PICKER_TAB, { tag: 'list-item', val: { id, title } }));
-  pickerTabs.add(id);
-  if (onClick) __registry.slot.set(slotKey(EXPRESSION_PICKER_TAB, id), onClick);
-}
-
-/** Your profile section's content for one user. */
-export function setProfileSection(sectionId: string, user: Id, elements: Elements | Element[]): void {
-  const surface = `profile:${sectionId}:${u64(user)}`;
-  const list = toElements(elements);
-  if (list.length === 0) close(surface);
-  else showElements(surface, { tag: 'profile-section', val: [sectionId, u64(user)] }, node('column'), list);
-}
-
-/**
  * One line in the voice panel ("Call 1:02:33"). With `sinceMs`, the client
  * renders a live elapsed time after `text` (no timer needed). An empty `text`
  * removes it.
@@ -216,7 +183,6 @@ export function setVoiceStatus(id: string, text: string, sinceMs?: Id): void {
 export function remove(slot: string, id: string): void {
   raw.removeItem(slot, id);
   __registry.slot.delete(slotKey(slot, id));
-  if (slot === EXPRESSION_PICKER_TAB) pickerTabs.delete(id);
 }
 
 /** No modifier keys. */
@@ -307,6 +273,8 @@ export interface ButtonItem {
   image?: string;
   /** Runs on a click, before `onSlot`. */
   onClick?: (click: SlotClick) => void;
+  /** A JSX component drawn in a popout beside the button on every click, after `onClick`. */
+  popout?: View;
 }
 
 /** A menu item, for a menu slot. `A` is what `onClick` receives from the menu's target. */
@@ -326,7 +294,7 @@ export interface MenuEntry<A extends unknown[]> {
   onClick?: (...args: A) => void;
 }
 
-/** A tab in the client's emoji picker. Its body is `render`, or your panel with the same id. */
+/** A tab in the client's emoji picker. */
 export interface TabItem {
   id: string;
   title: string;
@@ -370,7 +338,6 @@ function track<T extends { id: string }>(
       try {
         call('slots.add', () => raw.addItem(slot, toRaw(current)));
         entry.available = true;
-        if (slot === EXPRESSION_PICKER_TAB) pickerTabs.add(current.id);
       } catch (e) {
         if (!(e instanceof RekindleError && e.code === 'unavailable')) throw e;
         entry.available = false;
@@ -412,7 +379,12 @@ function bar(name: string): BarSlot {
         name,
         item,
         (b) => ({ tag: 'icon-button', val: { id: b.id, icon: b.icon, image: b.image, tooltip: b.tooltip, active: b.active ?? false } }),
-        (b) => b.onClick && ((_t, c) => b.onClick!(c)),
+        (b) =>
+          (b.onClick || b.popout) &&
+          ((_t, c) => {
+            b.onClick?.(c);
+            if (b.popout) views().open({ tag: 'popout', val: [c.slot, c.item, 'above'] }, b.popout, c.item);
+          }),
       ),
   };
 }
@@ -495,7 +467,7 @@ export const dmList = bar(DM_LIST);
 /** The client's emoji picker, beside Emoji, GIFs and Stickers. */
 export const expressionPicker = {
   name: EXPRESSION_PICKER_TAB,
-  /** A tab whose body is `render`, or your `Panel` with the same id: keep it current with its `show()`. */
+  /** A tab whose body is `render`. */
   addTab: (item: TabItem): SlotHandle<TabItem> => {
     let body: Root | undefined;
     return track(
@@ -507,6 +479,39 @@ export const expressionPicker = {
         if (t.render && !body?.open) body = views().open({ tag: 'picker-tab', val: t.id }, t.render, t.id);
       },
       () => body?.close(),
+    );
+  },
+};
+
+/** A section in user profiles. */
+export interface SectionItem {
+  id: string;
+  title: string;
+  /** The section's body for `user`, whose profile opened: a JSX component. The SDK closes the one it drew for the profile before. */
+  render: (user: UserRef) => View;
+}
+
+/** Sections in user profiles. */
+export const profileSections = {
+  name: PROFILE_SECTION,
+  /** A section whose body is `render(user)` for the user whose profile is open. */
+  add: (item: SectionItem): SlotHandle<SectionItem> => {
+    let shown: Root | undefined;
+    return track(
+      PROFILE_SECTION,
+      item,
+      (t) => ({ tag: 'list-item', val: { id: t.id, title: t.title } }),
+      () => undefined,
+      (t) => {
+        __registry.profile.set(t.id, (user) => {
+          shown?.close();
+          shown = views().open({ tag: 'profile-section', val: [t.id, user.id] }, t.render(user));
+        });
+      },
+      () => {
+        shown?.close();
+        __registry.profile.delete(item.id);
+      },
     );
   },
 };

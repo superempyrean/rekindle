@@ -1,8 +1,8 @@
-// Exercises the SDK: callbacks registered where things are created (panel
-// elements, a command, a menu item, a click binding, a keybind, a slash
+// Exercises the SDK: callbacks registered where things are created (a page's
+// nodes, a command, a menu item, a click binding, a keybind, a slash
 // command, a setting, an event kind, a timer), the plugin's own handlers, and
-// the render isolate, each logging what it saw. (`surface.ts` beside this is
-// type-checked only.)
+// the render isolate, each logging what it saw. (`surface.tsx` beside this
+// is type-checked only.)
 import { definePlugin, hex, log, nowMillis, RekindleError, span, toHex } from 'rekindle';
 import { writeText } from 'rekindle/clipboard';
 import * as commands from 'rekindle/commands';
@@ -13,24 +13,26 @@ import * as settings from 'rekindle/settings';
 import * as slots from 'rekindle/slots';
 import * as state from 'rekindle/state';
 import * as storage from 'rekindle/storage';
+import { persisted } from 'rekindle/storage';
 import * as timer from 'rekindle/timer';
-import { Panel, registerCommand, registerKeybind, toast, uiValue } from 'rekindle/ui';
+import { openUrl, page, registerCommand, registerKeybind, toast } from 'rekindle/ui';
 
-function show(): void {
-  new Panel('settings', 'SDK fixture')
-    .richText([
-      span('count is '),
-      span(String(storage.getOr('count', 0)), { bold: true }),
-      span(' (docs)', { color: 'text-link', target: { tag: 'link', val: 'https://rekindle.dev/docs' } }),
-    ])
-    .toggle('on', 'Enabled', storage.getOr('on', false))
-    .textInput('name', 'Name', storage.get('name') ?? '', 'your name')
-    .button('bump', 'Bump')
-    .on('bump', () => {
-      storage.set('count', storage.getOr('count', 0) + 1);
-      show();
-    })
-    .show();
+// A persisted value read inside JSX re-runs its binding when it changes.
+const count = persisted<number>('count', 0);
+
+function Page() {
+  return (
+    <page title="SDK fixture">
+      <text>
+        count is <span bold>{String(count())}</span>
+        <span token="text-link" onPress={() => openUrl('https://rekindle.dev/docs')}> (docs)</span>
+      </text>
+      <switch id="on" label="Enabled" on={storage.getOr('on', false)} onChange={(on: boolean) => storage.set('on', on)} />
+      <input id="name" label="Name" placeholder="your name" value={storage.get('name') ?? ''}
+        onInput={(text: string) => storage.set('name', text)} />
+      <button id="bump" label="Bump" onPress={() => count.update((n) => n + 1)} />
+    </page>
+  );
 }
 
 /** Off a user gesture, an action is refused. */
@@ -66,15 +68,7 @@ export default definePlugin({
     settings.onChange('loud', () => log.info(`loud is ${settings.bool('loud')}`));
     events.on('message-created', (m) => log.info(`message from ${m.author.name}`));
     events.subscribe(['message']);
-    show();
-  },
-  // Text and toggle through the handler; the button through its callback.
-  onUi(ev) {
-    const text = uiValue.text(ev.value);
-    const on = uiValue.toggled(ev.value);
-    if (text !== undefined) storage.set('name', text);
-    if (on !== undefined) storage.set('on', on);
-    if (text !== undefined || on !== undefined) show();
+    page('settings', Page);
   },
   onCommand(id) {
     if (id === 'json') {

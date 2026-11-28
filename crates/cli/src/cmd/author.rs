@@ -104,12 +104,12 @@ impl Template {
             (Lang::TypeScript, Template::Menu) => include_str!("../../templates/new/ts/menu.ts"),
             (Lang::TypeScript, Template::Blank) => include_str!("../../templates/new/ts/blank.ts"),
             (Lang::TypeScript, Template::Theme) => include_str!("../../templates/new/ts/theme.ts"),
-            (Lang::TypeScript, Template::Panel) => include_str!("../../templates/new/ts/panel.ts"),
+            (Lang::TypeScript, Template::Panel) => include_str!("../../templates/new/ts/panel.tsx"),
             (Lang::TypeScript, Template::Events) => {
-                include_str!("../../templates/new/ts/events.ts")
+                include_str!("../../templates/new/ts/events.tsx")
             }
             (Lang::TypeScript, Template::Network) => {
-                include_str!("../../templates/new/ts/network.ts")
+                include_str!("../../templates/new/ts/network.tsx")
             }
         }
     }
@@ -117,7 +117,9 @@ impl Template {
     /// The TypeScript entry file: `.tsx` for a template written in JSX.
     fn ts_entry(self) -> &'static str {
         match self {
-            Template::Picker => "src/index.tsx",
+            Template::Picker | Template::Panel | Template::Events | Template::Network => {
+                "src/index.tsx"
+            }
             _ => "src/index.ts",
         }
     }

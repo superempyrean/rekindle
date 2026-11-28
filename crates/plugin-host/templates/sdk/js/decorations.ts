@@ -4,7 +4,7 @@
 // messages and pinned DM sections (needs `ui`).
 //
 //   decorations.set(decorations.NAME_BADGE, userId, { icon: 'shield', tooltip: 'Moderator' });
-//   decorations.setAccessory(message, new Elements().text('Translated: ...'));
+//   decorations.accessory(message, () => <text variant="muted">Translated: {translated()}</text>);
 //
 // Kinds (key in brackets): NAME_BADGE, PROFILE_BADGE, AVATAR_OVERLAY,
 // MEMBER_LIST_TRAILING, MEMBER_LIST_SUBTEXT, DM_LIST_TRAILING [user];
@@ -12,11 +12,9 @@
 // [guild]; MESSAGE_TRAILING [message]. Up to 5000 per plugin. Clicks on a
 // `clickable` one arrive as `onSlot` `decoration-clicked` (or `onClick`).
 
-import * as raw from 'rekindle:plugin/ui@0.12.0';
-import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.12.0';
-import { __registry, call, span, u64, type Id } from 'rekindle';
-import { toElements, type Element, type Elements } from 'rekindle/elements';
-import { accessory, close, node, showElements } from 'rekindle/tree';
+import * as raw from 'rekindle:plugin/ui@0.13.0';
+import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.13.0';
+import { __registry, call, span, u64, views, type Id, type Root, type View } from 'rekindle';
 
 export const NAME_BADGE = 'user.name-badge';
 export const PROFILE_BADGE = 'user.profile-badge';
@@ -68,14 +66,12 @@ export function onClick(kind: string, handler: (key: bigint) => void): void {
 }
 
 /**
- * Elements under a message (a translation, an edit history); `undefined`
- * removes them. Button clicks arrive via `onUi` with surface `message:<id>`.
+ * Draw `view`, a JSX component, under a message: a translation, an edit
+ * history. It replaces what you drew under that message before, and stays
+ * until it is closed or the message leaves the client's cache.
  */
-export function setAccessory(message: MessageRef, elements: Elements | Element[] | undefined): void {
-  const surface = `message:${message.id}`;
-  const list = elements && toElements(elements);
-  if (!list || list.length === 0) close(surface);
-  else showElements(surface, accessory(message), node('column'), list);
+export function accessory(message: MessageRef, view: View): Root {
+  return views().open({ tag: 'accessory', val: message }, view);
 }
 
 /**

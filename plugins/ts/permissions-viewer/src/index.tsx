@@ -9,7 +9,8 @@ import { definePlugin, log, RekindleError } from 'rekindle';
 import { permissionNames, perms } from 'rekindle/consts';
 import * as slots from 'rekindle/slots';
 import * as state from 'rekindle/state';
-import { closeModal, Panel } from 'rekindle/ui';
+import { For } from 'rekindle/jsx';
+import { modal } from 'rekindle/ui';
 import * as users from 'rekindle/users';
 
 const ITEM = 'view-permissions';
@@ -22,10 +23,17 @@ function describe(bits: bigint): string[] {
 }
 
 function show(title: string, subtitle: string, bits: bigint | undefined): void {
-  const p = new Panel('permissions', title).text(subtitle);
-  if (bits === undefined) p.text("The client hasn't loaded this member's roles.");
-  else for (const line of describe(bits)) p.text(`• ${line}`);
-  p.button('close', 'Close').showModal();
+  const lines = bits === undefined ? ["The client hasn't loaded this member's roles."] : describe(bits).map((l) => `• ${l}`);
+  modal(
+    ({ close }) => (
+      <modal title={title}>
+        <text>{subtitle}</text>
+        <For each={lines}>{(line) => <text>{line}</text>}</For>
+        <button id="close" label="Close" onPress={close} />
+      </modal>
+    ),
+    'permissions',
+  );
 }
 
 function add(what: string, f: () => void): void {
@@ -51,9 +59,5 @@ export default definePlugin({
         show('Your permissions', `In #${channel.name || 'this channel'}`, state.myPermissions(channel.id));
       }),
     );
-  },
-
-  onUi(ev) {
-    if (ev.surface === 'permissions' && ev.element === 'close') closeModal();
   },
 });

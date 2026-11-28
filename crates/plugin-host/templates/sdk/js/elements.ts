@@ -1,14 +1,14 @@
-// rekindle/elements: element lists for panels, modals, the settings page's
-// extras, profile sections, message accessories and render accessories (no
-// capability: building a list needs nothing; showing it does).
+// rekindle/elements: element lists for a render transform's accessory
+// (`render.accessory`), and the `onUi` events of the notice's button, the
+// client's elements and an accessory's buttons (no capability: building a
+// list needs nothing).
 //
-//   const els = new Elements().heading('Stats').field('Messages', '42').button('reset', 'Reset');
-//   decorations.setAccessory(message, els);
+//   render.accessory(new Elements().text('Translated: ...').button('more', 'More'));
+//   on('message:123', 'more', () => ...);
 //
-// `Panel` (`rekindle/ui`) is an `Elements` with an id and a title. Read the
-// value an `onUi` event carries with `uiValue`.
+// Read the value an `onUi` event carries with `uiValue`.
 
-import type { Color, Element, Icon, Span, UiEvent, UiValue } from 'rekindle:plugin/types@0.12.0';
+import type { Color, Element, Icon, Span, UiEvent, UiValue } from 'rekindle:plugin/types@0.13.0';
 import { __registry, u64, type Id } from 'rekindle';
 
 export type { Element };
@@ -140,10 +140,10 @@ export const uiValue = {
 };
 
 /**
- * Call `handler` when the user changes `element` on `surface` (a panel or
- * modal id, `settings-page`, `notice`, or `message:<id>`), with the new value
- * (a toggle gives a boolean, a text input a string, ...; a button gives
- * `undefined`). Runs before `onUi`. Replaces an earlier callback for it.
+ * Call `handler` when the user presses `element` on `surface` (`notice`,
+ * `element:<name>`, `wire-raw` or `message:<id>`), with the value the event
+ * carries (`undefined` for a press). Runs before `onUi`. Replaces an
+ * earlier callback for it.
  */
 export function on(surface: string, element: string, handler: (value: any, event: UiEvent) => void): void {
   __registry.ui.set(`${surface}\u0000${element}`, (value, event) => handler(value, event));

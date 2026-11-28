@@ -756,7 +756,7 @@ fn entry_module(plugin: &str, exports: &[&str], settings: &[SettingSpec]) -> Str
 
 /// The plugin's handlers (checked for `async` in the source). The entry
 /// module has the same list.
-const HANDLERS: [&str; 22] = [
+const HANDLERS: [&str; 19] = [
     "activate",
     "deactivate",
     "onSettingsChanged",
@@ -776,9 +776,6 @@ const HANDLERS: [&str; 22] = [
     "onUpload",
     "render",
     "onNotification",
-    "onIntercept",
-    "onRequest",
-    "onResponse",
 ];
 
 /// A handler declared `async` in the entry file (`export async function
@@ -1043,7 +1040,7 @@ fn settings_types(settings: &[SettingSpec]) -> String {
          import type { Color } from 'rekindle';\n\n\
          declare module 'rekindle/settings' {\n  interface Settings {\n",
     );
-    for s in settings {
+    for s in settings.iter().filter(|s| s.kind != SettingKind::Custom) {
         let ty = match s.kind {
             SettingKind::Toggle => "boolean".to_string(),
             SettingKind::Select if !s.options.is_empty() => s
@@ -1063,6 +1060,7 @@ fn settings_types(settings: &[SettingSpec]) -> String {
             SettingKind::Users | SettingKind::Channels | SettingKind::Guilds => {
                 "bigint[]".to_string()
             }
+            SettingKind::Custom => unreachable!("filtered out above"),
         };
         let label = s.label.replace("*/", "* /");
         let _ = write!(out, "    /** {label} */\n    {}: {ty};\n", json(&s.key));

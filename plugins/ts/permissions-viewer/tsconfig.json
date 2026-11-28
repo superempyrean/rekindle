@@ -9,6 +9,8 @@
     "skipLibCheck": true,
     "lib": ["ES2023"],
     "types": [],
+    "jsx": "preserve",
+    "jsxImportSource": "rekindle",
     "paths": {
       "rekindle": ["./target/rekindle/sdk/index.ts"],
       "rekindle/*": ["./target/rekindle/sdk/*.ts"]

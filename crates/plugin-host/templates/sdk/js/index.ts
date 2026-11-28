@@ -32,8 +32,8 @@
 //     },
 //   });
 
-import * as host from 'rekindle:plugin/host@0.12.0';
-import type { ClientInfo } from 'rekindle:plugin/host@0.12.0';
+import * as host from 'rekindle:plugin/host@0.13.0';
+import type { ClientInfo } from 'rekindle:plugin/host@0.13.0';
 import type {
   Capability,
   ChannelRef,
@@ -52,23 +52,23 @@ import type {
   UiEvent,
   UiValue,
   UserRef,
-} from 'rekindle:plugin/types@0.12.0';
-import type { Event, EventKind } from 'rekindle:plugin/events@0.12.0';
-import type { Message, User } from 'rekindle:plugin/records@0.12.0';
-import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
-import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.12.0';
-import type { RootKind } from 'rekindle:plugin/ui-tree@0.12.0';
-import type { CommandReply, Invocation } from 'rekindle:plugin/command-types@0.12.0';
-import type { ComposeResult, Draft, Upload, UploadResult } from 'rekindle:plugin/compose-types@0.12.0';
-import type { RenderInput, Transform } from 'rekindle:plugin/render-types@0.12.0';
-import type { ClientNotification, NotificationDecision } from 'rekindle:plugin/notification-types@0.12.0';
-import type { Verdict } from 'rekindle:plugin/event-filter@0.12.0';
+} from 'rekindle:plugin/types@0.13.0';
+import type { Event, EventKind } from 'rekindle:plugin/events@0.13.0';
+import type { Message, User } from 'rekindle:plugin/records@0.13.0';
+import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.13.0';
+import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.13.0';
+import type { RootKind } from 'rekindle:plugin/ui-tree@0.13.0';
+import type { CommandReply, Invocation } from 'rekindle:plugin/command-types@0.13.0';
+import type { ComposeResult, Draft, Upload, UploadResult } from 'rekindle:plugin/compose-types@0.13.0';
+import type { RenderInput, Transform } from 'rekindle:plugin/render-types@0.13.0';
+import type { ClientNotification, NotificationDecision } from 'rekindle:plugin/notification-types@0.13.0';
+import type { Verdict } from 'rekindle:plugin/event-filter@0.13.0';
 import type {
   HttpRequest,
   HttpResponse,
   RequestVerdict,
   ResponseVerdict,
-} from 'rekindle:plugin/http-filter@0.12.0';
+} from 'rekindle:plugin/http-filter@0.13.0';
 
 export type {
   Capability,
@@ -347,8 +347,14 @@ export const __registry = {
   featuresChanged: [] as Array<() => void>,
   /** Bumped when the user switches account, which swaps the plugin's storage. */
   account: 0,
-  /** Set by `rekindle/tree`: splits tree events into the panel events they stand for and the rest. */
+  /** Set by `rekindle/jsx`: runs the JSX handlers of the nodes events are on, and returns the events no handler took. */
   treeEvents: undefined as undefined | ((batch: TreeEvent[]) => { ui: UiEvent[]; rest: TreeEvent[] }),
+  /** Set by `rekindle/events`: the verdict of the handler for an intercepted event, a request or a response, `undefined` without one. */
+  filters: {
+    event: undefined as undefined | ((ev: Event) => unknown),
+    request: undefined as undefined | ((req: { method: string; path: string; body?: string }) => unknown),
+    response: undefined as undefined | ((res: { method: string; path: string; body?: string }) => unknown),
+  },
   /** Set by `rekindle/tree`: the user closed a root, and the host freed it. */
   treeClosed: undefined as undefined | ((root: number) => void),
   /** The manifest's settings: each key's type, and a select's options. Set by the entry module. */
