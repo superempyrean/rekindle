@@ -1,6 +1,7 @@
 //! Acting as the user. Every function works only while the host is
 //! delivering one of the user's own gestures to the plugin (a slot click, a
-//! menu item, a palette or slash command, a keybind, a panel interaction),
+//! menu item, a palette or slash command, a keybind, a press, submit or
+//! change in one of the plugin's views),
 //! and within that gesture's budget. From timers, events or `activate` they
 //! return [`ActionError::NoGesture`]. The plugin's own activity in
 //! [`crate::presence`] is the exception.

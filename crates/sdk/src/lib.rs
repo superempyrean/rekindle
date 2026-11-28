@@ -44,7 +44,7 @@
 //! | [`users`] | `read-users` | presence, members, typing, voice states, relationships, notes |
 //! | [`messages`] | `read-messages` | loaded and visible messages, pins, message links |
 //! | [`events`] | per kind | subscribe to client events |
-//! | [`ui`], [`slots`], [`decorations`], [`commands`] | `ui` | panels, menus, buttons, badges, keybinds, slash commands |
+//! | [`ui`], [`tree`], [`components`], [`slots`], [`decorations`], [`commands`] | `ui` | pages, modals, popouts, menus, buttons, badges, keybinds, slash commands |
 //! | [`wire_raw`] | `wire-raw` | engine work written as JSON: any node, any cell, any press |
 //! | [`elements`] | `ui` | hide, restyle, add to and take presses on the client's own elements, by name |
 //! | [`render`] | `render-messages` | change how messages look ([`Plugin::render`]) |

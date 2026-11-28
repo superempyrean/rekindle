@@ -5,7 +5,8 @@
 //
 // Every function works only **while the client is delivering one of the
 // user's own gestures** to your plugin (a slot click, a menu item, a palette
-// or slash command, a keybind, a panel interaction, a message click binding)
+// or slash command, a keybind, a press, submit or change in one of the
+// plugin's views, a message click binding)
 // and within that gesture's budget. From timers, events or `activate` it
 // throws a RekindleError with code 'no-gesture'. A plugin can make a button
 // do a thing; it can't do the thing on its own.

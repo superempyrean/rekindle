@@ -19,11 +19,12 @@
 // signals are functions (`n()`), and a component runs once, so props are read
 // as `props.x` where they are used, not destructured.
 //
-// Open a view with `popout`, `modal` (`rekindle/ui`) or a picker tab's
-// `render` (`rekindle/slots`). `persisted` values and `settings.store` are
-// reactive inside JSX. This module also has Solid's reactive primitives and
-// control flow (`createSignal`, `For`, `Show`, ...), at the Solid version the
-// SDK is built with.
+// Open a view with `page`, `popout`, `modal` or `settingsExtra`
+// (`rekindle/ui`), `settings.field`, `decorations.accessory`, or the `render`
+// of a picker tab or profile section (`rekindle/slots`). `persisted` values
+// and `settings.store` are reactive inside JSX. This module also has Solid's
+// reactive primitives and control flow (`createSignal`, `For`, `Show`, ...),
+// at the Solid version the SDK is built with.
 
 import * as rawImport from 'rekindle:plugin/ui-tree@0.14.0';
 import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.14.0';

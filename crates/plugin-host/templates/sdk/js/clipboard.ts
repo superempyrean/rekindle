@@ -1,8 +1,8 @@
 // rekindle/clipboard: write text or a PNG to the clipboard (needs `clipboard`).
 //
 // Only while handling one of the user's own gestures (a slot click, a palette
-// command, a panel interaction); otherwise it throws a RekindleError with
-// code 'no-gesture'. The clipboard is never readable.
+// command, a press in one of the plugin's views); otherwise it throws a
+// RekindleError with code 'no-gesture'. The clipboard is never readable.
 
 import * as rawImport from 'rekindle:plugin/clipboard@0.14.0';
 import { call, wit } from 'rekindle';
