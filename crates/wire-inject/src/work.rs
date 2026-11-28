@@ -64,11 +64,13 @@ impl Cell {
 /// A subtree rekindle creates once, the first time `under` finds a node in
 /// the host's tree, and adds to that node's children: before the first child
 /// `before` finds, else after the first child `after` finds, else at the
-/// end. When the guest rewrites the children, the root is spliced into the guest's own list, so the host's keyed diff keeps
-/// it. A mount is known by its `root`: new work that keeps the root and the
-/// subtree's shape only changes its cells. When a turn deletes the node the
-/// mount is under, the mount is deleted with it and created again the next
-/// time `under` finds a node.
+/// end. When the guest rewrites the children, the root is spliced into the
+/// guest's own list, so the host's keyed diff keeps it. A mount is known by
+/// its `root`: new work that keeps the root and the place only changes what
+/// differs. A node that keeps its id and kind keeps its node in the host's
+/// tree, so a text field the user is typing in keeps its focus and caret.
+/// When a turn deletes the node the mount is under, the mount is deleted
+/// with it and created again the next time `under` finds a node.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
@@ -144,11 +146,14 @@ pub struct PluginPress {
 }
 
 /// Text the user typed in an `input` node of a mount with a
-/// [`Handler::Plugin`]: the field's whole text after the edit.
+/// [`Handler::Plugin`]: the field's whole text after the edit, or its text
+/// when the user pressed Enter or the keyboard's return key in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginText {
     pub press: PluginPress,
     pub text: String,
+    /// The user submitted the field rather than edited it.
+    pub submit: bool,
 }
 
 impl Handler {
@@ -400,6 +405,25 @@ impl fmt::Display for WorkError {
 impl std::error::Error for WorkError {}
 
 impl Mount {
+    /// Whether `other` goes in the same place with the same root, so it can
+    /// replace this mount in the host's tree node by node.
+    pub fn same_place(&self, other: &Mount) -> bool {
+        self.under == other.under
+            && self.after == other.after
+            && self.before == other.before
+            && self.root == other.root
+            && self
+                .nodes
+                .iter()
+                .find(|n| n.id == self.root)
+                .map(|n| &n.kind)
+                == other
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == other.root)
+                    .map(|n| &n.kind)
+    }
+
     /// Whether `other` is this mount with at most its cells and handlers
     /// changed: the same node, root, ids, kinds and children.
     pub fn same_shape(&self, other: &Mount) -> bool {

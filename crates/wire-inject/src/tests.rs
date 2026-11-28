@@ -1579,7 +1579,7 @@ fn a_kept_mount_changes_only_its_cells() {
 }
 
 #[test]
-fn a_mount_whose_shape_changes_is_made_again() {
+fn a_mount_whose_shape_changes_keeps_the_nodes_it_keeps() {
     let (mut e, mut host) = engine(with_mounts(vec![plugin_button(PLUGIN, "open")]));
     send(&mut e, &mut host, &first());
     let mut bare = plugin_button(PLUGIN, "open");
@@ -1587,10 +1587,13 @@ fn a_mount_whose_shape_changes_is_made_again() {
     bare.nodes.truncate(1);
     e.set_work(with_mounts(vec![bare])).unwrap();
     let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    // The root stays, and its list loses the text before the text goes.
+    assert!(!creates(&applied, PLUGIN), "{:?}", applied.ops);
     let at = |want: &dyn Fn(&NodeOp) -> bool| applied.ops.iter().position(want).unwrap();
     assert!(
-        at(&|op| matches!(op, NodeOp::Delete { nodes } if nodes.contains(&PLUGIN)))
-            < at(&|op| matches!(op, NodeOp::Create { node, .. } if *node == PLUGIN))
+        at(
+            &|op| matches!(op, NodeOp::Children { node, children } if *node == PLUGIN && children.is_empty())
+        ) < at(&|op| matches!(op, NodeOp::Delete { nodes } if nodes == &[PLUGIN + 1]))
     );
     assert!(host.node(PLUGIN + 1).is_none());
     assert!(host.node(PLUGIN).unwrap().children.is_empty());
@@ -1598,6 +1601,146 @@ fn a_mount_whose_shape_changes_is_made_again() {
         host.node(FEED).unwrap().children,
         vec![HEAD, RULE, 30, 31, PLUGIN]
     );
+    assert_eq!(e.filter(&Turn::new().to_bytes()).unwrap(), None);
+    // Back to two nodes: the text is made again under the same root.
+    e.set_work(with_mounts(vec![plugin_button(PLUGIN, "open")]))
+        .unwrap();
+    let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    assert!(creates(&applied, PLUGIN + 1) && !creates(&applied, PLUGIN));
+    assert_eq!(host.node(PLUGIN).unwrap().children, vec![PLUGIN + 1]);
+    assert_eq!(host.props().get(PLUGIN + 1, TEXT), Some(&str("open")));
+}
+
+/// A column holding a field and `n` labels after it, with ids from
+/// `PLUGIN`: the field is `PLUGIN + 1`.
+fn search_column(n: u32, kind_of_first: &ElementKind) -> Mount {
+    let mut nodes = vec![
+        MountNode {
+            id: PLUGIN,
+            kind: ElementKind::VIEW,
+            cells: vec![],
+            children: (1..=n + 1).map(|i| PLUGIN + i).collect(),
+            on_press: None,
+        },
+        MountNode {
+            id: PLUGIN + 1,
+            kind: ElementKind::INPUT,
+            cells: vec![Cell::new(VALUE, str(""))],
+            children: vec![],
+            on_press: Some(Handler::Plugin {
+                plugin: "dev.example.p".into(),
+                surface: "ui-tree".into(),
+                element: "search".into(),
+            }),
+        },
+    ];
+    for i in 0..n {
+        nodes.push(MountNode {
+            id: PLUGIN + 2 + i,
+            kind: if i == 0 {
+                kind_of_first.clone()
+            } else {
+                ElementKind::TEXT
+            },
+            cells: vec![Cell::new(TEXT, str(&format!("face {i}")))],
+            children: vec![],
+            on_press: None,
+        });
+    }
+    Mount {
+        under: feed(),
+        after: None,
+        before: None,
+        root: PLUGIN,
+        nodes,
+    }
+}
+
+#[test]
+fn a_field_keeps_its_node_while_the_rest_of_its_mount_changes() {
+    let (mut e, mut host) = engine(with_mounts(vec![search_column(3, &ElementKind::TEXT)]));
+    send(&mut e, &mut host, &first());
+    assert_eq!(
+        e.event(&change_text(PLUGIN + 1, "ha", 2)).unwrap(),
+        Verdict::Consume(None)
+    );
+    // Fewer results, and the first is a view now.
+    e.set_work(with_mounts(vec![search_column(2, &ElementKind::VIEW)]))
+        .unwrap();
+    let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    assert!(!creates(&applied, PLUGIN + 1), "{:?}", applied.ops);
+    assert!(
+        !applied
+            .ops
+            .iter()
+            .any(|op| matches!(op, NodeOp::Delete { nodes } if nodes.contains(&(PLUGIN + 1))))
+    );
+    assert!(creates(&applied, PLUGIN + 2));
+    assert!(host.node(PLUGIN + 4).is_none());
+    assert_eq!(host.node(PLUGIN + 2).unwrap().kind, ElementKind::VIEW);
+    assert_eq!(
+        host.node(PLUGIN).unwrap().children,
+        vec![PLUGIN + 1, PLUGIN + 2, PLUGIN + 3]
+    );
+    // Every node's list names only nodes the host has.
+    for n in host.nodes() {
+        for c in &n.children {
+            assert!(host.node(*c).is_some(), "{} lists {c}", n.id);
+        }
+    }
+    assert_eq!(e.filter(&Turn::new().to_bytes()).unwrap(), None);
+}
+
+#[test]
+fn a_mounted_field_reports_its_submit_with_its_text() {
+    let (mut e, mut host) = engine(with_mounts(vec![search_column(1, &ElementKind::TEXT)]));
+    send(&mut e, &mut host, &first());
+    let submit = |node| {
+        Event {
+            node,
+            name: rekindle_wire::event::names::SUBMIT,
+            value: Value::Null,
+        }
+        .to_bytes()
+    };
+    assert_eq!(
+        e.event(&submit(PLUGIN + 1)).unwrap(),
+        Verdict::Consume(None)
+    );
+    e.event(&change_text(PLUGIN + 1, "shrug", 5)).unwrap();
+    e.event(&submit(PLUGIN + 1)).unwrap();
+    let texts: Vec<(String, bool)> = e
+        .take_texts()
+        .into_iter()
+        .map(|t| (t.text, t.submit))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (String::new(), true),
+            ("shrug".into(), false),
+            ("shrug".into(), true)
+        ]
+    );
+    // A plugin's write of the field's text stands over what was typed.
+    let mut cleared = search_column(1, &ElementKind::TEXT);
+    cleared.nodes[1].cells = vec![Cell::new(VALUE, str("x"))];
+    e.set_work(with_mounts(vec![cleared])).unwrap();
+    e.event(&submit(PLUGIN + 1)).unwrap();
+    assert_eq!(e.take_texts()[0].text, "x");
+}
+
+#[test]
+fn a_focus_goes_out_in_the_next_turn() {
+    let (mut e, mut host) = engine(with_mounts(vec![search_column(1, &ElementKind::TEXT)]));
+    send(&mut e, &mut host, &first());
+    e.focus(PLUGIN + 1);
+    let applied = Turn::from_bytes(&e.flush().expect("a flush")).unwrap();
+    assert!(applied.ops.contains(&NodeOp::Focus {
+        node: Some(PLUGIN + 1)
+    }));
+    host.apply(&applied);
+    assert_eq!(e.flush(), None);
 }
 
 #[test]
@@ -2480,14 +2623,38 @@ fn a_mounted_field_reports_its_text_to_the_host() {
     };
     let (mut e, mut host) = engine(with_mounts(vec![field]));
     let (applied, _) = send(&mut e, &mut host, &first());
-    // The field asks for its edits, not for presses.
+    // The field asks for its edits and its submit, not for presses.
     let on = applied.ops.iter().find_map(|op| match op {
         NodeOp::Create { node, props, .. } if *node == PLUGIN => {
             props.iter().find(|(p, _)| *p == ON).map(|(_, v)| v.clone())
         }
         _ => None,
     });
-    assert_eq!(on, Some(Value::Array(vec![str("changeText")])));
+    assert_eq!(
+        on,
+        Some(Value::Array(vec![
+            str("changeText"),
+            str("submit"),
+            str("focus"),
+            str("blur")
+        ]))
+    );
+    // Its focus is kept until its blur.
+    let on_field = |name| {
+        Event {
+            node: PLUGIN,
+            name,
+            value: Value::Object(vec![]),
+        }
+        .to_bytes()
+    };
+    assert_eq!(e.own_focus(), None);
+    e.event(&on_field(rekindle_wire::event::names::FOCUS))
+        .unwrap();
+    assert_eq!(e.own_focus(), Some(PLUGIN));
+    e.event(&on_field(rekindle_wire::event::names::BLUR))
+        .unwrap();
+    assert_eq!(e.own_focus(), None);
     // An edit is the host's, and the guest never sees it.
     assert!(matches!(
         e.event(&change_text(PLUGIN, "new name", 3)).unwrap(),

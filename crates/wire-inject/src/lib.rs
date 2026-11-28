@@ -10,9 +10,11 @@
 //!   is spliced into the guest's own Children op when a later turn rewrites
 //!   that list, so the host's keyed diff keeps its node across turns. A turn that
 //!   deletes the node takes the mount out first, and the mount is created
-//!   again under the next node its selector finds. A node with a press
-//!   handler lists `press` in its `on` (320) cell, since a platform raises
-//!   only the events a node lists.
+//!   again under the next node its selector finds. New work that keeps a
+//!   mount's root and place changes only what differs, node by node. A
+//!   node with a press handler lists `press` in its `on` (320) cell, since
+//!   a platform raises only the events a node lists, and a field lists
+//!   `changeText` and `submit`.
 //! - **Cells.** Cells written by `PropId` on the nodes a selector finds, after
 //!   the guest's ops. A cell is written again only when the host's tree holds
 //!   a different value, which happens when the guest writes its own.
@@ -178,6 +180,14 @@ pub struct Engine {
     /// Mounts an earlier work made, to take out of the host's tree in the
     /// next turn.
     unmount: Vec<Mount>,
+    /// The roots of mounts the work changed the shape of, to bring in line
+    /// node by node in the next turn.
+    reshape: BTreeSet<NodeId>,
+    /// The text of each of rekindle's fields the user typed in, as its last
+    /// edit left it.
+    typed_in: BTreeMap<NodeId, String>,
+    /// The field of rekindle's that has the keyboard focus.
+    own_focus: Option<NodeId>,
     /// Presses on nodes with a [`Handler::Plugin`], for the host.
     presses: Vec<PluginPress>,
     /// Text typed in rekindle's own fields since the last [`Engine::take_texts`].
@@ -217,6 +227,9 @@ impl Engine {
             mirror: Tree::new(),
             created: BTreeSet::new(),
             unmount: Vec::new(),
+            reshape: BTreeSet::new(),
+            typed_in: BTreeMap::new(),
+            own_focus: None,
             presses: Vec::new(),
             texts: Vec::new(),
             dropped: BTreeSet::new(),
@@ -283,10 +296,14 @@ impl Engine {
     /// guest writes the cell again.
     ///
     /// A mount the new work keeps with the same shape stays in the host's
-    /// tree, and only its cells change. A mount it leaves out, or changes
-    /// the shape of, is taken out in the next turn: its root out of its
-    /// parent's children, then a Delete of its nodes. A new
-    /// mount is created as in the first turn.
+    /// tree, and only its cells change. One it keeps in the same place with
+    /// another shape is brought in line in the next turn: its nodes the new
+    /// shape drops are deleted, its new nodes created, and each child list
+    /// that differs written again, so a node that keeps its id and kind
+    /// keeps its node in the host. A mount the new work leaves out, or moves,
+    /// is taken out in the next turn: its root out of its parent's children,
+    /// then a Delete of its nodes. A new mount is created as in the first
+    /// turn.
     pub fn set_work(&mut self, work: Work) -> Result<(), WorkError> {
         work.check()?;
         let before = self.rule_writes();
@@ -307,15 +324,43 @@ impl Engine {
                 }
                 continue;
             }
+            if let Some(new) = work.mounts.iter().find(|m| m.same_place(old))
+                && self.created.contains(&old.root)
+            {
+                self.reshape.insert(old.root);
+                for n in old
+                    .nodes
+                    .iter()
+                    .filter(|o| new.nodes.iter().all(|n| n.id != o.id))
+                {
+                    self.counts.remove(&n.id);
+                    self.typed_in.remove(&n.id);
+                }
+                continue;
+            }
             if self.created.remove(&old.root) {
                 self.unmount.push(old.clone());
             }
+            self.reshape.remove(&old.root);
             for n in &old.nodes {
                 self.counts.remove(&n.id);
+                self.typed_in.remove(&n.id);
             }
         }
+        let value = |cells: &BTreeMap<NodeId, Vec<(PropId, Value)>>, n: &NodeId| {
+            cells
+                .get(n)
+                .and_then(|c| c.iter().find(|(p, _)| *p == compose::VALUE))
+                .map(|(_, v)| v.clone())
+        };
+        let before = self.cells.clone();
         self.work = work;
         self.mount_cells();
+        // A field whose text the work sets anew holds that text, whatever
+        // the user typed in it before.
+        let cells = &self.cells;
+        self.typed_in
+            .retain(|n, _| value(&before, n) == value(cells, n));
         Ok(())
     }
 
@@ -326,9 +371,45 @@ impl Engine {
     }
 
     /// The text typed in `input` nodes with a [`Handler::Plugin`] since the
-    /// last call, in order, each the field's whole text after the edit.
+    /// last call, in order, each the field's whole text after the edit, and
+    /// the fields submitted, each with its text.
     pub fn take_texts(&mut self) -> Vec<PluginText> {
         std::mem::take(&mut self.texts)
+    }
+
+    /// Give one of rekindle's nodes the keyboard focus, as the guest focuses
+    /// its own fields, in the next turn or [`Engine::flush`].
+    pub fn focus(&mut self, node: NodeId) {
+        self.pending.push(NodeOp::Focus { node: Some(node) });
+    }
+
+    /// The field of rekindle's the user is typing in: the last one the
+    /// platform reported a ocus on, until its lur, while it is still one
+    /// of the work's.
+    pub fn own_focus(&self) -> Option<NodeId> {
+        self.own_focus.filter(|n| {
+            self.work
+                .mounts
+                .iter()
+                .flat_map(|m| &m.nodes)
+                .any(|x| x.id == *n)
+        })
+    }
+
+    /// The text of one of rekindle's fields: what the user last typed in it,
+    /// else the `value` its mount gives it.
+    fn field_text(&self, node: NodeId) -> String {
+        if let Some(t) = self.typed_in.get(&node) {
+            return t.clone();
+        }
+        match self
+            .cells
+            .get(&node)
+            .and_then(|c| c.iter().find(|(p, _)| *p == compose::VALUE))
+        {
+            Some((_, Value::Str(s))) => s.clone(),
+            _ => String::new(),
+        }
     }
 
     /// Put `text` at the caret of the guest's text field the user last
@@ -549,6 +630,76 @@ impl Engine {
         Ok(Verdict::Batch(Frame { body, ..batch }.to_bytes()))
     }
 
+    /// A UI event on one of rekindle's own nodes: its handler runs, and the
+    /// guest never receives it.
+    fn own_event(&mut self, ev: &Event) -> Verdict {
+        let handler = self
+            .handlers()
+            .find(|(id, _)| *id == ev.node)
+            .map(|(_, h)| h.clone());
+        match handler {
+            Some(Handler::Count { .. }) if ev.is_press() => {
+                let n = self.count(ev.node).saturating_add(1);
+                self.counts.insert(ev.node, n);
+                self.show_count(ev.node);
+                return Verdict::Consume(Some(Value::I32(i32::try_from(n).unwrap_or(i32::MAX))));
+            }
+            Some(Handler::Plugin {
+                plugin,
+                surface,
+                element,
+            }) if ev.is_press() => self.presses.push(PluginPress {
+                plugin,
+                surface,
+                element,
+            }),
+            Some(Handler::Plugin {
+                plugin,
+                surface,
+                element,
+            }) if ev.name == compose::CHANGE_TEXT => {
+                if let Some(text) = compose::changed_text(&ev.value) {
+                    self.typed_in.insert(ev.node, text.clone());
+                    self.texts.push(PluginText {
+                        press: PluginPress {
+                            plugin,
+                            surface,
+                            element,
+                        },
+                        text,
+                        submit: false,
+                    });
+                }
+            }
+            Some(Handler::Plugin {
+                plugin,
+                surface,
+                element,
+            }) if ev.name == event::names::SUBMIT => {
+                let text = self.field_text(ev.node);
+                self.texts.push(PluginText {
+                    press: PluginPress {
+                        plugin,
+                        surface,
+                        element,
+                    },
+                    text,
+                    submit: true,
+                });
+            }
+            Some(Handler::Plugin { .. }) if ev.name == event::names::FOCUS => {
+                self.own_focus = Some(ev.node);
+            }
+            Some(Handler::Plugin { .. })
+                if ev.name == event::names::BLUR && self.own_focus == Some(ev.node) =>
+            {
+                self.own_focus = None;
+            }
+            _ => {}
+        }
+        Verdict::Consume(None)
+    }
+
     /// [`Engine::event`] for one UI event.
     fn ui_event(&mut self, bytes: &[u8]) -> Result<Verdict, DecodeError> {
         let ev = match UiEvent::from_bytes(bytes)? {
@@ -557,47 +708,7 @@ impl Engine {
             _ => return Ok(Verdict::Pass),
         };
         if ev.node >= RESERVED {
-            let handler = self
-                .handlers()
-                .find(|(id, _)| *id == ev.node)
-                .map(|(_, h)| h.clone());
-            match handler {
-                Some(Handler::Count { .. }) if ev.is_press() => {
-                    let n = self.count(ev.node).saturating_add(1);
-                    self.counts.insert(ev.node, n);
-                    self.show_count(ev.node);
-                    return Ok(Verdict::Consume(Some(Value::I32(
-                        i32::try_from(n).unwrap_or(i32::MAX),
-                    ))));
-                }
-                Some(Handler::Plugin {
-                    plugin,
-                    surface,
-                    element,
-                }) if ev.is_press() => self.presses.push(PluginPress {
-                    plugin,
-                    surface,
-                    element,
-                }),
-                Some(Handler::Plugin {
-                    plugin,
-                    surface,
-                    element,
-                }) if ev.name == compose::CHANGE_TEXT => {
-                    if let Some(text) = compose::changed_text(&ev.value) {
-                        self.texts.push(PluginText {
-                            press: PluginPress {
-                                plugin,
-                                surface,
-                                element,
-                            },
-                            text,
-                        });
-                    }
-                }
-                _ => {}
-            }
-            return Ok(Verdict::Consume(None));
+            return Ok(self.own_event(&ev));
         }
         if self.picking && (ev.is_press() || ev.name == event::names::TAP) {
             self.picking = false;
@@ -693,6 +804,7 @@ impl Engine {
     fn rewrite(&mut self, original: &Turn) -> Option<Vec<u8>> {
         let mut turn = self.intercept(original);
         let mut front = self.unmount();
+        front.append(&mut self.reshape());
         front.append(&mut self.orphans(&turn));
         self.mirror.apply(&turn);
         let (mut created, mut back) = self.inject(&mut turn);
@@ -876,6 +988,113 @@ impl Engine {
         ops
     }
 
+    /// The ops that bring the mounts [`Engine::set_work`] reshaped in line
+    /// with the work, against the host's tree before this turn. A node that
+    /// keeps its id and kind stays, and gets the cells it lost written null
+    /// and its `on` cell set again. Its list first loses the nodes that go,
+    /// then those are deleted and the new ones created, then every list
+    /// that differs from the work's is written, so no list ever names a node
+    /// the host doesn't have.
+    fn reshape(&mut self) -> Vec<NodeOp> {
+        let mut ops = Vec::new();
+        for root in std::mem::take(&mut self.reshape) {
+            let Some(m) = self.work.mounts.iter().find(|m| m.root == root).cloned() else {
+                continue;
+            };
+            if !self.created.contains(&root) || self.mirror.node(root).is_none() {
+                continue;
+            }
+            let mut had = BTreeSet::new();
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if let Some(node) = self.mirror.node(n)
+                    && had.insert(n)
+                {
+                    stack.extend(node.children.iter().copied());
+                }
+            }
+            let kept: BTreeSet<NodeId> = m
+                .nodes
+                .iter()
+                .filter(|n| {
+                    had.contains(&n.id) && self.mirror.node(n.id).is_some_and(|h| h.kind == n.kind)
+                })
+                .map(|n| n.id)
+                .collect();
+            let mut out = Vec::new();
+            for &n in &kept {
+                let now = &self
+                    .mirror
+                    .node(n)
+                    .expect("a kept node is in the mirror")
+                    .children;
+                if now.iter().any(|c| !kept.contains(c)) {
+                    out.push(NodeOp::Children {
+                        node: n,
+                        children: now.iter().copied().filter(|c| kept.contains(c)).collect(),
+                    });
+                }
+            }
+            let gone: Vec<NodeId> = had.iter().copied().filter(|n| !kept.contains(n)).collect();
+            if !gone.is_empty() {
+                out.push(NodeOp::Delete { nodes: gone });
+            }
+            for n in m.nodes.iter().filter(|n| !kept.contains(&n.id)) {
+                out.push(self.create_op(n));
+            }
+            self.mirror.apply(&Turn { ops: out.clone() });
+            let first = out.len();
+            for n in &m.nodes {
+                let now = self
+                    .mirror
+                    .node(n.id)
+                    .map_or_else(Vec::new, |h| h.children.clone());
+                if now != n.children {
+                    out.push(NodeOp::Children {
+                        node: n.id,
+                        children: n.children.clone(),
+                    });
+                }
+            }
+            for n in m.nodes.iter().filter(|n| kept.contains(&n.id)) {
+                let want = self.cells.get(&n.id).cloned().unwrap_or_default();
+                let mut props: Vec<(PropId, Value)> = self
+                    .mirror
+                    .props()
+                    .node_props(n.id)
+                    .filter(|(p, _)| *p != ON && want.iter().all(|(w, _)| w != p))
+                    .map(|(p, _)| (p, Value::Null))
+                    .collect();
+                let on = on_cell(n).unwrap_or(Value::Null);
+                if self.mirror.props().get(n.id, ON).unwrap_or(&Value::Null) != &on {
+                    props.push((ON, on));
+                }
+                if !props.is_empty() {
+                    out.push(NodeOp::Update { node: n.id, props });
+                }
+            }
+            self.mirror.apply(&Turn {
+                ops: out[first..].to_vec(),
+            });
+            ops.append(&mut out);
+        }
+        ops
+    }
+
+    /// The Create op of one of a mount's nodes, with its cells and, for a
+    /// node with a handler, the events it reports.
+    fn create_op(&self, n: &MountNode) -> NodeOp {
+        let mut props = self.cells.get(&n.id).cloned().unwrap_or_default();
+        if let Some(on) = on_cell(n) {
+            props.push((ON, on));
+        }
+        NodeOp::Create {
+            node: n.id,
+            kind: n.kind.clone(),
+            props: create_props(props),
+        }
+    }
+
     /// The ops that take out the mounts whose parent `turn` deletes, against
     /// the host's tree before the turn: each root out of its parent's
     /// children, then its nodes removed. The mount is created again the next
@@ -992,27 +1211,7 @@ impl Engine {
             return false;
         };
         if !self.created.contains(&mount.root) {
-            let mut ops: Vec<NodeOp> = mount
-                .nodes
-                .iter()
-                .map(|n| {
-                    let mut props = self.cells.get(&n.id).cloned().unwrap_or_default();
-                    if n.on_press.is_some() {
-                        // A field reports its edits, anything else its presses.
-                        let on = if n.kind == ElementKind::INPUT {
-                            "changeText"
-                        } else {
-                            "press"
-                        };
-                        props.push((ON, Value::Array(vec![Value::Str(on.into())])));
-                    }
-                    NodeOp::Create {
-                        node: n.id,
-                        kind: n.kind.clone(),
-                        props: create_props(props),
-                    }
-                })
-                .collect();
+            let mut ops: Vec<NodeOp> = mount.nodes.iter().map(|n| self.create_op(n)).collect();
             for n in mount.nodes.iter().filter(|n| !n.children.is_empty()) {
                 ops.push(NodeOp::Children {
                     node: n.id,
@@ -1212,6 +1411,20 @@ impl Engine {
         look.recolor(|c| to.get(c, ColorRole::Fill).map(|t| recolored(c >> 24, t)))
             .then(|| look.to_worklet().to_value())
     }
+}
+
+/// The `on` cell of a mount's node with a handler: a field reports its
+/// edits and its submit, anything else its presses. `None` without one.
+fn on_cell(n: &MountNode) -> Option<Value> {
+    n.on_press.as_ref()?;
+    let on: &[&str] = if n.kind == ElementKind::INPUT {
+        &["changeText", "submit", "focus", "blur"]
+    } else {
+        &["press"]
+    };
+    Some(Value::Array(
+        on.iter().map(|e| Value::Str((*e).into())).collect(),
+    ))
 }
 
 /// [`Recolor`]s by the colour they replace and their role.
