@@ -83,6 +83,16 @@ const TABLE: &[(&str, &str, bool)] = &[
         false,
     ),
     ("message.content", "chat-row-* > message-content-*", false),
+    // The member list and the parts of its rows (the name and the status
+    // dot), and a channel row's name in the sidebar.
+    ("member-list", "app-body > member-list-aside", true),
+    ("member.name", "member[*] > mana-text[*]", false),
+    (
+        "member.status",
+        "member[*] > member-avatar-hover[*] > member-status[*]",
+        false,
+    ),
+    ("channel.name", "ch-name[*]", false),
 ];
 
 /// The surfaces whose ids are all in `image`.
