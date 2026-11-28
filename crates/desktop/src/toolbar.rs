@@ -92,13 +92,12 @@ pub fn resolve(image: &Image<'_>) -> Result<ToolbarButton> {
             let reg = members_icon.op1_register();
             before
                 .iter()
-                .filter(|i| {
+                .rfind(|i| {
                     i.mnemonic() == Mnemonic::Mov
                         && i.op0_kind() == OpKind::Register
                         && i.op0_register().full_register() == reg.full_register()
                         && matches!(i.op1_kind(), OpKind::Immediate16 | OpKind::Immediate32)
                 })
-                .last()
                 .map(|i| match i.op1_kind() {
                     OpKind::Immediate16 => i.immediate16(),
                     _ => i.immediate32() as u16,
