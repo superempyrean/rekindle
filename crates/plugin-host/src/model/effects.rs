@@ -81,6 +81,57 @@ impl ShaderPlace {
     }
 }
 
+/// The primitives a targeted shader draws on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Primitive {
+    /// Glyphs.
+    Text,
+    /// Fills: an element's background, with its rounded corners.
+    Background,
+    /// Box shadows.
+    Shadow,
+    /// Images and emoji.
+    Image,
+    /// Every primitive.
+    All,
+}
+
+impl Primitive {
+    fn parse(s: &str) -> Option<Primitive> {
+        Some(match s {
+            "text" => Primitive::Text,
+            "background" => Primitive::Background,
+            "shadow" => Primitive::Shadow,
+            "image" => Primitive::Image,
+            "all" => Primitive::All,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Primitive::Text => "text",
+            Primitive::Background => "background",
+            Primitive::Shadow => "shadow",
+            Primitive::Image => "image",
+            Primitive::All => "all",
+        }
+    }
+}
+
+/// What a shader is limited to: one kind of primitive, on one named surface
+/// (`crate::model::ui::SURFACES`), or on every one when `surface` is `None`
+/// (`"*"` in a theme file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShaderTarget {
+    pub primitive: Primitive,
+    pub surface: Option<String>,
+}
+
+/// Max numbers in a shader's `params`.
+pub const MAX_SHADER_PARAMS: usize = 4;
+
 /// A custom shader's code: WGSL the theme carries, or a built-in shader
 /// rekindle ships, by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,11 +172,17 @@ pub enum Effect {
     },
     /// A custom WGSL pass. `source` is the WGSL or a built-in's name,
     /// `place` where it draws, and `fallback` a built-in effect a platform
-    /// draws when it can't run the shader.
+    /// draws when it can't run the shader. With a `target`, the shader draws
+    /// on one kind of primitive instead, and `place` doesn't apply.
+    /// `params` are up to four numbers the WGSL reads as `rk_param`.
     Shader {
         source: ShaderSource,
         place: ShaderPlace,
         fallback: Box<Effect>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<ShaderTarget>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<f32>,
     },
 }
 
@@ -318,7 +375,13 @@ fn shader(
     obj: &serde_json::Map<String, serde_json::Value>,
     warnings: &mut Vec<String>,
 ) -> Result<Effect, String> {
-    reject_extra(at, obj, &["kind", "wgsl", "builtin", "place", "fallback"])?;
+    reject_extra(
+        at,
+        obj,
+        &[
+            "kind", "wgsl", "builtin", "place", "fallback", "target", "params",
+        ],
+    )?;
     let source = match (obj.get("wgsl"), obj.get("builtin")) {
         (Some(_), Some(_)) => return Err(format!("{at}: set `wgsl` or `builtin`, not both")),
         (Some(w), None) => ShaderSource::Wgsl(
@@ -353,11 +416,57 @@ fn shader(
     if !fallback.is_builtin() {
         return Err(format!("{at}.fallback can't be another shader"));
     }
+    let target = match obj.get("target") {
+        None => None,
+        Some(t) => Some(target(&format!("{at}.target"), t)?),
+    };
+    let params = match obj.get("params") {
+        None => Vec::new(),
+        Some(v) => {
+            let list = v
+                .as_array()
+                .filter(|l| l.len() <= MAX_SHADER_PARAMS)
+                .ok_or_else(|| format!("{at}.params must be up to {MAX_SHADER_PARAMS} numbers"))?;
+            list.iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    n.as_f64()
+                        .map(|n| n as f32)
+                        .ok_or_else(|| format!("{at}.params[{i}] must be a number"))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
     Ok(Effect::Shader {
         source,
         place,
         fallback: Box::new(fallback),
+        target,
+        params,
     })
+}
+
+/// A shader's `target`: `{"primitive": "text", "surface": "message.content"}`,
+/// with `surface` `"*"` or left out for every surface.
+fn target(at: &str, raw: &serde_json::Value) -> Result<ShaderTarget, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| format!("{at} must be an object with a `primitive`"))?;
+    reject_extra(at, obj, &["primitive", "surface"])?;
+    let p = obj
+        .get("primitive")
+        .and_then(|p| p.as_str())
+        .ok_or_else(|| format!("{at} has no `primitive`"))?;
+    let primitive = Primitive::parse(p).ok_or_else(|| {
+        format!("{at}.primitive: `{p}` isn't text, background, shadow, image or all")
+    })?;
+    let surface = match obj.get("surface").map(|v| v.as_str()) {
+        None | Some(Some("*")) => None,
+        Some(Some(s)) if crate::model::ui::SURFACES.contains(&s) => Some(s.to_string()),
+        Some(Some(s)) => return Err(format!("{at}.surface: rekindle has no surface `{s}`")),
+        Some(None) => return Err(format!("{at}.surface must be a surface's name or `*`")),
+    };
+    Ok(ShaderTarget { primitive, surface })
 }
 
 fn reject_extra(
@@ -432,6 +541,7 @@ mod tests {
             source,
             place,
             fallback,
+            ..
         } = &r[0]
         else {
             panic!("not a shader: {:?}", r[0]);
@@ -503,6 +613,58 @@ mod tests {
             err(r#"[{"kind": "shader", "wgsl": "x", "place": "sideways",
                      "fallback": {"kind": "grain", "amount": 0.1}}]"#)
             .contains("isn't behind, over or filter")
+        );
+    }
+
+    #[test]
+    fn a_shader_can_target_a_primitive_on_a_surface() {
+        let (r, w) = effects(
+            r#"[{"kind": "shader", "builtin": "gradient-text", "params": [0.5, 2],
+                 "target": {"primitive": "text", "surface": "message.content"},
+                 "fallback": {"kind": "grain", "amount": 0.0}},
+                {"kind": "shader", "builtin": "animated-background",
+                 "target": {"primitive": "background", "surface": "*"},
+                 "fallback": {"kind": "grain", "amount": 0.0}}]"#,
+        );
+        let r = r.unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert!(matches!(
+            &r[0],
+            Effect::Shader {
+                target: Some(ShaderTarget { primitive: Primitive::Text, surface: Some(s) }),
+                params,
+                ..
+            } if s == "message.content" && params == &[0.5, 2.0]
+        ));
+        assert!(matches!(
+            &r[1],
+            Effect::Shader {
+                target: Some(ShaderTarget {
+                    primitive: Primitive::Background,
+                    surface: None
+                }),
+                ..
+            }
+        ));
+        let err = |j: &str| effects(j).0.unwrap_err();
+        assert!(
+            err(
+                r#"[{"kind": "shader", "builtin": "x", "target": {"primitive": "glyphs"},
+                     "fallback": {"kind": "grain", "amount": 0.1}}]"#
+            )
+            .contains("isn't text, background")
+        );
+        assert!(
+            err(r#"[{"kind": "shader", "builtin": "x", "target": {"primitive": "text", "surface": "sidebar"},
+                     "fallback": {"kind": "grain", "amount": 0.1}}]"#)
+            .contains("no surface `sidebar`")
+        );
+        assert!(
+            err(
+                r#"[{"kind": "shader", "builtin": "x", "params": [1, 2, 3, 4, 5],
+                     "fallback": {"kind": "grain", "amount": 0.1}}]"#
+            )
+            .contains("up to 4 numbers")
         );
     }
 
