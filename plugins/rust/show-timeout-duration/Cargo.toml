@@ -1,0 +1,21 @@
+[package]
+name = "show-timeout-duration"
+version = "0.1.0"
+edition = "2024"
+description = "How long a timed-out member has left, beside their name in the member list."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.show-timeout-duration"
+name = "Show Timeout Duration"
+capabilities = ["read-client", "read-users", "ui"]
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true
