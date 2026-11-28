@@ -28,11 +28,16 @@ fn decorates_everyone_loaded_at_start() {
     let h = Harness::for_crate(PLUGIN).unwrap();
     // Alice: desktop + mobile; the bot: web only.
     let a = h.decoration("user.name-badge", ALICE).expect("alice");
-    assert_eq!((a.icon, a.text.as_deref()), (Some(Icon::Code), Some("2")));
-    assert_eq!(a.tooltip.as_deref(), Some("Desktop: online · Mobile: idle"));
     assert_eq!(
-        h.decoration("member-list.trailing", BOT).unwrap().icon,
-        Some(Icon::Globe)
+        (a.icon, a.text.as_deref()),
+        (Some(Icon::Screen), Some("+1"))
+    );
+    assert_eq!(a.tooltip.as_deref(), Some("Desktop: Online · Mobile: Idle"));
+    // The default setting puts badges on names everywhere, which covers the
+    // member list; the bot is on the web, so its icon is the browser.
+    assert_eq!(
+        h.decoration("user.name-badge", BOT).unwrap().icon,
+        Some(Icon::Browser)
     );
     assert!(h.decoration("user.name-badge", CAROL).is_some());
 }
@@ -43,7 +48,7 @@ fn follows_presence_updates() {
     h.presence(presence(CAROL, "", "online", ""));
     assert_eq!(
         h.decoration("user.name-badge", CAROL).unwrap().icon,
-        Some(Icon::Smile)
+        Some(Icon::Mobile)
     );
     h.presence(presence(CAROL, "", "", ""));
     assert!(
@@ -57,8 +62,8 @@ fn the_setting_picks_where_they_show() {
     let mut h = Harness::for_crate(PLUGIN).unwrap();
     assert_eq!(
         h.setting("where"),
-        Some(SettingValue::Selected(2)),
-        "manifest default: Both"
+        Some(SettingValue::Selected(0)),
+        "manifest default: By names everywhere"
     );
     h.set_setting("where", SettingValue::Selected(1));
     assert!(h.decorations("user.name-badge").is_empty());

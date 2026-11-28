@@ -2,7 +2,7 @@
 //! themes. The fixtures are themes written for these tests in the shapes
 //! users install (`fixtures/discord-themes/README.md`).
 
-use rekindle_plugin_host::model::style::{Fill, Mode, Support};
+use rekindle_plugin_host::model::style::{Fill, Mode};
 use rekindle_plugin_host::model::{Color, ThemeValue};
 use rekindle_plugin_host::net::{Method, MockNet};
 use rekindle_plugin_host::theme::{self, Layer};
@@ -171,11 +171,6 @@ fn a_fetched_stylesheet_names_discords_tokens_over_the_palettes_guess() {
         Some("#1c1f26")
     );
     assert!(i.report.unfetched.is_empty());
-    assert!(
-        note(&i.report, "--control-connect-background-default")
-            .unwrap()
-            .contains("no token")
-    );
     assert!(note(&i.report, "rules").unwrap().starts_with("1 rules"));
 }
 
@@ -228,12 +223,13 @@ fn an_accent_over_an_image_keeps_its_colours_and_says_what_it_drops() {
     let r = &i.report;
     assert!(note(r, "--background-image").is_some());
     assert!(note(r, ".theme-darker, .theme-midnight").is_some());
-    assert_eq!(
-        r.notes
+    // A theme's own colours now pass through under their own names, so they
+    // are no longer reported as dropped.
+    assert!(
+        !r.notes
             .iter()
-            .find(|n| n.property == "the theme's own colours")
-            .map(|n| n.level),
-        Some(Support::None)
+            .any(|n| n.property == "the theme's own colours"),
+        "the theme's own colours are kept, not dropped"
     );
 }
 

@@ -274,9 +274,12 @@ mod tests {
                 .is_none()
         );
         assert!(
-            with(&["rekindle_phoenix_host.dll", "rekindle_phoenix_runtime.dll"])
-                .missing_host()
-                .is_none()
+            with(&[
+                crate::state::INJECT_HOST_DLL,
+                "rekindle_phoenix_runtime.dll"
+            ])
+            .missing_host()
+            .is_none()
         );
         assert!(
             with(&["dwmapi.dll"])
