@@ -31,10 +31,22 @@
 pub mod elf;
 pub mod guard;
 pub mod hook;
-#[cfg(any(windows, target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos"
+))]
 pub mod slot;
 
 pub use guard::{AllowList, ImageFingerprint};
 pub use hook::{Detour, InlineDetour, Installed};
-#[cfg(any(windows, target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos"
+))]
 pub use slot::SlotSwap;

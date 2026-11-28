@@ -297,6 +297,129 @@ mod sys {
     pub(super) fn flush(_addr: usize, _len: usize) {}
 }
 
+// Darwin (iOS and macOS). A vtable or GOT slot sits in `__DATA_CONST`, which
+// dyld rebases at load and then maps read-only. Its pages are already private
+// (the rebase dirtied them), so `mprotect` adds write access without a copy,
+// as import rebinders do. The region's current protection is read with
+// `mach_vm_region` so it can be put back, since a slot in plain `__DATA` is
+// already writable.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+mod sys {
+    use anyhow::{Result, bail};
+
+    type KernReturn = i32;
+    type VmProt = i32;
+    type VmMap = u32;
+    type MachMsgTypeNumber = u32;
+
+    const KERN_SUCCESS: KernReturn = 0;
+    const VM_PROT_READ: VmProt = 1;
+    const VM_PROT_WRITE: VmProt = 2;
+    const VM_PROT_EXECUTE: VmProt = 4;
+    // VM_REGION_BASIC_INFO_64, whose first field is the protection.
+    const VM_REGION_BASIC_INFO_64: i32 = 9;
+    // VM_REGION_BASIC_INFO_COUNT_64: the info is 9 ints wide.
+    const INFO_COUNT: MachMsgTypeNumber = 9;
+
+    unsafe extern "C" {
+        fn mach_task_self() -> VmMap;
+        fn mach_vm_region(
+            target: VmMap,
+            address: *mut u64,
+            size: *mut u64,
+            flavor: i32,
+            info: *mut i32,
+            info_count: *mut MachMsgTypeNumber,
+            object_name: *mut u32,
+        ) -> KernReturn;
+        fn mprotect(addr: *mut core::ffi::c_void, len: usize, prot: i32) -> i32;
+        fn sysconf(name: i32) -> isize;
+    }
+
+    // _SC_PAGESIZE on Darwin.
+    const SC_PAGESIZE: i32 = 29;
+
+    pub(super) fn page_size() -> usize {
+        // SAFETY: sysconf reads a constant of the system.
+        let n = unsafe { sysconf(SC_PAGESIZE) };
+        if n > 0 { n as usize } else { 0x4000 }
+    }
+
+    /// The protection of the region that holds `addr`, or read-only when the
+    /// query fails (a `__DATA_CONST` slot, the common case).
+    fn protection(addr: usize) -> VmProt {
+        let mut region = addr as u64;
+        let mut size: u64 = 0;
+        let mut info = [0i32; 9];
+        let mut count = INFO_COUNT;
+        // SAFETY: the out pointers are valid for the call; `info` holds the
+        // 9 ints the flavor returns.
+        let mut object_name = 0u32;
+        // SAFETY: the out pointers are valid for the call; `info` holds the
+        // 9 ints the flavor returns.
+        let r = unsafe {
+            mach_vm_region(
+                mach_task_self(),
+                &raw mut region,
+                &raw mut size,
+                VM_REGION_BASIC_INFO_64,
+                info.as_mut_ptr(),
+                &raw mut count,
+                &raw mut object_name,
+            )
+        };
+        // The region found has to start at or before the slot.
+        if r == KERN_SUCCESS && region <= addr as u64 {
+            info[0]
+        } else {
+            VM_PROT_READ
+        }
+    }
+
+    /// # Safety
+    ///
+    /// `[start, start + len)` are mapped pages of this process.
+    pub(super) unsafe fn make_writable(start: usize, len: usize) -> Result<VmProt> {
+        let old = protection(start);
+        // SAFETY: forwarded from the caller; adding write access breaks no
+        // reader. The exec bit is kept so a slot in an executable mapping
+        // stays executable.
+        let r = unsafe {
+            mprotect(
+                start as *mut core::ffi::c_void,
+                len,
+                old | VM_PROT_READ | VM_PROT_WRITE,
+            )
+        };
+        if r != 0 {
+            bail!(
+                "mprotect({start:#x}, {len:#x}) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(old)
+    }
+
+    /// # Safety
+    ///
+    /// As for [`make_writable`], with `old` what it returned.
+    pub(super) unsafe fn restore(start: usize, len: usize, old: VmProt) -> Result<()> {
+        // SAFETY: forwarded from the caller.
+        let r = unsafe { mprotect(start as *mut core::ffi::c_void, len, old) };
+        if r != 0 {
+            bail!(
+                "mprotect({start:#x}, {len:#x}) failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush(_addr: usize, _len: usize) {
+        let _ = VM_PROT_EXECUTE;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
