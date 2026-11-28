@@ -417,6 +417,11 @@ struct Surfaces {
     /// had sent when the ghosts were last read.
     ghost_after: BTreeMap<(u64, u64), Option<u64>>,
     ghosts_read_at: Option<u64>,
+    /// The author of each message a decoration keyed by author was looked
+    /// for on, `None` where the store had no answer, and the turns the
+    /// guest had sent when they were last read.
+    authors: BTreeMap<u64, Option<u64>>,
+    authors_read_at: Option<(u64, std::time::Instant)>,
     /// The rules that give images a plugin's URL, and the turns the guest
     /// had sent when its images were last read.
     media: Vec<rekindle_wire_inject::RowRule>,
@@ -490,6 +495,8 @@ impl Surfaces {
             theme_report: String::new(),
             ghost_after: BTreeMap::new(),
             ghosts_read_at: None,
+            authors: BTreeMap::new(),
+            authors_read_at: None,
             media: Vec::new(),
             media_read_at: None,
         }
@@ -983,7 +990,9 @@ fn up() -> anyhow::Result<(Driver, Home)> {
         dev_paths: Vec::new(),
         load_installed: true,
         memory_storage: false,
-        allow_network: false,
+        // Plugins reach the hosts their manifests list over rekindle's own
+        // HTTPS client.
+        allow_network: true,
         wait_for_client: false,
         home: Some(home.clone()),
     };
@@ -1235,6 +1244,75 @@ fn media_rules(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<rekindle_wir
 
 /// The id of the message the guest's store holds just before message
 /// `id` in `channel`.
+/// How long an author the store had no answer for waits to be asked again
+/// while the guest sends no turn.
+const AUTHORS_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The authors of the shown messages a decoration keyed by author goes
+/// on, by message, while a plugin has such a decoration. A message the
+/// store had no author for is asked again after the guest's next turn.
+fn authors(surfaces: &mut Surfaces) -> BTreeMap<u64, u64> {
+    let prefixes = crate::decor::author_prefixes(&surfaces.decorations);
+    let wanted = rekindle_ui_hook::decor::decorations().iter().any(|d| {
+        surfaces
+            .decorations
+            .get(&d.kind)
+            .is_some_and(|k| k.by_author)
+    });
+    if prefixes.is_empty() || !wanted {
+        return BTreeMap::new();
+    }
+    // The store answers through the guest's thread, and a read it doesn't
+    // answer in time is asked again after the guest's next turn, or a
+    // second later while the guest sends none.
+    let turns = super::TURNS.load(Ordering::Relaxed);
+    let unknown = surfaces.authors.values().any(Option::is_none);
+    let stale = surfaces
+        .authors_read_at
+        .is_none_or(|(t, at)| t != turns || (unknown && at.elapsed() > AUTHORS_RETRY));
+    if stale {
+        surfaces.authors_read_at = Some((turns, std::time::Instant::now()));
+        let shown: Vec<u64> = super::with_engine(|e| {
+            let tree = e.guest();
+            tree.nodes()
+                .filter_map(
+                    |n| match tree.props().get(n.id, rekindle_wire::a11y::ids::ID) {
+                        Some(rekindle_wire::Value::Str(s)) => prefixes
+                            .iter()
+                            .find_map(|p| s.strip_prefix(p.as_str()))
+                            .and_then(|id| id.parse().ok()),
+                        _ => None,
+                    },
+                )
+                .collect()
+        })
+        .unwrap_or_default();
+        surfaces.authors.retain(|m, _| shown.contains(m));
+        let store = rekindle_plugin_host::backend::cache::CacheStore::new(Box::new(
+            super::database::GuestStore,
+        ));
+        let before = surfaces.authors.clone();
+        for m in shown {
+            if !matches!(surfaces.authors.get(&m), Some(Some(_))) {
+                let author = store.message_in_selected(m).map(|x| x.author.id);
+                surfaces.authors.insert(m, author);
+            }
+        }
+        if surfaces.authors != before {
+            log(&format!(
+                "decor: authors of {} shown messages, {} known",
+                surfaces.authors.len(),
+                surfaces.authors.values().filter(|a| a.is_some()).count()
+            ));
+        }
+    }
+    surfaces
+        .authors
+        .iter()
+        .filter_map(|(m, a)| Some((*m, (*a)?)))
+        .collect()
+}
+
 fn previous(channel: u64, id: u64) -> Option<u64> {
     use rekindle_plugin_host::backend::cache::StoreReader;
     super::database::GuestStore
@@ -1357,6 +1435,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     mounts.extend(named.mounts);
     surfaces.presses.extend(named.clicks);
     let ghosts = ghosts(surfaces);
+    let authors = authors(surfaces);
     mounts.extend(crate::decor::mounts(
         &surfaces.decorations,
         surfaces.messages.as_ref(),
@@ -1366,6 +1445,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
             driver.theme_colour(rekindle_ui_hook::decor::ACCESSORY_TOKEN),
         ),
         &ghosts,
+        &authors,
     ));
     let rows = driver.menu_items();
     for (nth, (slot, map)) in (0u32..).zip(&surfaces.menus) {

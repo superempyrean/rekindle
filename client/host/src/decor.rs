@@ -36,6 +36,11 @@ pub(crate) struct KindMap {
     /// isn't that node itself: the row that holds the name.
     #[serde(default)]
     pub(crate) inside: Option<Selector>,
+    /// The key is a user, and the nodes carry a message's id: the
+    /// decoration goes after the name of each shown message the user
+    /// wrote, in the name's parent.
+    #[serde(default)]
+    pub(crate) by_author: bool,
 }
 
 /// By kind (`channel-list.trailing`).
@@ -72,6 +77,30 @@ pub(crate) fn offer(map: &DecorMap, messages: Option<&MessageMap>) {
     rekindle_ui_hook::decor::set_decoration_kinds(map.keys().cloned().collect());
     rekindle_ui_hook::decor::set_accessories_drawn(messages.is_some());
     rekindle_ui_hook::decor::set_ghosts_drawn(messages.is_some_and(|m| m.row.is_some()));
+}
+
+/// Decoration `d` after the author's name on `message`.
+fn after_name(kind: &KindMap, d: &DecorationItem, message: u64) -> Option<Mount> {
+    let root = ids_for(format!(
+        "d\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{message}",
+        d.plugin, d.kind, d.key
+    ))?;
+    let name = Selector::cell(a11y::ID, &format!("{}{message}", kind.id_prefix));
+    Some(Mount {
+        under: name.clone().parent_of(),
+        after: Some(name),
+        before: None,
+        root,
+        nodes: vec![text(root, &d.text, Some(d.color).filter(|c| *c != 0))],
+    })
+}
+
+/// The prefixes of the nodes of the kinds keyed by a message's author.
+pub(crate) fn author_prefixes(map: &DecorMap) -> Vec<String> {
+    map.values()
+        .filter(|k| k.by_author)
+        .map(|k| k.id_prefix.clone())
+        .collect()
 }
 
 /// The horizontal padding of a message's row, inside which the guest puts
@@ -111,12 +140,22 @@ pub(crate) fn mounts(
     decorations: &[DecorationItem],
     (accessories, accessory): (&[AccessoryItem], Option<u32>),
     ghosts: &[(GhostItem, u64)],
+    authors: &BTreeMap<u64, u64>,
 ) -> Vec<Mount> {
     let mut out = Vec::new();
     for d in decorations {
         let Some(kind) = map.get(&d.kind) else {
             continue;
         };
+        if kind.by_author {
+            out.extend(
+                authors
+                    .iter()
+                    .filter(|(_, author)| **author == d.key)
+                    .filter_map(|(message, _)| after_name(kind, d, *message)),
+            );
+            continue;
+        }
         let Some(root) = ids_for(format!(
             "d\u{1f}{}\u{1f}{}\u{1f}{}",
             d.plugin, d.kind, d.key
@@ -393,7 +432,7 @@ mod tests {
             decoration("channel-list.trailing", 42, "3"),
             decoration("user.name-badge", 7, "x"),
         ];
-        let m = mounts(&map(), None, &d, (&[], None), &[]);
+        let m = mounts(&map(), None, &d, (&[], None), &[], &BTreeMap::new());
         assert_eq!(m.len(), 1, "a kind the map lacks is left out");
         assert_eq!(
             m[0].under,
@@ -406,14 +445,14 @@ mod tests {
             Cell::new(TEXT, Value::Str("3".into()))
         );
         assert_eq!(m[0].nodes[0].cells.len(), 2);
-        let again = mounts(&map(), None, &d, (&[], None), &[]);
+        let again = mounts(&map(), None, &d, (&[], None), &[], &BTreeMap::new());
         assert_eq!(again[0].root, m[0].root, "an item keeps its ids");
         let inside: DecorMap = serde_json::from_str(
             r#"{"channel-list.trailing": {"id_prefix": "navigation.channel:",
                 "inside": {"kind": "text"}}}"#,
         )
         .unwrap();
-        let m = mounts(&inside, None, &d, (&[], None), &[]);
+        let m = mounts(&inside, None, &d, (&[], None), &[], &BTreeMap::new());
         assert_eq!(
             m[0].under,
             Selector::All(vec![
@@ -437,6 +476,7 @@ mod tests {
             &[],
             (std::slice::from_ref(&a), Some(0x8182_8aff)),
             &[],
+            &BTreeMap::new(),
         );
         let [mount] = &m[..] else { panic!("{m:?}") };
         let content = Selector::cell(a11y::ID, "message.content:99");
@@ -452,7 +492,7 @@ mod tests {
             ),
             "an accessory's text takes the token's colour"
         );
-        assert!(mounts(&map(), None, &[], (&[a], None), &[]).is_empty());
+        assert!(mounts(&map(), None, &[], (&[a], None), &[], &BTreeMap::new()).is_empty());
     }
 
     #[test]
@@ -477,7 +517,14 @@ mod tests {
             text: "gone".into(),
             style: "deleted".into(),
         };
-        let m = mounts(&map(), Some(&messages()), &[], (&[], None), &[(g, 20)]);
+        let m = mounts(
+            &map(),
+            Some(&messages()),
+            &[],
+            (&[], None),
+            &[(g, 20)],
+            &BTreeMap::new(),
+        );
         let [mount] = &m[..] else { panic!("{m:?}") };
         let author = &mount.nodes[4];
         assert_eq!(author.kind, ElementKind::TEXT);
@@ -586,5 +633,21 @@ mod tests {
                 "row": "message-row", "indent": 68}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_badge_keyed_by_author_follows_each_of_their_names() {
+        let map: DecorMap = serde_json::from_str(
+            r#"{"user.name-badge": {"id_prefix": "message.author:", "by_author": true}}"#,
+        )
+        .unwrap();
+        let d = [decoration("user.name-badge", 7, "desktop")];
+        let authors = BTreeMap::from([(100, 7), (101, 8), (102, 7)]);
+        let m = mounts(&map, None, &d, (&[], None), &[], &authors);
+        assert_eq!(m.len(), 2, "one after each name of user 7");
+        let name = Selector::cell(a11y::ID, "message.author:100");
+        assert_eq!(m[0].after, Some(name.clone()));
+        assert_eq!(m[0].under, name.parent_of());
+        assert_ne!(m[0].root, m[1].root);
     }
 }
