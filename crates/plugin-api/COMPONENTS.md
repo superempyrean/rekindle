@@ -394,8 +394,6 @@ Desktop: Under the plugin's settings on its page in rekindle's settings page, be
 
 Phones: A plugin panel in rekindle's page.
 
-Not drawn on phones yet.
-
 ## Icons
 
 `star`, `bookmark`, `note`, `palette`, `bolt`, `heart`, `bell`, `gear`, `link`, `search`, `sparkle`, `eye`, `eye-off`, `clock`, `pin`, `puzzle`, `translate`, `microphone`, `headphones`, `camera`, `shield`, `lock`, `user`, `users`, `chat`, `reply`, `copy`, `trash`, `edit`, `check`, `cross`, `info`, `warning`, `download`, `upload`, `globe`, `code`, `hash`, `at`, `smile`, `image`, `music`, `play`, `pause`.

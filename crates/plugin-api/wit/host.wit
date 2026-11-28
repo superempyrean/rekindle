@@ -114,6 +114,8 @@ interface settings {
     }
 
     /// Current value (the schema default if the user never changed it).
+    /// A `custom` setting has none: the plugin keeps its value and draws
+    /// it with a `ui-tree` `settings-field` root.
     get: func(key: string) -> option<setting-value>;
     /// Set from code (e.g. a palette command flips a toggle). Validated
     /// against the schema; the change also fires `on-settings-changed`.

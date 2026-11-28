@@ -44,6 +44,9 @@ pub fn show<B: ClientBackend + ?Sized>(
         RootKind::ProfileSection { section, user } => {
             b.set_profile_section(plugin, section, *user, lower(&root.view));
         }
+        // Drawn in the generated settings page, which a backend without
+        // trees doesn't draw.
+        RootKind::SettingsField { .. } | RootKind::Settings => {}
         RootKind::Element { name, place } => {
             return b.element_update(
                 plugin,
@@ -84,6 +87,7 @@ pub fn close<B: ClientBackend + ?Sized>(b: &mut B, plugin: &str, root: &TreeRoot
         RootKind::ProfileSection { section, user } => {
             b.set_profile_section(plugin, section, *user, Vec::new());
         }
+        RootKind::SettingsField { .. } | RootKind::Settings => {}
         RootKind::Element { .. } => {
             let _ = b.element_update(
                 plugin,

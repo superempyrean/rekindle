@@ -46,8 +46,7 @@ icons = [
 missing = []
 
 [platforms.phones]
-missing = ["page"]
-roots = ["popout", "modal", "picker-tab"]
+roots = ["popout", "modal", "picker-tab", "page", "settings-extra", "settings-field"]
 
 [[component]]
 name = "text"

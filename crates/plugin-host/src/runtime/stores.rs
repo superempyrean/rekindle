@@ -26,6 +26,7 @@ pub struct SettingsPage {
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingEntry {
     pub spec: SettingSpec,
+    /// An empty text for a `custom` setting, which has no value.
     pub value: SettingValue,
     pub visible: bool,
     pub enabled: bool,
@@ -149,7 +150,9 @@ impl Runtime {
             .iter()
             .map(|spec| SettingEntry {
                 spec: spec.clone(),
-                value: s.shown(&spec.key).expect("declared"),
+                value: s
+                    .shown(&spec.key)
+                    .unwrap_or_else(|| crate::settings::default_value(spec)),
                 visible: s.visible(&spec.key),
                 enabled: s.enabled(&spec.key),
             })

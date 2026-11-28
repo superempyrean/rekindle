@@ -383,6 +383,8 @@ interface wire-raw {
 ///   * At most 2000 nodes under one root, 16 open roots (accessories and
 ///     profile sections have their own limits: 200 accessories), 32000
 ///     nodes in all, and 256 ops in one `apply` outside a gesture.
+///   * Node ids from `0xFFF00000` up are the host's, and `apply` refuses
+///     them with `invalid`.
 ///   * Unloading the plugin closes every root and frees every node.
 interface ui-tree {
     use types.{color, snowflake, message-ref};
@@ -439,6 +441,10 @@ interface ui-tree {
         /// Under the plugin's generated settings page, for what a schema
         /// can't express (a preview, a "test" button).
         settings-extra,
+        /// In the plugin's generated settings page, in the place of a
+        /// setting whose `type` is `custom`, by its key. The host draws the
+        /// setting's label and description above it.
+        settings-field(string),
         /// Under a message, until closed or the message leaves the
         /// client's cache.
         accessory(message-ref),
@@ -463,8 +469,9 @@ interface ui-tree {
 
     /// Open `root`, a node the plugin created, as a surface. Popouts and
     /// modals need a gesture. Opening a root where another of the plugin's
-    /// is drawn (the same accessory, page id or element insert) closes the
-    /// other.
+    /// is drawn (the same accessory, settings field, page id or element
+    /// insert) closes the other. A `settings-field` whose key isn't a
+    /// `custom` setting of the plugin's is `not-found`.
     open: func(root: node, kind: root-kind) -> result<_, tree-error>;
     /// Apply ops in order, all or none. The error carries the index of the
     /// op the host refused.

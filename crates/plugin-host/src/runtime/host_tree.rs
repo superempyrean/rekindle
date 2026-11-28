@@ -87,6 +87,7 @@ fn kind_from_wit(k: t::RootKind) -> RootKind {
         t::RootKind::Page => RootKind::Page,
         t::RootKind::PickerTab(item) => RootKind::PickerTab { item },
         t::RootKind::SettingsExtra => RootKind::SettingsExtra,
+        t::RootKind::SettingsField(key) => RootKind::SettingsField { key },
         t::RootKind::Accessory(message) => RootKind::Accessory { message },
         t::RootKind::ProfileSection((section, user)) => RootKind::ProfileSection { section, user },
         t::RootKind::Element((name, place)) => RootKind::Element {
@@ -160,6 +161,15 @@ impl PluginState {
                 if !self.backend.lock().unwrap().elements().contains(name) =>
             {
                 Err(TreeError::Unavailable)
+            }
+            RootKind::SettingsField { key }
+                if !self
+                    .manifest
+                    .settings
+                    .iter()
+                    .any(|s| &s.key == key && s.kind == crate::settings::SettingKind::Custom) =>
+            {
+                Err(TreeError::NotFound)
             }
             _ => Ok(()),
         }
@@ -263,6 +273,7 @@ impl Runtime {
     /// with a `press`, `submit` or `change` is a gesture.
     pub fn tree_events(&mut self, plugin: &str, events: Vec<TreeEvent>) -> Result<()> {
         let idx = self.active(plugin)?;
+        let events = self.settings_events(plugin, events);
         let st = self.plugins[idx].store.data_mut();
         let events: Vec<TreeEvent> = events
             .into_iter()

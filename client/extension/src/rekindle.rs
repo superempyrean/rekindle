@@ -93,6 +93,8 @@ pub struct Rekindle {
     /// The dispatches filtered and not yet delivered, oldest first, each
     /// with what the client held before it.
     pending: std::collections::VecDeque<Dispatch>,
+    /// The generated settings page the platform draws, and whose it is.
+    settings_shown: Option<(String, rekindle_plugin_host::model::TreeRoot)>,
 }
 
 impl Rekindle {
@@ -170,6 +172,7 @@ impl Rekindle {
             download: None,
             announced: BTreeSet::new(),
             check_asked: false,
+            settings_shown: None,
             waiting: Some((opts.load_installed, opts.dev_paths)),
             echoes: Echoes::default(),
             pending: std::collections::VecDeque::new(),
@@ -967,6 +970,28 @@ impl Rekindle {
     /// The plugin whose page rekindle's panel shows, if one is.
     pub fn detail_of(&self) -> Option<String> {
         self.manager.detail_of().map(String::from)
+    }
+
+    /// Keep the generated settings page of the plugin whose page is shown
+    /// among the roots the platform draws, with its `settings-field` roots
+    /// in it, for a platform that draws [`crate::trees::Kind::Settings`].
+    pub(crate) fn publish_settings(&mut self) {
+        use crate::trees;
+        if !trees::draws_kind(trees::Kind::Settings) {
+            return;
+        }
+        let now = self
+            .detail_of()
+            .and_then(|p| Some((p.clone(), self.runtime.settings_root(&p)?)));
+        if let Some((was, root)) = &self.settings_shown
+            && now.as_ref().is_none_or(|(p, _)| p != was)
+        {
+            trees::close(was, root);
+        }
+        if let Some((plugin, root)) = &now {
+            trees::show(plugin, root);
+        }
+        self.settings_shown = now;
     }
 }
 

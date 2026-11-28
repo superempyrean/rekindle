@@ -49,7 +49,8 @@ fn generate() -> Result<String, String> {
     let mut fields = String::new();
     let mut reads = String::new();
     let mut sets = String::new();
-    for s in &settings {
+    // A custom setting has no value: the plugin keeps its own.
+    for s in settings.iter().filter(|s| s.kind != "custom") {
         let field = field_name(&s.key);
         let key = format!("{:?}", s.key);
         let options = format!("{:?}", s.options);

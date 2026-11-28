@@ -1,5 +1,5 @@
-version 0.12.0
-wit-sha256 68e3c744d4098f463118bd5d6e325018ab697746611dbabcdbf71c1e2acceca9
+version 0.13.0
+wit-sha256 a89a8f5a2148fc07f86368f69aa730bc0ea9150f28aa319450c0eb762f07981d
 func actions.create-invite
 func actions.delete-message
 func actions.edit-message

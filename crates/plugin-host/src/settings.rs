@@ -57,6 +57,9 @@ pub enum SettingKind {
     Users,
     Channels,
     Guilds,
+    /// A place in the page the plugin draws itself, with a `ui-tree`
+    /// `settings-field` root. It has no value: the plugin keeps its own.
+    Custom,
 }
 
 /// One declared setting.
@@ -208,6 +211,9 @@ pub(crate) fn validate_schema(specs: &[SettingSpec]) -> Result<()> {
             SettingKind::Secret if s.multiline => {
                 bail!("secret setting `{}` can't be multiline", s.key)
             }
+            SettingKind::Custom if s.default.is_some() => {
+                bail!("custom setting `{}` can't have a default", s.key)
+            }
             _ => {}
         }
         if let (Some(lo), Some(hi)) = (s.min, s.max)
@@ -247,7 +253,10 @@ pub fn default_value(spec: &SettingSpec) -> SettingValue {
                 .max(0.0)
                 .min(spec.max.unwrap_or(f64::MAX)),
         ),
-        SettingKind::Text | SettingKind::Secret => SettingValue::Text(String::new()),
+        // Never read for a custom setting: `get` has nothing for one.
+        SettingKind::Text | SettingKind::Secret | SettingKind::Custom => {
+            SettingValue::Text(String::new())
+        }
         SettingKind::Color => SettingValue::Color(Color::hex(0x5865f2)),
         SettingKind::Keybind => SettingValue::Keybind(String::new()),
         SettingKind::StringList => SettingValue::Items(Vec::new()),
@@ -446,9 +455,10 @@ impl SettingsStore {
         self.specs.iter().find(|s| s.key == key)
     }
 
-    /// The value of `key`, or its default. `None` if the schema has no `key`.
+    /// The value of `key`, or its default. `None` if the schema has no `key`,
+    /// or it is a `custom` setting.
     pub fn get(&self, key: &str) -> Option<SettingValue> {
-        let spec = self.spec(key)?;
+        let spec = self.spec(key).filter(|s| s.kind != SettingKind::Custom)?;
         Some(
             self.values
                 .get(key)

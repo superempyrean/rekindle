@@ -350,6 +350,7 @@ impl Driver {
         self.rekindle.tick_timers();
         self.rekindle.poll();
         self.pump();
+        self.rekindle.publish_settings();
         self.publish_overlay();
         self.publish_buttons();
         self.publish_commands();

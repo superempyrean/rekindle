@@ -401,7 +401,7 @@ pub trait ClientBackend: Send {
         )
     }
 
-    // ===================== ui-tree (0.12.0) =====================
+    // ===================== ui-tree (0.13.0) =====================
 
     /// Draw an open root of `plugin`'s, or draw it again after a change.
     /// The runtime has checked the tree, the limits and what the root's

@@ -25,6 +25,9 @@ pub const MAX_ROOTS: usize = 16;
 pub const MAX_NODES: usize = 32_000;
 /// Ops in one `apply` outside a user gesture.
 pub const MAX_OPS_OUTSIDE_GESTURE: usize = 256;
+/// The first node id of the host's own trees, such as the generated
+/// settings page. A plugin's ids are below it.
+pub const HOST_NODES: NodeId = 0xFFF0_0000;
 /// Characters in one text value.
 const MAX_TEXT: usize = 4000;
 /// Strings in one `texts` value.
@@ -127,6 +130,10 @@ pub enum RootKind {
         item: String,
     },
     SettingsExtra,
+    /// A `custom` setting's place in the generated settings page.
+    SettingsField {
+        key: String,
+    },
     Accessory {
         message: crate::api::MessageRef,
     },
@@ -138,6 +145,9 @@ pub enum RootKind {
         name: String,
         place: Place,
     },
+    /// A plugin's generated settings page, which the host builds. A plugin
+    /// can't open one.
+    Settings,
 }
 
 impl RootKind {
@@ -160,7 +170,10 @@ impl RootKind {
     fn counted(&self) -> bool {
         !matches!(
             self,
-            RootKind::Accessory { .. } | RootKind::ProfileSection { .. }
+            RootKind::Accessory { .. }
+                | RootKind::ProfileSection { .. }
+                | RootKind::SettingsField { .. }
+                | RootKind::Settings
         )
     }
 }
@@ -375,7 +388,7 @@ impl Tree {
         let schema = components::schema();
         match op {
             TreeOp::Create { node, component } => {
-                if self.nodes.contains_key(&node) {
+                if self.nodes.contains_key(&node) || node >= HOST_NODES {
                     return Err(TreeError::Invalid);
                 }
                 if component != TEXT_NODE && schema.component(&component).is_none() {
@@ -665,8 +678,8 @@ fn check_prop(
 
 /// The surface the panel drawn for a root reports: the plugin's `id` for a
 /// modal, popout, page or element insert (`tree-<node>` without one), the
-/// picker tab's item id, `settings-page`, `message:<id>`, or
-/// `profile:<section>:<user>`.
+/// picker tab's item id, `settings-page`, `setting:<key>`, `message:<id>`,
+/// or `profile:<section>:<user>`.
 pub fn surface_of(kind: &RootKind, root: NodeId, handle: Option<&str>) -> String {
     let own = || handle.map_or_else(|| format!("tree-{root}"), str::to_string);
     match kind {
@@ -674,6 +687,8 @@ pub fn surface_of(kind: &RootKind, root: NodeId, handle: Option<&str>) -> String
         RootKind::Element { .. } => format!("insert:{}", own()),
         RootKind::PickerTab { item } => item.clone(),
         RootKind::SettingsExtra => super::SURFACE_SETTINGS_PAGE.to_string(),
+        RootKind::SettingsField { key } => format!("setting:{key}"),
+        RootKind::Settings => "settings".to_string(),
         RootKind::Accessory { message } => format!("message:{}", message.id),
         RootKind::ProfileSection { section, user } => format!("profile:{section}:{user}"),
     }

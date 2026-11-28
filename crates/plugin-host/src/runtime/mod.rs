@@ -53,6 +53,7 @@ mod isolate;
 mod load;
 mod logs;
 mod render;
+mod settings_tree;
 mod state;
 mod stores;
 mod themes;
@@ -71,6 +72,7 @@ pub use inspect::{
 pub use isolate::Rendered;
 pub use load::LoadTimes;
 pub use logs::Logs;
+pub use settings_tree::SETTINGS_SURFACE;
 pub use stores::{SettingEntry, SettingsPage};
 
 use std::collections::{BTreeSet, HashMap};

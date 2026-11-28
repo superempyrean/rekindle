@@ -28,6 +28,9 @@ pub enum Kind {
     PickerTab,
     /// What a plugin adds under its generated settings.
     SettingsExtra,
+    /// A plugin's generated settings page, with its `settings-field` roots
+    /// in it. The host builds it while the plugin's page is shown.
+    Settings,
     /// Lines under a message.
     Accessory,
     /// A section of a user's profile.
@@ -42,9 +45,11 @@ impl Kind {
             RootKind::Page => Some(Kind::Page),
             RootKind::PickerTab { .. } => Some(Kind::PickerTab),
             RootKind::SettingsExtra => Some(Kind::SettingsExtra),
+            RootKind::Settings => Some(Kind::Settings),
             RootKind::Accessory { .. } => Some(Kind::Accessory),
             RootKind::ProfileSection { .. } => Some(Kind::ProfileSection),
-            RootKind::Element { .. } => None,
+            // A settings field is drawn in the plugin's `Settings` root.
+            RootKind::SettingsField { .. } | RootKind::Element { .. } => None,
         }
     }
 }
