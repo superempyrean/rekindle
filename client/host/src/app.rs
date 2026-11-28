@@ -264,8 +264,14 @@ pub fn dispatch<R>(buf: &[u8], mut original: impl FnMut(Option<&[u8]>) -> R) -> 
         log(&format!("dispatch #{n} len={}", buf.len()));
     }
     let _ = std::panic::catch_unwind(database::serve);
-    // A test run's press goes through the engine as the host's would.
-    let _ = std::panic::catch_unwind(dispatch_test_press);
+    // A test run's press goes through the engine as the host's would, and
+    // a menu's row closes the menu.
+    if let Ok(Some(dismiss)) = std::panic::catch_unwind(dispatch_test_press) {
+        lock_dismiss().push(dismiss);
+    }
+    for dismiss in std::mem::take(&mut *lock_dismiss()) {
+        let _ = original(Some(&dismiss));
+    }
     // A test run's dispatches reach the guest ahead of this event, as the
     // platform's own would.
     for queued in std::panic::catch_unwind(take_test_dispatches).unwrap_or_default() {
@@ -312,7 +318,10 @@ pub fn woken() {
     WAKING.store(false, Ordering::SeqCst);
     // A panic can't unwind into the platform's frame.
     let _ = std::panic::catch_unwind(database::serve);
-    let _ = std::panic::catch_unwind(dispatch_test_press);
+    // The guest takes the event that closes a menu in its next dispatch.
+    if let Ok(Some(dismiss)) = std::panic::catch_unwind(dispatch_test_press) {
+        lock_dismiss().push(dismiss);
+    }
     let flushed = std::panic::catch_unwind(flush_pending).unwrap_or(0);
     if flushed > 0 {
         log(&format!(
@@ -1311,25 +1320,35 @@ fn test_tree_press(rest: &str) {
     wake();
 }
 
+/// The events that close the menus test presses were on, for the guest's
+/// next dispatch.
+static DISMISS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+fn lock_dismiss() -> std::sync::MutexGuard<'static, Vec<Vec<u8>>> {
+    DISMISS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn lock_press() -> std::sync::MutexGuard<'static, Option<Vec<u8>>> {
     PRESS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Run the test run's press through the engine, if one waits.
-fn dispatch_test_press() {
-    let Some(bytes) = lock_press().take() else {
-        return;
-    };
+/// Run the test run's press through the engine, if one waits. The event
+/// that closes the menu the press was on, if it was on one.
+fn dispatch_test_press() -> Option<Vec<u8>> {
+    let bytes = lock_press().take()?;
     match with_engine(|e| e.event(&bytes)) {
         Some(Ok(Verdict::Consume(_))) => {
             CONSUMED.fetch_add(1, Ordering::Relaxed);
-            if deliver_presses().is_some() {
-                log("test press: a menu would close now");
-            }
+            deliver_presses()
         }
-        other => log(&format!("test press passed to nobody: {other:?}")),
+        other => {
+            log(&format!("test press passed to nobody: {other:?}"));
+            None
+        }
     }
 }
 
