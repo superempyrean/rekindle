@@ -173,7 +173,7 @@ pub(crate) struct ChannelBuild {
     #[arg(long)]
     launcher_version: Option<String>,
     /// A client build rekindle was checked against: `<platform>=<build>`,
-    /// such as `windows=0.1.0-dev.20261123093910.gb71ec80` (repeatable).
+    /// such as `windows=0.1.0.2208` (repeatable).
     /// The platform is `windows`, `linux`, `macos`, `android` or `ios`.
     #[arg(long = "build")]
     builds: Vec<String>,

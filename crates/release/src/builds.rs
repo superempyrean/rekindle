@@ -1,9 +1,8 @@
 //! The client builds rekindle has been checked against, as the release
 //! channel's `builds` section lists them, one entry per platform and build.
 //!
-//! A build is named the way the client names itself: on Windows, the
-//! release in the client's crash-report tag
-//! (`0.1.0-dev.20261123093910.gb71ec80`), and on Android and iOS, the
+//! A build is named the way the client's updater names it: on Windows,
+//! the exe's file version (`0.1.0.2208`), and on Android and iOS, the
 //! version code (`356207`). A build that isn't listed still runs rekindle.
 //! rekindle's settings say it hasn't been checked.
 
@@ -35,9 +34,7 @@ impl SupportedBuild {
     /// `<platform>=<build>`, as `rekindle channel build --build` takes it.
     pub fn parse(arg: &str) -> Result<Self> {
         let Some((platform, build)) = arg.split_once('=') else {
-            bail!(
-                "a build is `<platform>=<build>`, such as `windows=0.1.0-dev.20261123093910.gb71ec80`"
-            );
+            bail!("a build is `<platform>=<build>`, such as `windows=0.1.0.2208`");
         };
         let b = Self::new(platform.trim(), build.trim());
         b.validate()?;
@@ -96,11 +93,8 @@ mod tests {
 
     #[test]
     fn a_build_parses_from_platform_and_build() {
-        let b = SupportedBuild::parse("windows=0.1.0-dev.20261123093910.gb71ec80").unwrap();
-        assert_eq!(
-            b,
-            SupportedBuild::new("windows", "0.1.0-dev.20261123093910.gb71ec80")
-        );
+        let b = SupportedBuild::parse("windows=0.1.0.2208").unwrap();
+        assert_eq!(b, SupportedBuild::new("windows", "0.1.0.2208"));
         for bad in ["windows", "beos=1", "android=", "ios=35 6207", "=1"] {
             assert!(SupportedBuild::parse(bad).is_err(), "{bad}");
         }

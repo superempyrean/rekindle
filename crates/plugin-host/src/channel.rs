@@ -746,17 +746,13 @@ mod tests {
         let ck = Keypair::from_seed([7; 32], "Channel");
         let mut channel = Channel::new("test", 5, 100);
         channel.builds = vec![
-            SupportedBuild::new("windows", "0.1.0-dev.20261123093910.gb71ec80"),
+            SupportedBuild::new("windows", "0.1.0.2208"),
             SupportedBuild::new("beos", "1"),
         ];
         let (bytes, sig) = channel.sign(&ck);
         let (got, _) = verify(&bytes, &sig, &[ck.public()]).unwrap();
         assert_eq!(got.builds, channel.builds);
-        assert!(builds::is_supported(
-            &got.builds,
-            "windows",
-            "0.1.0-dev.20261123093910.gb71ec80"
-        ));
+        assert!(builds::is_supported(&got.builds, "windows", "0.1.0.2208"));
     }
 
     #[test]
