@@ -32,8 +32,9 @@ use crate::messages::MessageMap;
 pub(crate) struct KindMap {
     /// The `accessibilityId` of the node a key names, before the key.
     pub(crate) id_prefix: String,
-    /// The node under that one the decoration goes at the end of, when it
-    /// isn't that node itself: the row that holds the name.
+    /// The node the decoration goes at the end of: that node when it
+    /// matches, else the first node under it that does (the row that holds
+    /// the name). One build's member row is the row, another's wraps it.
     #[serde(default)]
     pub(crate) inside: Option<Selector>,
     /// The key is a user, and the nodes carry a message's id: the
@@ -214,7 +215,10 @@ pub(crate) fn mounts(
             under: {
                 let node = Selector::cell(a11y::ID, &format!("{}{}", kind.id_prefix, d.key));
                 match &kind.inside {
-                    Some(inside) => Selector::All(vec![inside.clone(), node.within()]),
+                    Some(inside) => Selector::Any(vec![
+                        Selector::All(vec![inside.clone(), node.clone()]),
+                        Selector::All(vec![inside.clone(), node.within()]),
+                    ]),
                     None => node,
                 }
             },
@@ -497,11 +501,13 @@ mod tests {
         )
         .unwrap();
         let m = mounts(&inside, None, &d, (&[], None), &[], &BTreeMap::new());
+        let node = Selector::cell(a11y::ID, "navigation.channel:42");
+        let text = Selector::Kind(ElementKind::TEXT);
         assert_eq!(
             m[0].under,
-            Selector::All(vec![
-                Selector::Kind(ElementKind::TEXT),
-                Selector::cell(a11y::ID, "navigation.channel:42").within()
+            Selector::Any(vec![
+                Selector::All(vec![text.clone(), node.clone()]),
+                Selector::All(vec![text, node.within()]),
             ])
         );
     }
