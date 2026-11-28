@@ -124,7 +124,7 @@ interface tweaks {
 }
 
 /// Theme tokens (requires `theming`). 0.7.0's interface plus named
-/// surfaces and a background image.
+/// surfaces, a background image, and style rules in layers (0.14.0).
 interface theming {
     use types.{color};
 
@@ -174,6 +174,31 @@ interface theming {
     /// A plugin image (see `ui.register-image`) behind the chat area.
     record background { image: string, opacity: f32, blur: f32 }
     set-background: func(bg: option<background>);
+
+    // ---- Style rules and layers (0.14.0) ----
+    //
+    // A layer is a theme file's values without its header, as JSON:
+    // `tokens`, `tint`, `surfaces` and `styles`. `styles` are rules on
+    // named surfaces (`"select": "channel-list"` or "channel-list:hover")
+    // setting background (a colour or a linear gradient), border, radius,
+    // shadow, opacity and hidden.
+
+    enum support-level { full, approximate, none }
+    record property-support {
+        /// "background", "border", "radius", "shadow", "opacity", "hidden",
+        /// or "state:hover" and the other states.
+        property: string,
+        level: support-level,
+        /// What the client draws instead, unless `level` is `full`.
+        fallback: string,
+    }
+    /// What this client draws of each style property and state.
+    support: func() -> list<property-support>;
+    /// Show `layer` as this plugin's, replacing the last one it set. Returns
+    /// the warnings (a surface or property this version doesn't know is
+    /// skipped), or why the layer is invalid.
+    set-layer: func(layer: string) -> result<list<string>, string>;
+    reset-layer: func();
 
     /// The keys of the client's own UI strings this build lets plugins
     /// replace ("composer.placeholder", "channel-list.header", ...).

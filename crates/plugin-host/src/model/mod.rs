@@ -12,6 +12,7 @@ mod named;
 mod raw;
 mod services;
 mod slots;
+pub mod style;
 mod tree;
 mod ui;
 
@@ -22,6 +23,7 @@ pub use named::*;
 pub use raw::*;
 pub use services::*;
 pub use slots::*;
+pub use style::{Platform, StyleRule};
 pub use tree::*;
 pub use ui::*;
 

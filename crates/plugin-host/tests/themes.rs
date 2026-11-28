@@ -451,3 +451,35 @@ fn a_first_party_theme_updates_through_the_release_channel() {
     assert_eq!(value(&b, "text-strong"), Some(color(0x333333)));
     assert_eq!(value(&b, "text-muted"), default_muted);
 }
+
+/// The format 2 example: style rules with all six properties on several
+/// surfaces, a palette, and light values.
+#[test]
+fn nebula_uses_every_style_property() {
+    use rekindle_plugin_host::model::style::{Mode, Property};
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/nebula.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let layer = t.resolved(None);
+    let mut used: Vec<Property> = layer
+        .styles
+        .iter()
+        .flat_map(|r| r.props.properties())
+        .collect();
+    used.sort();
+    used.dedup();
+    assert_eq!(used, Property::ALL);
+    let surfaces: std::collections::BTreeSet<&str> = layer
+        .styles
+        .iter()
+        .map(|r| r.select.surface.as_str())
+        .collect();
+    assert!(surfaces.len() >= 5, "{surfaces:?}");
+    assert_ne!(
+        layer.for_mode(Mode::Dark).tokens["background-base-low"],
+        layer.for_mode(Mode::Light).tokens["background-base-low"]
+    );
+}

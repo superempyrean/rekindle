@@ -240,6 +240,8 @@ impl Runtime {
             locale,
             wall: None,
             missing_slots: BTreeSet::new(),
+            layer: crate::theme::Applied::default(),
+            layer_want: crate::theme::Layer::default(),
             composing: None,
         })
     }

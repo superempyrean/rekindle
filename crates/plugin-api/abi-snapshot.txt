@@ -1,5 +1,5 @@
-version 0.13.0
-wit-sha256 a89a8f5a2148fc07f86368f69aa730bc0ea9150f28aa319450c0eb762f07981d
+version 0.14.0
+wit-sha256 5316426570553366c1f4f0575dbe7a13f790679d10b7033f5c173bb817b48717
 func actions.create-invite
 func actions.delete-message
 func actions.edit-message
@@ -143,14 +143,17 @@ func theming.get
 func theming.get-color
 func theming.register-font
 func theming.reset
+func theming.reset-layer
 func theming.reset-surface
 func theming.set
 func theming.set-background
 func theming.set-color
+func theming.set-layer
 func theming.set-string
 func theming.set-surface
 func theming.set-tint
 func theming.strings
+func theming.support
 func theming.surfaces
 func theming.tokens
 func timer-handler.on-timer

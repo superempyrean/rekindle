@@ -15,6 +15,8 @@
 //! storage/<id>@<account>.json  plugin storage, per account (runtime::StorageLocation::Dir)
 //! storage/<id>.json            plugin storage from before an account was known
 //! storage/<id>.settings.json   plugin settings
+//! themes/quick.theme.css       the quick theme, the user's own (`theme::QUICK_ID`)
+//! themes/*.theme.{json,css}    theme files loaded as they are, reloaded when they change
 //! ```
 //!
 //! The trust model (owner decisions 2026-11-07 and 2026-11-14) has three
@@ -404,6 +406,17 @@ impl Home {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Theme files the user keeps as files: the quick theme, and others
+    /// loaded as they are while developer mode is on.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.root.join("themes")
+    }
+
+    /// The quick theme's file, written from rekindle's Themes page.
+    pub fn quick_theme_path(&self) -> PathBuf {
+        self.themes_dir().join(crate::theme::QUICK_FILE)
     }
 
     pub fn plugins_dir(&self) -> PathBuf {

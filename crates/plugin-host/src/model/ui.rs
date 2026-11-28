@@ -287,6 +287,12 @@ pub enum UiOp {
     ResetSurface {
         surface: String,
     },
+    /// Every style rule of the plugin's, replacing the last set (empty
+    /// takes them out). The runtime has reduced them to what the backend's
+    /// platform draws (`style::for_platform`).
+    SetStyles {
+        rules: Vec<super::StyleRule>,
+    },
     SetBackground {
         background: Option<Background>,
     },

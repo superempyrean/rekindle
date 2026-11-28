@@ -222,6 +222,56 @@ impl wit::theming::Host for PluginState {
         Ok(())
     }
 
+    fn support(&mut self) -> wasmtime::Result<Vec<wit::theming::PropertySupport>> {
+        use wit::theming::SupportLevel as L;
+        self.require(Capability::Theming)?;
+        let platform = self.backend.lock().unwrap().style_platform();
+        Ok(model::style::support(platform)
+            .into_iter()
+            .map(|s| wit::theming::PropertySupport {
+                property: s.property,
+                level: match s.level {
+                    model::style::Support::Full => L::Full,
+                    model::style::Support::Approximate => L::Approximate,
+                    model::style::Support::None => L::None,
+                },
+                fallback: s.fallback,
+            })
+            .collect())
+    }
+
+    fn set_layer(&mut self, layer: String) -> wasmtime::Result<Result<Vec<String>, String>> {
+        self.require(Capability::Theming)?;
+        self.main_only("theming.set-layer")?;
+        let (want, warnings) = match crate::theme::parse_layer(&layer) {
+            Ok(l) => l,
+            Err(e) => return Ok(Err(format!("{e:#}"))),
+        };
+        let (applied, missing) = crate::theme::apply(
+            &mut *self.backend.lock().unwrap(),
+            &self.id,
+            &want,
+            &self.layer,
+        );
+        self.layer = applied;
+        self.layer_want = want;
+        Ok(Ok(warnings.into_iter().chain(missing).collect()))
+    }
+
+    fn reset_layer(&mut self) -> wasmtime::Result<()> {
+        self.require(Capability::Theming)?;
+        self.main_only("theming.reset-layer")?;
+        let (applied, _) = crate::theme::apply(
+            &mut *self.backend.lock().unwrap(),
+            &self.id,
+            &crate::theme::Layer::default(),
+            &self.layer,
+        );
+        self.layer = applied;
+        self.layer_want = crate::theme::Layer::default();
+        Ok(())
+    }
+
     fn strings(&mut self) -> wasmtime::Result<Vec<String>> {
         self.require(Capability::Theming)?;
         Ok(self.backend.lock().unwrap().strings())

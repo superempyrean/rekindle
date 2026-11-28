@@ -200,6 +200,10 @@ pub struct PluginInfo {
     /// Slots the plugin added to that this client build can't show: those
     /// features of it are missing here.
     pub missing_slots: Vec<String>,
+    /// What this client draws approximately or not at all of the plugin's
+    /// style rules (a theme's, or a plugin's `theming.set-layer`), a line
+    /// each.
+    pub approximated: Vec<String>,
 }
 
 /// The loaded hook exports of one instance.
@@ -263,6 +267,7 @@ impl Loaded {
             hooks: self.hook_names.clone(),
             renderer_disabled: self.renderer_disabled.clone(),
             missing_slots: self.store.data().missing_slots.iter().cloned().collect(),
+            approximated: self.store.data().layer.approximated.clone(),
         }
     }
 }
@@ -289,6 +294,7 @@ impl LoadedTheme {
             hooks: Vec::new(),
             renderer_disabled: None,
             missing_slots: Vec::new(),
+            approximated: self.applied.approximated.clone(),
         }
     }
 }
@@ -313,6 +319,8 @@ pub struct Runtime {
     /// called in and click bindings are tried in.
     plugins: Vec<Loaded>,
     themes: Vec<LoadedTheme>,
+    /// The client's mode the themes and layers were last applied for.
+    mode: Option<crate::model::style::Mode>,
     /// The logged-in account (storage namespaces are per account).
     account: Option<u64>,
 }
@@ -343,6 +351,7 @@ impl Runtime {
             settings: HashMap::new(),
             plugins: Vec::new(),
             themes: Vec::new(),
+            mode: None,
             account: None,
             last_load: LoadTimes::default(),
             compiled,
@@ -403,6 +412,33 @@ impl Runtime {
     /// `host.features()`.
     pub fn features(&self) -> Vec<String> {
         features_of(&*self.backend.lock().unwrap())
+    }
+
+    /// Apply every theme and plugin layer again if the client went from a
+    /// dark theme to the light one or back, so their `dark` and `light`
+    /// values follow. Call it as often as the platform polls.
+    pub fn follow_client_mode(&mut self) {
+        let now = self.backend.lock().unwrap().client_mode();
+        if now == self.mode {
+            return;
+        }
+        self.mode = now;
+        for idx in 0..self.themes.len() {
+            self.apply_theme(idx);
+        }
+        for p in &mut self.plugins {
+            let state = p.store.data_mut();
+            if state.layer_want == crate::theme::Layer::default() {
+                continue;
+            }
+            let (applied, _) = crate::theme::apply(
+                &mut *state.backend.lock().unwrap(),
+                &state.id,
+                &state.layer_want,
+                &state.layer,
+            );
+            state.layer = applied;
+        }
     }
 
     /// The client build changed what resolved (a live update, a re-anchor):

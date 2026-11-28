@@ -8,7 +8,7 @@
 //
 // Read the value an `onUi` event carries with `uiValue`.
 
-import type { Color, Element, Icon, Span, UiEvent, UiValue } from 'rekindle:plugin/types@0.13.0';
+import type { Color, Element, Icon, Span, UiEvent, UiValue } from 'rekindle:plugin/types@0.14.0';
 import { __registry, u64, type Id } from 'rekindle';
 
 export type { Element };

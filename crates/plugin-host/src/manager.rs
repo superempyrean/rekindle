@@ -201,12 +201,19 @@ pub struct Manager {
     /// Running plugins with features this client build can't show: (id,
     /// slots), from the runtime ([`Manager::set_missing`]).
     missing: Vec<(String, Vec<String>)>,
+    /// Running themes and plugins whose style rules this client draws
+    /// approximately: (id, a line each), from the runtime
+    /// ([`Manager::set_approximated`]).
+    approximated: Vec<(String, Vec<String>)>,
     /// Recent plugin log records, oldest first ([`Manager::set_logs`]).
     logs: Vec<LogRecord>,
     /// The Developer tab: the plugin its log is filtered to, what is typed
     /// in the console, and the last result.
     console_filter: Option<String>,
     console_input: String,
+    /// The quick theme as the user is editing it, read from its file the
+    /// first time the Themes page shows.
+    quick: Option<String>,
     console_result: Option<String>,
 }
 
@@ -262,9 +269,11 @@ impl Manager {
             typed: String::new(),
             reviews: Vec::new(),
             missing: Vec::new(),
+            approximated: Vec::new(),
             logs: Vec::new(),
             console_filter: None,
             console_input: String::new(),
+            quick: None,
             console_result: None,
         };
         m.refresh_reviews();
@@ -295,6 +304,23 @@ impl Manager {
             .into_iter()
             .filter(|(_, slots)| !slots.is_empty())
             .collect();
+    }
+
+    /// What this client draws approximately of each running plugin's style
+    /// rules: (id, lines), as the runtime reports them
+    /// (`PluginInfo::approximated`).
+    pub fn set_approximated(&mut self, approximated: Vec<(String, Vec<String>)>) {
+        self.approximated = approximated
+            .into_iter()
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect();
+    }
+
+    fn approximated_of(&self, id: &str) -> &[String] {
+        self.approximated
+            .iter()
+            .find(|(m, _)| m == id)
+            .map_or(&[], |(_, lines)| lines.as_slice())
     }
 
     /// The client's recent plugin log records, oldest first, for the
@@ -461,6 +487,10 @@ impl Manager {
         match (ev.element.as_str(), &ev.value) {
             ("console-input", UiValue::Text(t)) => {
                 self.console_input.clone_from(t);
+                return Vec::new();
+            }
+            ("quick-theme", UiValue::Text(t)) => {
+                self.quick = Some(t.clone());
                 return Vec::new();
             }
             ("console-filter", UiValue::Selected(i)) => {
@@ -635,10 +665,52 @@ impl Manager {
                 List::Plugins => "No plugins installed.",
                 List::Themes => "No themes installed.",
             }));
-            return;
+        } else {
+            let cards = installed.iter().map(|i| self.installed_card(i)).collect();
+            el.push(Element::Cards { cards });
         }
-        let cards = installed.iter().map(|i| self.installed_card(i)).collect();
-        el.push(Element::Cards { cards });
+        if list == List::Themes {
+            self.quick_theme(el);
+        }
+    }
+
+    /// The quick theme's editor: CSS as in a `.theme.css` file, without its
+    /// header comment, shown over every other theme.
+    fn quick_theme(&self, el: &mut Vec<Element>) {
+        el.push(Element::Separator);
+        el.push(Element::Heading {
+            text: "Quick theme".into(),
+        });
+        el.push(text(
+            "CSS written here is shown over every theme, in your client only. Write it as in a .theme.css file, without the header.",
+        ));
+        let value = self.quick.clone().unwrap_or_else(|| {
+            std::fs::read_to_string(self.home.quick_theme_path()).unwrap_or_default()
+        });
+        el.push(Element::TextInput {
+            id: "quick-theme".into(),
+            label: "CSS".into(),
+            value,
+            placeholder: ":root { --palette-accent: #8a6dff; }".into(),
+            multiline: true,
+        });
+        el.push(button("quick-theme-save", "Save", false));
+    }
+
+    /// Write the quick theme's file, which the client reloads, after
+    /// checking it compiles.
+    fn save_quick_theme(&mut self) -> Result<Vec<Effect>> {
+        let css = self.quick.clone().unwrap_or_default();
+        if let Some(bytes) = crate::theme::quick_theme(&css) {
+            crate::theme::parse(&bytes).context("the quick theme")?;
+        }
+        let path = self.home.quick_theme_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, css)?;
+        self.notice = Some("Quick theme saved.".into());
+        Ok(Vec::new())
     }
 
     fn rekindle(&self, el: &mut Vec<Element>) {
@@ -836,6 +908,9 @@ impl Manager {
         if let Some(slots) = self.missing_of(id) {
             el.push(text(missing_line(slots, &name)));
         }
+        for line in self.approximated_of(id) {
+            el.push(text(format!("On this device: {line}")));
+        }
         match &inst.state {
             InstallState::Ready | InstallState::Off => {}
             InstallState::NeedsReview(why) => {
@@ -999,6 +1074,7 @@ impl Manager {
         }
         match element {
             "install" => Ok(vec![Effect::PickFile]),
+            "quick-theme-save" => self.save_quick_theme(),
             "console-run" | "console-clear" => self.console_control(element),
             "back" => {
                 self.back();

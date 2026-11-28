@@ -48,6 +48,17 @@ impl MockBackend {
             .map(|(p, st)| (p.as_str(), *st))
     }
 
+    /// Show the client in `mode`, for a theme's `dark` and `light` values.
+    pub fn set_client_mode(&mut self, mode: Option<crate::model::style::Mode>) {
+        self.client_mode = mode;
+        self.bump();
+    }
+
+    /// Every plugin's style rules, as (plugin, rules), the first set first.
+    pub fn style_rules(&self) -> &[(String, Vec<crate::model::StyleRule>)] {
+        &self.style_rules
+    }
+
     pub fn panels(&self) -> impl Iterator<Item = (&str, &Panel)> {
         self.panels.iter().map(|(p, panel)| (p.as_str(), panel))
     }

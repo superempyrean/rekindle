@@ -51,6 +51,11 @@ pub mod ui_tree {
         Color, Mods, NodeId, Placement, PropValue, RootKind, TreeRoot, TreeValue, TreeView,
     };
 }
+/// The types of the plugins' style rules, for a platform that draws them.
+pub mod styles {
+    pub use rekindle_plugin_host::model::style::*;
+    pub use rekindle_plugin_host::model::{Color, SurfaceStyle};
+}
 use rekindle_extension::{Driver, ExtArgs, RecoveredProfile};
 pub use rekindle_plugin_host::backend::cache::{CacheStore, StoreReader};
 use rekindle_plugin_host::manager;
@@ -86,6 +91,12 @@ pub struct Options {
     /// Whether plugins' `http.fetch` reaches the network. Without it, every
     /// fetch fails.
     pub network: bool,
+    /// The named surfaces the platform restyles, and the platform whose
+    /// support table the plugins' style rules are reduced to. The rules
+    /// are in the snapshot's `styles`. Without a platform, style rules
+    /// aren't drawn.
+    pub surfaces: Vec<String>,
+    pub style_platform: Option<rekindle_plugin_host::model::Platform>,
 }
 
 /// What the runtime last made of its plugins.
@@ -101,6 +112,12 @@ pub struct Snapshot {
     pub panels: Vec<String>,
     /// Each token a plugin set, with the colour that applies, `#rrggbbaa`.
     pub theme: BTreeMap<String, String>,
+    /// Each plugin's style rules, as (plugin, rules), the first set first,
+    /// reduced to what the platform draws.
+    pub styles: Vec<(String, Vec<rekindle_plugin_host::model::StyleRule>)>,
+    /// Each named surface's style a plugin set (`theming.set-surface`),
+    /// the one set last.
+    pub surface_styles: Vec<(String, rekindle_plugin_host::model::SurfaceStyle)>,
     /// The colour of an accessory's text
     /// (`rekindle_ui_hook::decor::ACCESSORY_TOKEN`), `0xRRGGBBAA`.
     pub accessory_colour: Option<u32>,
@@ -365,7 +382,7 @@ fn up(o: &Options) -> anyhow::Result<Driver> {
         registry: None,
         compose: None,
         framework: None,
-        surfaces: Vec::new(),
+        surfaces: o.surfaces.clone(),
         slash_commands: true,
         wire_menus: o.menus,
         wire_picker_tabs: false,
@@ -386,6 +403,9 @@ fn up(o: &Options) -> anyhow::Result<Driver> {
     // SAFETY: the profile has no addresses, so the Driver installs nothing.
     let mut driver = unsafe { Driver::start(args, profile) }.map_err(|e| anyhow::anyhow!(e))?;
     driver.use_framework_theme(o.palettes.clone());
+    if let Some(p) = o.style_platform {
+        driver.set_style_platform(p);
+    }
     driver.rekindle().start_plugins();
     Ok(driver)
 }
@@ -477,6 +497,8 @@ fn take(driver: &mut Driver) -> Snapshot {
             .map(|p| format!("{}/{}", p.plugin, p.id))
             .collect(),
         theme,
+        styles: driver.style_rules(),
+        surface_styles: driver.surface_styles(),
         accessory_colour: driver.theme_colour(rekindle_ui_hook::decor::ACCESSORY_TOKEN),
         slash_commands: driver
             .slash_commands()
@@ -504,6 +526,8 @@ mod tests {
             selection: None,
             menus: false,
             network: false,
+            surfaces: Vec::new(),
+            style_platform: None,
         }));
         let deadline = Instant::now() + Duration::from_secs(30);
         let shot = loop {

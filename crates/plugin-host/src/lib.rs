@@ -47,6 +47,7 @@ pub mod storage;
 pub mod store;
 pub mod testing;
 pub mod theme;
+pub mod theme_css;
 pub mod tokens;
 pub mod updates;
 pub mod validate;

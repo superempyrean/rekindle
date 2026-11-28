@@ -30,7 +30,8 @@
 use crate::Color;
 use crate::raw::rekindle::plugin::theming;
 pub use theming::{
-    Background, StringError, SurfaceStyle, ThemeError, ThemeValue, Tint, TokenInfo, TokenKind,
+    Background, PropertySupport, StringError, SupportLevel, SurfaceStyle, ThemeError, ThemeValue,
+    Tint, TokenInfo, TokenKind,
 };
 
 /// The client's spacing density, the `density` token.
@@ -184,6 +185,33 @@ pub fn set_surface(surface: &str, style: SurfaceStyle) -> Result<(), ThemeError>
 /// Removes the plugin's style for a surface.
 pub fn reset_surface(surface: &str) {
     theming::reset_surface(surface);
+}
+
+/// What this client draws of each style property (`background`, `border`,
+/// `radius`, `shadow`, `opacity`, `hidden`) and state (`state:hover`, ...).
+pub fn support() -> Vec<PropertySupport> {
+    theming::support()
+}
+
+/// Shows `layer` as the plugin's: a theme file's `tokens`, `tint`,
+/// `surfaces` and `styles` as JSON, replacing the layer it set before.
+/// Returns the warnings, or why the layer is invalid.
+///
+/// ```no_run
+/// # fn f() -> Result<(), String> {
+/// rekindle_sdk::theme::set_layer(r##"{"styles": [
+///     {"select": "channel-list", "radius": 12, "shadow": [0, 4, 24, 0, "#00000066"]}
+/// ]}"##)?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn set_layer(layer: &str) -> Result<Vec<String>, String> {
+    theming::set_layer(layer)
+}
+
+/// Takes the plugin's layer out.
+pub fn reset_layer() {
+    theming::reset_layer();
 }
 
 /// The keys of the client strings this build lets plugins replace.

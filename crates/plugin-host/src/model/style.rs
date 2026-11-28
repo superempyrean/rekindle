@@ -1,0 +1,729 @@
+//! Style rules on named surfaces (theme format 2's `styles`), and what each
+//! platform draws of them.
+//!
+//! A rule picks a surface from [`SURFACES`](super::SURFACES), optionally in
+//! a [`State`], and sets up to six properties. Each platform's host draws a
+//! property fully, approximately or not at all ([`support`]). The runtime
+//! reduces every rule to what the running platform draws ([`for_platform`])
+//! before a backend sees it, so a backend only draws what its table says.
+
+use serde::{Deserialize, Serialize};
+
+use super::Color;
+
+/// A state of a surface a rule can apply in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Hover,
+    Pressed,
+    Selected,
+    Focused,
+}
+
+impl State {
+    pub const ALL: [State; 4] = [
+        State::Hover,
+        State::Pressed,
+        State::Selected,
+        State::Focused,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Hover => "hover",
+            State::Pressed => "pressed",
+            State::Selected => "selected",
+            State::Focused => "focused",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<State> {
+        State::ALL.into_iter().find(|st| st.as_str() == s)
+    }
+}
+
+/// `surface` or `surface:state`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Selector {
+    pub surface: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+}
+
+impl Selector {
+    /// `channel-list` or `channel-list:hover`. The surface isn't checked.
+    pub fn parse(s: &str) -> Result<Selector, String> {
+        let (surface, state) = match s.split_once(':') {
+            None => (s, None),
+            Some((surface, state)) => match State::parse(state) {
+                Some(st) => (surface, Some(st)),
+                None => {
+                    return Err(format!(
+                        "`{state}` isn't a state (hover, pressed, selected or focused)"
+                    ));
+                }
+            },
+        };
+        if surface.is_empty() {
+            return Err("the selector names no surface".into());
+        }
+        Ok(Selector {
+            surface: surface.to_string(),
+            state,
+        })
+    }
+}
+
+impl std::fmt::Display for Selector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.state {
+            Some(s) => write!(f, "{}:{}", self.surface, s.as_str()),
+            None => f.write_str(&self.surface),
+        }
+    }
+}
+
+/// A fill: a colour, or a linear gradient between two colours.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fill {
+    Solid(Color),
+    /// `angle` in degrees, CSS's: 0 runs bottom to top, 90 left to right,
+    /// 180 top to bottom.
+    Linear {
+        angle: f32,
+        from: Color,
+        to: Color,
+    },
+}
+
+impl Fill {
+    /// The one colour closest to the fill: a gradient's midpoint.
+    pub fn solid(self) -> Color {
+        match self {
+            Fill::Solid(c) => c,
+            Fill::Linear { from, to, .. } => {
+                let mid = |a: u8, b: u8| u16::midpoint(u16::from(a), u16::from(b)) as u8;
+                Color {
+                    r: mid(from.r, to.r),
+                    g: mid(from.g, to.g),
+                    b: mid(from.b, to.b),
+                    a: mid(from.a, to.a),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Border {
+    /// Logical pixels, on every side.
+    pub width: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Shadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+/// The six properties a rule sets. `None` leaves the client's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct StyleProps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Fill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<Border>,
+    /// Every corner, logical pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Shadow>,
+    /// 0-1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+impl StyleProps {
+    pub fn is_empty(&self) -> bool {
+        *self == StyleProps::default()
+    }
+
+    /// The properties set, by name.
+    pub fn properties(&self) -> Vec<Property> {
+        let mut out = Vec::new();
+        if self.background.is_some() {
+            out.push(Property::Background);
+        }
+        if self.border.is_some() {
+            out.push(Property::Border);
+        }
+        if self.radius.is_some() {
+            out.push(Property::Radius);
+        }
+        if self.shadow.is_some() {
+            out.push(Property::Shadow);
+        }
+        if self.opacity.is_some() {
+            out.push(Property::Opacity);
+        }
+        if self.hidden {
+            out.push(Property::Hidden);
+        }
+        out
+    }
+
+    fn clear(&mut self, p: Property) {
+        match p {
+            Property::Background => self.background = None,
+            Property::Border => self.border = None,
+            Property::Radius => self.radius = None,
+            Property::Shadow => self.shadow = None,
+            Property::Opacity => self.opacity = None,
+            Property::Hidden => self.hidden = false,
+        }
+    }
+
+    /// Take property `p` from `other`.
+    fn take(&mut self, p: Property, other: &StyleProps) {
+        match p {
+            Property::Background => self.background = other.background,
+            Property::Border => self.border = other.border,
+            Property::Radius => self.radius = other.radius,
+            Property::Shadow => self.shadow = other.shadow,
+            Property::Opacity => self.opacity = other.opacity,
+            Property::Hidden => self.hidden = other.hidden,
+        }
+    }
+}
+
+/// One rule of a theme's `styles`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StyleRule {
+    pub select: Selector,
+    pub props: StyleProps,
+    /// What the author wants instead where a property isn't drawn in full.
+    #[serde(default, skip_serializing_if = "StyleProps::is_empty")]
+    pub fallback: StyleProps,
+}
+
+/// A style property, by its name in a theme file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Property {
+    Background,
+    Border,
+    Radius,
+    Shadow,
+    Opacity,
+    Hidden,
+}
+
+impl Property {
+    pub const ALL: [Property; 6] = [
+        Property::Background,
+        Property::Border,
+        Property::Radius,
+        Property::Shadow,
+        Property::Opacity,
+        Property::Hidden,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Property::Background => "background",
+            Property::Border => "border",
+            Property::Radius => "radius",
+            Property::Shadow => "shadow",
+            Property::Opacity => "opacity",
+            Property::Hidden => "hidden",
+        }
+    }
+}
+
+/// Whether the client shows a dark theme or the light one. A theme's
+/// `dark` and `light` values apply only in their mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Dark,
+    Light,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Dark => "dark",
+            Mode::Light => "light",
+        }
+    }
+
+    /// The mode of one of the client's themes, by its name: `light` is
+    /// light, and every other (`dark`, `darker`, `midnight`) is dark.
+    pub fn of_theme(name: &str) -> Mode {
+        if name.eq_ignore_ascii_case("light") {
+            Mode::Light
+        } else {
+            Mode::Dark
+        }
+    }
+}
+
+/// A platform whose host draws themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Desktop,
+    Android,
+    Ios,
+    /// The mock client and `rekindle dev`'s preview.
+    Preview,
+}
+
+/// How much of a property a platform draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Support {
+    Full,
+    Approximate,
+    None,
+}
+
+impl Support {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Support::Full => "full",
+            Support::Approximate => "approximate",
+            Support::None => "none",
+        }
+    }
+}
+
+/// One entry of a platform's support table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertySupport {
+    /// A [`Property`] name, or `state:<state>` for a [`State`].
+    pub property: String,
+    pub level: Support,
+    /// What the platform draws instead, for anything but `full`. The
+    /// theme's settings page shows it.
+    pub fallback: String,
+}
+
+/// What `platform` draws of `property`, and what it draws instead.
+pub fn property_support(platform: Option<Platform>, property: Property) -> (Support, &'static str) {
+    use Platform::{Android, Desktop, Ios};
+    use Property::{Background, Hidden, Shadow};
+    use Support::{Approximate, Full};
+    let Some(platform) = platform else {
+        return (Support::None, "This client draws no style rules.");
+    };
+    match (platform, property) {
+        // A surface inside one of the client's components is drawn
+        // invisible: its parent lays it out before rekindle can take it out.
+        (Desktop, Hidden) => (
+            Approximate,
+            "The inbox, the Nitro bar and the gift, sticker and app buttons keep their space when hidden.",
+        ),
+        // Android's views draw shadows by elevation.
+        (Android, Shadow) => (
+            Approximate,
+            "Shadows are drawn by elevation, so their offset and spread are approximate.",
+        ),
+        // The iPhone's host draws the same cells as Android's. Its gradient
+        // and shadow drawing hasn't been read.
+        (Ios, Background) => (
+            Approximate,
+            "A gradient is drawn as the colour halfway between its stops.",
+        ),
+        (Ios, Shadow) => (
+            Approximate,
+            "Shadows are drawn by the system, so their spread is approximate.",
+        ),
+        _ => (Full, ""),
+    }
+}
+
+/// What `platform` draws of rules in `state`.
+pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'static str) {
+    use Platform::{Android, Ios, Preview};
+    use State::Pressed;
+    let none = (
+        Support::None,
+        "Rules for a state aren't drawn; the surface keeps the client's look in it.",
+    );
+    match (platform, state) {
+        (Some(Preview), _) | (Some(Android | Ios), Pressed) => (Support::Full, ""),
+        _ => none,
+    }
+}
+
+/// The support table of `platform`: every property, then every state.
+pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
+    let props = Property::ALL.into_iter().map(|p| {
+        let (level, fallback) = property_support(platform, p);
+        (p.as_str().to_string(), level, fallback)
+    });
+    let states = State::ALL.into_iter().map(|s| {
+        let (level, fallback) = state_support(platform, s);
+        (format!("state:{}", s.as_str()), level, fallback)
+    });
+    props
+        .chain(states)
+        .map(|(property, level, fallback)| PropertySupport {
+            property,
+            level,
+            fallback: fallback.to_string(),
+        })
+        .collect()
+}
+
+/// `rules` as `platform` draws them, and a line for each property or state
+/// it draws approximately or not at all.
+///
+/// When the platform doesn't draw one of a rule's properties in full, the
+/// rule's `fallback` properties are drawn over it, with no note for the
+/// ones they set. Otherwise an approximate property is kept for the backend
+/// to approximate (a gradient on a platform that draws only colours becomes
+/// [`Fill::solid`] here), and one the platform doesn't draw is dropped. A
+/// rule for a state the platform doesn't draw is dropped.
+pub fn for_platform(
+    platform: Option<Platform>,
+    rules: &[StyleRule],
+) -> (Vec<StyleRule>, Vec<String>) {
+    let mut notes: Vec<String> = Vec::new();
+    let mut note = |line: &str| {
+        if !line.is_empty() && !notes.iter().any(|n| n == line) {
+            notes.push(line.to_string());
+        }
+    };
+    if platform.is_none() {
+        if !rules.is_empty() {
+            note(property_support(None, Property::Background).1);
+        }
+        return (Vec::new(), notes);
+    }
+    let mut out = Vec::new();
+    for r in rules {
+        if let Some(st) = r.select.state {
+            let (level, why) = state_support(platform, st);
+            if level != Support::Full {
+                note(why);
+                continue;
+            }
+        }
+        let mut props = r.props;
+        let degraded = r
+            .props
+            .properties()
+            .into_iter()
+            .any(|p| property_support(platform, p).0 != Support::Full);
+        let chosen = if degraded {
+            r.fallback.properties()
+        } else {
+            Vec::new()
+        };
+        for p in &chosen {
+            props.take(*p, &r.fallback);
+        }
+        for p in props.properties() {
+            let (level, why) = property_support(platform, p);
+            if level == Support::Full {
+                continue;
+            }
+            if !chosen.contains(&p) {
+                note(why);
+            }
+            match level {
+                Support::None => props.clear(p),
+                _ if p == Property::Background && platform == Some(Platform::Ios) => {
+                    props.background = props.background.map(|f| Fill::Solid(f.solid()));
+                }
+                _ => {}
+            }
+        }
+        if !props.is_empty() {
+            out.push(StyleRule {
+                select: r.select.clone(),
+                props,
+                fallback: StyleProps::default(),
+            });
+        }
+    }
+    (out, notes)
+}
+
+/// Max rules in one layer.
+pub const MAX_RULES: usize = 128;
+
+/// Read a theme file's `styles` (or a layer's): an array of rules. A
+/// surface rekindle doesn't name, or a property this version doesn't draw,
+/// is a warning and is skipped; a bad value is an error.
+pub fn parse_rules(
+    at: &str,
+    raw: &serde_json::Value,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<StyleRule>, String> {
+    let list = raw
+        .as_array()
+        .ok_or_else(|| format!("{at}styles must be an array of rules"))?;
+    if list.len() > MAX_RULES {
+        return Err(format!(
+            "{at}styles: {} rules; the limit is {MAX_RULES}",
+            list.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for (i, r) in list.iter().enumerate() {
+        let here = format!("{at}styles[{i}]");
+        let obj = r
+            .as_object()
+            .ok_or_else(|| format!("{here} must be an object"))?;
+        let select = obj
+            .get("select")
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| format!("{here} has no `select`"))?;
+        let select = Selector::parse(select).map_err(|e| format!("{here}.select: {e}"))?;
+        if !super::SURFACES.contains(&select.surface.as_str()) {
+            warnings.push(format!(
+                "{here}: rekindle has no surface `{}`; the rule is skipped",
+                select.surface
+            ));
+            continue;
+        }
+        let set = props(&here, obj, true, warnings)?;
+        let fallback = match obj.get("fallback") {
+            None => StyleProps::default(),
+            Some(f) => {
+                let f = f
+                    .as_object()
+                    .ok_or_else(|| format!("{here}.fallback must be an object"))?;
+                props(&format!("{here}.fallback"), f, false, warnings)?
+            }
+        };
+        out.push(StyleRule {
+            select,
+            props: set,
+            fallback,
+        });
+    }
+    Ok(out)
+}
+
+/// Properties of later format versions, skipped with a warning.
+const LATER: &[&str] = &["backdrop-blur", "transition", "keyframes", "font", "text"];
+
+fn props(
+    at: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    top: bool,
+    warnings: &mut Vec<String>,
+) -> Result<StyleProps, String> {
+    let mut p = StyleProps::default();
+    for (key, v) in obj {
+        let here = format!("{at}.{key}");
+        match key.as_str() {
+            "select" | "fallback" if top => {}
+            "background" => p.background = Some(fill(&here, v)?),
+            "border" => {
+                let o = v
+                    .as_object()
+                    .ok_or_else(|| format!("{here} must be {{\"width\": n, \"color\": c}}"))?;
+                let width = number(&format!("{here}.width"), o.get("width"), 0.0, 16.0)?;
+                let color = color(&format!("{here}.color"), o.get("color"))?;
+                if let Some(extra) = o.keys().find(|k| *k != "width" && *k != "color") {
+                    return Err(format!("{here}: unknown field `{extra}`"));
+                }
+                p.border = Some(Border { width, color });
+            }
+            "radius" => p.radius = Some(number(&here, Some(v), 0.0, 999.0)?),
+            "shadow" => {
+                let a = v
+                    .as_array()
+                    .filter(|a| a.len() == 5)
+                    .ok_or_else(|| format!("{here} must be [x, y, blur, spread, \"#rrggbbaa\"]"))?;
+                p.shadow = Some(Shadow {
+                    x: number(&here, a.first(), -64.0, 64.0)?,
+                    y: number(&here, a.get(1), -64.0, 64.0)?,
+                    blur: number(&here, a.get(2), 0.0, 128.0)?,
+                    spread: number(&here, a.get(3), -64.0, 64.0)?,
+                    color: color(&here, a.get(4))?,
+                });
+            }
+            "opacity" => p.opacity = Some(number(&here, Some(v), 0.0, 1.0)?),
+            "hidden" => {
+                p.hidden = v
+                    .as_bool()
+                    .ok_or_else(|| format!("{here} must be true or false"))?;
+            }
+            k if LATER.contains(&k) => warnings.push(format!(
+                "{here}: this version of rekindle doesn't draw `{k}`; it is skipped"
+            )),
+            k => return Err(format!("{at}: unknown property `{k}`")),
+        }
+    }
+    Ok(p)
+}
+
+fn number(at: &str, v: Option<&serde_json::Value>, lo: f32, hi: f32) -> Result<f32, String> {
+    let x = v
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| format!("{at} must be a number"))? as f32;
+    if !(lo..=hi).contains(&x) {
+        return Err(format!("{at} must be between {lo} and {hi}, not {x}"));
+    }
+    Ok(x)
+}
+
+fn color(at: &str, v: Option<&serde_json::Value>) -> Result<Color, String> {
+    let s = v
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("{at} must be a colour like \"#0b0d12\""))?;
+    Color::parse(s)
+        .ok_or_else(|| format!("{at}: `{s}` is not a color (write #rrggbb or #rrggbbaa)"))
+}
+
+fn fill(at: &str, v: &serde_json::Value) -> Result<Fill, String> {
+    if v.is_string() {
+        return Ok(Fill::Solid(color(at, Some(v))?));
+    }
+    let o = v.as_object().ok_or_else(|| {
+        format!("{at} must be a colour or {{\"linear\": degrees, \"stops\": [from, to]}}")
+    })?;
+    if let Some(extra) = o.keys().find(|k| *k != "linear" && *k != "stops") {
+        return Err(format!("{at}: unknown field `{extra}`"));
+    }
+    let angle = number(&format!("{at}.linear"), o.get("linear"), -360.0, 360.0)?;
+    let stops = o
+        .get("stops")
+        .and_then(|s| s.as_array())
+        .filter(|s| s.len() == 2)
+        .ok_or_else(|| format!("{at}.stops must be two colours"))?;
+    Ok(Fill::Linear {
+        angle,
+        from: color(&format!("{at}.stops[0]"), stops.first())?,
+        to: color(&format!("{at}.stops[1]"), stops.get(1))?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(json: &str) -> (Result<Vec<StyleRule>, String>, Vec<String>) {
+        let mut w = Vec::new();
+        let r = parse_rules("", &serde_json::from_str(json).unwrap(), &mut w);
+        (r, w)
+    }
+
+    #[test]
+    fn reads_all_six_properties() {
+        let (r, w) = rules(
+            r##"[{"select": "channel-list", "background": {"linear": 180, "stops": ["#0b0d12e6", "#0b0d1299"]},
+                  "border": {"width": 1, "color": "#ffffff22"}, "radius": 12,
+                  "shadow": [0, 4, 24, 0, "#00000066"], "opacity": 0.9},
+                 {"select": "nitro-upsell", "hidden": true},
+                 {"select": "guild-list:hover", "background": "#ffffff0a"}]"##,
+        );
+        let r = r.unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(r.len(), 3);
+        assert_eq!(
+            r[0].props.properties(),
+            [
+                Property::Background,
+                Property::Border,
+                Property::Radius,
+                Property::Shadow,
+                Property::Opacity
+            ]
+        );
+        assert!(
+            matches!(r[0].props.background, Some(Fill::Linear { angle, .. }) if (angle - 180.0).abs() < f32::EPSILON)
+        );
+        assert!(r[1].props.hidden);
+        assert_eq!(r[2].select.state, Some(State::Hover));
+        assert_eq!(r[2].select.to_string(), "guild-list:hover");
+    }
+
+    #[test]
+    fn bad_values_are_errors_unknown_names_warnings() {
+        let err = |j: &str| rules(j).0.unwrap_err();
+        assert!(err(r#"[{"select": "channel-list", "opacity": 2}]"#).contains("between 0 and 1"));
+        assert!(err(r#"[{"select": "channel-list", "shadow": [1, 2]}]"#).contains("[x, y"));
+        assert!(
+            err(r##"[{"select": "channel-list", "colour": "#fff"}]"##).contains("unknown property")
+        );
+        assert!(err(r#"[{"select": "channel-list:wiggle"}]"#).contains("isn't a state"));
+        assert!(
+            err(r##"[{"select": "channel-list", "background": {"linear": 90, "stops": ["#000000"]}}]"##)
+                .contains("two colours")
+        );
+        let (r, w) = rules(
+            r#"[{"select": "sidebar-of-doom", "hidden": true},
+                 {"select": "channel-list", "backdrop-blur": 18, "radius": 4}]"#,
+        );
+        let r = r.unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[1].contains("backdrop-blur"));
+    }
+
+    #[test]
+    fn rules_are_reduced_to_what_the_platform_draws() {
+        let (r, _) = rules(
+            r##"[{"select": "channel-list", "background": {"linear": 90, "stops": ["#000000", "#ffffff"]},
+                  "shadow": [0, 4, 24, 0, "#00000066"]},
+                 {"select": "member-list", "shadow": [0, 2, 8, 0, "#000000"], "fallback": {"border": {"width": 1, "color": "#000000"}, "shadow": [0, 1, 2, 0, "#00000080"]}},
+                 {"select": "guild-list:hover", "radius": 8}]"##,
+        );
+        let r = r.unwrap();
+
+        let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
+        // States are drawn on the phones only, for now.
+        assert_eq!(desktop.len(), 2);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+
+        let (ios, notes) = for_platform(Some(Platform::Ios), &r);
+        // The gradient is its midpoint; the hover rule is dropped.
+        assert_eq!(ios.len(), 2);
+        assert_eq!(
+            ios[0].props.background,
+            Some(Fill::Solid(Color {
+                r: 127,
+                g: 127,
+                b: 127,
+                a: 255
+            }))
+        );
+        // The author's fallback shadow replaces the rule's, with no note for it.
+        assert_eq!(ios[1].props.shadow.map(|s| s.blur), Some(2.0));
+        assert!(ios[1].props.border.is_some());
+        assert_eq!(notes.len(), 3, "{notes:?}");
+
+        let (none, notes) = for_platform(None, &r);
+        assert!(none.is_empty());
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn the_table_covers_every_property_and_state() {
+        let t = support(Some(Platform::Android));
+        assert_eq!(t.len(), 10);
+        let shadow = t.iter().find(|s| s.property == "shadow").unwrap();
+        assert_eq!(shadow.level, Support::Approximate);
+        assert!(!shadow.fallback.is_empty());
+        assert!(
+            t.iter()
+                .any(|s| s.property == "state:pressed" && s.level == Support::Full)
+        );
+        assert!(support(None).iter().all(|s| s.level == Support::None));
+    }
+}

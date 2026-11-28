@@ -22,6 +22,7 @@ use rekindle_plugin_host::net::{
 };
 use rekindle_plugin_host::runtime::{LoadTimes, PluginInfo, Status, StorageLocation};
 use rekindle_plugin_host::store::Download;
+use rekindle_plugin_host::theme;
 use rekindle_plugin_host::updates::{self, Outcome, Updater};
 use rekindle_plugin_host::{ClientBackend as _, Runtime, SharedBackend, Trust};
 
@@ -95,6 +96,11 @@ pub struct Rekindle {
     pending: std::collections::VecDeque<Dispatch>,
     /// The generated settings page the platform draws, and whose it is.
     settings_shown: Option<(String, rekindle_plugin_host::model::TreeRoot)>,
+    /// The theme files of the home's `themes` folder this session loaded:
+    /// each one's modification time and the id it loaded as.
+    theme_files: std::collections::BTreeMap<PathBuf, (std::time::SystemTime, Option<String>)>,
+    /// When the folder was last read.
+    themes_read: Option<std::time::Instant>,
 }
 
 impl Rekindle {
@@ -173,6 +179,8 @@ impl Rekindle {
             announced: BTreeSet::new(),
             check_asked: false,
             settings_shown: None,
+            theme_files: std::collections::BTreeMap::new(),
+            themes_read: None,
             waiting: Some((opts.load_installed, opts.dev_paths)),
             echoes: Echoes::default(),
             pending: std::collections::VecDeque::new(),
@@ -323,6 +331,10 @@ impl Rekindle {
     /// Take the work that finished off this thread: the file picker's
     /// choice, a store download, an update check.
     pub fn poll(&mut self) {
+        self.runtime.follow_client_mode();
+        if self.waiting.is_none() {
+            self.watch_themes();
+        }
         self.take_pick();
         self.take_download();
         self.apply_updates();
@@ -331,6 +343,87 @@ impl Rekindle {
             self.show_manager();
         }
     }
+    /// Load the theme files of the home's `themes` folder that are new or
+    /// changed, and unload the ones that are gone, every half second. The
+    /// quick theme always loads; the others are the user's files as they
+    /// are, which load only while developer mode is on.
+    fn watch_themes(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+        if self.themes_read.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.themes_read = Some(std::time::Instant::now());
+        let developer = self.home.developer_mode().unwrap_or(false);
+        let quick = self.home.quick_theme_path();
+        let mut now: std::collections::BTreeMap<PathBuf, std::time::SystemTime> =
+            std::collections::BTreeMap::new();
+        if let Ok(entries) = std::fs::read_dir(self.home.themes_dir()) {
+            for e in entries.flatten() {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !theme::is_theme_file(&name) || (path != quick && !developer) {
+                    continue;
+                }
+                if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+                    now.insert(path, m);
+                }
+            }
+        }
+        let gone: Vec<PathBuf> = self
+            .theme_files
+            .keys()
+            .filter(|p| !now.contains_key(*p))
+            .cloned()
+            .collect();
+        for path in gone {
+            if let Some((_, Some(id))) = self.theme_files.remove(&path)
+                && self.runtime.unload(&id).is_ok()
+            {
+                self.host_log(&id, LogLevel::Info, "unloaded: its file is gone");
+            }
+        }
+        let mut changed = false;
+        for (path, modified) in now {
+            if self.theme_files.get(&path).is_some_and(|(m, _)| *m == modified) {
+                continue;
+            }
+            let previous = self.theme_files.get(&path).and_then(|(_, id)| id.clone());
+            let bytes = std::fs::read(&path).map(|b| {
+                if path == quick {
+                    theme::quick_theme(&String::from_utf8_lossy(&b)).unwrap_or_default()
+                } else {
+                    b
+                }
+            });
+            let id = match bytes {
+                Ok(b) if b.is_empty() => {
+                    if let Some(id) = &previous {
+                        let _ = self.runtime.unload(id);
+                    }
+                    None
+                }
+                Ok(b) => match self.runtime.reload(&b, Trust::ThirdParty) {
+                    Ok(id) => {
+                        let verb = if previous.is_some() { "reloaded" } else { "loaded" };
+                        self.host_log(&id, LogLevel::Info, &format!("{verb} from {}", path.display()));
+                        Some(id)
+                    }
+                    Err(e) => {
+                        let who = previous.clone().unwrap_or_else(|| path.display().to_string());
+                        self.host_log(&who, LogLevel::Error, &format!("not loaded: {e:#}"));
+                        previous
+                    }
+                },
+                Err(_) => previous,
+            };
+            self.theme_files.insert(path, (modified, id));
+            changed = true;
+        }
+        if changed {
+            self.show_manager();
+        }
+    }
+
     // ---- rekindle's own settings panel ----
 
     fn show_manager(&mut self) {
@@ -352,13 +445,14 @@ impl Rekindle {
                 })
             })
             .collect();
-        let missing = self
+        let (missing, approximated) = self
             .runtime
             .plugins()
             .into_iter()
-            .map(|p| (p.id, p.missing_slots))
-            .collect();
+            .map(|p| ((p.id.clone(), p.missing_slots), (p.id, p.approximated)))
+            .unzip();
         self.manager.set_missing(missing);
+        self.manager.set_approximated(approximated);
         if self.manager.console_open() {
             let logs = self.runtime.logs().snapshot();
             let from = logs.len().saturating_sub(300);

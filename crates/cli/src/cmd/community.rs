@@ -138,16 +138,16 @@ fn browse() -> Result<()> {
     Ok(())
 }
 
-/// A plugin's bytes: a built `.wasm` or a `.theme.json` as it is, or a
+/// A plugin's bytes: a built `.wasm`, a `.theme.json` or a `.theme.css` as it is, or a
 /// project built now.
 fn artifact(path: &Path) -> Result<Vec<u8>> {
     let built = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
-        || path
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".theme.json");
+        || {
+            let name = path.to_string_lossy().to_ascii_lowercase();
+            name.ends_with(".theme.json") || name.ends_with(".theme.css")
+        };
     if built && path.is_file() {
         return std::fs::read(path).with_context(|| format!("reading {}", path.display()));
     }

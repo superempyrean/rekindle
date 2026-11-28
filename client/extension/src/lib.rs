@@ -517,6 +517,20 @@ impl Driver {
         self.shared.surfaces.lock().unwrap().applied()
     }
 
+    /// Draw the plugins' style rules for `platform`: the runtime reduces
+    /// them to its support table (`model::style::support`) and the host
+    /// reads them back with [`Driver::style_rules`]. Call it before the
+    /// plugins start. Without it, the rules aren't drawn.
+    pub fn set_style_platform(&mut self, platform: rekindle_plugin_host::model::Platform) {
+        self.shared.surfaces.lock().unwrap().platform = Some(platform);
+    }
+
+    /// Every plugin's style rules, as (plugin, rules), the first set first.
+    /// A later rule for the same surface wins.
+    pub fn style_rules(&self) -> Vec<(String, Vec<rekindle_plugin_host::model::StyleRule>)> {
+        self.shared.surfaces.lock().unwrap().rules.clone()
+    }
+
     /// Stop recolouring the scene, for a client whose theme goes on its
     /// wire. The palettes stay, so [`Driver::recolors`] still has the
     /// pairs, and the framework layer still detects which theme is shown.

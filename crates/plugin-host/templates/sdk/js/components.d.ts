@@ -3,7 +3,7 @@
 // The `ui-tree` components as JSX elements: `<button variant="ghost" onPress={...}>`.
 // A prop with a hyphen in the schema is camelCase here: `max-height` is `maxHeight`.
 
-import type { Color, Modifiers } from 'rekindle:plugin/types@0.13.0';
+import type { Color, Modifiers } from 'rekindle:plugin/types@0.14.0';
 
 /** An icon name the schema lists. A host may draw fewer: see `icons()`. */
 export type IconName =

@@ -21,10 +21,10 @@
 //   events.intercept('message-created', (m) => (m.content.includes('spoiler') ? events.drop() : undefined));
 //   events.onResponse('GET /users/:id/profile', (res) => ({ ...res.json(), theme_colors: null }));
 
-import * as raw from 'rekindle:plugin/host-events@0.13.0';
-import type { Event, EventKind, EventPatch } from 'rekindle:plugin/events@0.13.0';
-import type { Verdict } from 'rekindle:plugin/event-filter@0.13.0';
-import type { HttpRequest, HttpResponse, RequestVerdict, ResponseVerdict } from 'rekindle:plugin/http-filter@0.13.0';
+import * as raw from 'rekindle:plugin/host-events@0.14.0';
+import type { Event, EventKind, EventPatch } from 'rekindle:plugin/events@0.14.0';
+import type { Verdict } from 'rekindle:plugin/event-filter@0.14.0';
+import type { HttpRequest, HttpResponse, RequestVerdict, ResponseVerdict } from 'rekindle:plugin/http-filter@0.14.0';
 import { __registry, call, log, RekindleError } from 'rekindle';
 
 export type { Event, EventKind };
@@ -35,7 +35,7 @@ export type {
   ReactionChange,
   RelationshipChange,
   SelectionChange,
-} from 'rekindle:plugin/events@0.13.0';
+} from 'rekindle:plugin/events@0.14.0';
 export type SubscribeError = raw.SubscribeError;
 
 /** An event's tag (`'message-created'`, `'typing'`, ...). */

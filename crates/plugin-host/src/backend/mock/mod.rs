@@ -111,6 +111,10 @@ pub struct MockBackend {
     trees: BTreeMap<(String, String), TreeRoot>,
     /// surface -> stack of (plugin, style).
     surface_styles: BTreeMap<String, Vec<(String, SurfaceStyle)>>,
+    /// Each plugin's style rules, in the order the plugins set them.
+    style_rules: Vec<(String, Vec<crate::model::StyleRule>)>,
+    /// What `client_mode` answers ([`MockBackend::set_client_mode`]).
+    pub(crate) client_mode: Option<crate::model::style::Mode>,
     /// The client's elements by name, none until a test names some.
     elements: crate::model::NamedElements,
     /// Posted desktop notifications.
@@ -196,6 +200,8 @@ impl MockBackend {
             settings_extra: BTreeMap::new(),
             trees: BTreeMap::new(),
             surface_styles: BTreeMap::new(),
+            style_rules: Vec::new(),
+            client_mode: None,
             elements: crate::model::NamedElements::default(),
             notifications: Vec::new(),
             tweaks: fixtures::sample_tweaks()
@@ -629,6 +635,7 @@ impl ClientBackend for MockBackend {
 
     fn plugin_unloaded(&mut self, plugin: &str) {
         self.elements.plugin_unloaded(plugin);
+        self.style_rules.retain(|(p, _)| p != plugin);
         self.slot_items.retain(|(p, _, _)| p != plugin);
         self.profile_sections.retain(|(p, _, _), _| p != plugin);
         self.modals.retain(|(p, _)| p != plugin);
@@ -1154,6 +1161,14 @@ impl ClientBackend for MockBackend {
         SURFACES.map(String::from).to_vec()
     }
 
+    fn style_platform(&self) -> Option<crate::model::Platform> {
+        Some(crate::model::Platform::Preview)
+    }
+
+    fn client_mode(&self) -> Option<crate::model::style::Mode> {
+        self.client_mode
+    }
+
     fn strings(&self) -> Vec<String> {
         STRINGS.map(String::from).to_vec()
     }
@@ -1178,6 +1193,10 @@ impl ClientBackend for MockBackend {
         self.elements.set_raw(plugin, work)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per UI update, each a few lines"
+    )]
     fn ui_update(&mut self, plugin: &str, op: UiOp) -> Result<(), UiError> {
         let p = plugin.to_string();
         match op {
@@ -1265,6 +1284,12 @@ impl ClientBackend for MockBackend {
                     stack.retain(|(q, _)| q != plugin);
                 }
                 self.surface_styles.retain(|_, s| !s.is_empty());
+            }
+            UiOp::SetStyles { rules } => {
+                self.style_rules.retain(|(q, _)| q != plugin);
+                if !rules.is_empty() {
+                    self.style_rules.push((p, rules));
+                }
             }
             op @ (UiOp::SetDecoration { .. }
             | UiOp::SetDecorations { .. }

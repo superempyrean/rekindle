@@ -16,10 +16,10 @@ use rekindle_plugin_host::api;
 use rekindle_plugin_host::backend::cache::CacheStore;
 use rekindle_plugin_host::backend::{ClientBackend, lowered};
 use rekindle_plugin_host::model::{
-    Action, ActionError, Element, Icon, OverlaySprite, Panel, SLOT_CHANNEL_MENU,
+    Action, ActionError, Element, Icon, OverlaySprite, Panel, Platform, SLOT_CHANNEL_MENU,
     SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
-    SLOT_PROFILE_SECTION, SLOT_USER_MENU, SlotError, SlotItem, SurfaceStyle, ThemeValue, Tint,
-    ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
+    SLOT_PROFILE_SECTION, SLOT_USER_MENU, SlotError, SlotItem, StyleRule, SurfaceStyle, ThemeValue,
+    Tint, ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
 };
 use rekindle_plugin_host::tokens::{self, ThemeError, TokenInfo};
 use rekindle_ui_hook::registry::Surfaces;
@@ -78,6 +78,11 @@ pub(crate) struct SurfaceStyles {
     /// Per surface, (plugin, style) in the order they were set. The last
     /// one applies.
     pub(crate) styles: BTreeMap<String, Vec<(String, SurfaceStyle)>>,
+    /// The platform whose support table the plugins' style rules are
+    /// reduced to. `None` when the host draws no style rules.
+    pub(crate) platform: Option<Platform>,
+    /// Each plugin's style rules, in the order the plugins set them.
+    pub(crate) rules: Vec<(String, Vec<StyleRule>)>,
 }
 
 impl SurfaceStyles {
@@ -102,6 +107,16 @@ impl SurfaceStyles {
                 self.styles.retain(|_, s| !s.is_empty());
                 Ok(())
             }
+            UiOp::SetStyles { rules } => {
+                if self.platform.is_none() {
+                    return Err(UiError::Unavailable);
+                }
+                self.rules.retain(|(p, _)| p != plugin);
+                if !rules.is_empty() {
+                    self.rules.push((plugin.to_string(), rules));
+                }
+                Ok(())
+            }
             _ => Err(UiError::Unavailable),
         }
     }
@@ -111,6 +126,7 @@ impl SurfaceStyles {
             stack.retain(|(p, _)| p != plugin);
         }
         self.styles.retain(|_, s| !s.is_empty());
+        self.rules.retain(|(p, _)| p != plugin);
     }
 
     /// The style that applies to each surface a plugin restyled.
@@ -776,6 +792,15 @@ impl ClientBackend for DetourBackend {
 
     fn surfaces(&self) -> Vec<String> {
         self.shared.surfaces.lock().unwrap().available.clone()
+    }
+
+    fn style_platform(&self) -> Option<Platform> {
+        self.shared.surfaces.lock().unwrap().platform
+    }
+
+    fn client_mode(&self) -> Option<rekindle_plugin_host::model::style::Mode> {
+        rekindle_ui_hook::detected_theme()
+            .map(|t| rekindle_plugin_host::model::style::Mode::of_theme(&t))
     }
 
     fn elements(&self) -> Vec<String> {

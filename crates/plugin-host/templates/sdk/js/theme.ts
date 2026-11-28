@@ -10,13 +10,14 @@
 //   theme.tint(hex('#eb459e'), 0.12);
 //   theme.hideSurface('chat.gift-button');
 
-import * as raw from 'rekindle:plugin/theming@0.13.0';
-import type { Color } from 'rekindle:plugin/types@0.13.0';
+import * as raw from 'rekindle:plugin/theming@0.14.0';
+import type { Color } from 'rekindle:plugin/types@0.14.0';
 import { call } from 'rekindle';
 
 export type TokenInfo = raw.TokenInfo;
 export type ThemeValue = raw.ThemeValue;
 export type SurfaceStyle = raw.SurfaceStyle;
+export type PropertySupport = raw.PropertySupport;
 
 /** Every token the client exposes (canonical names with kind, group and aliases). */
 export function tokens(): TokenInfo[] {
@@ -109,6 +110,27 @@ export function setSurface(surface: string, style: { hidden?: boolean; opacity?:
 
 export function resetSurface(surface: string): void {
   raw.resetSurface(surface);
+}
+
+/** What this client draws of each style property and state: `full`, `approximate` or `none`. */
+export function support(): PropertySupport[] {
+  return raw.support();
+}
+
+/**
+ * Show a layer as yours: a theme file's `tokens`, `tint`, `surfaces` and
+ * `styles`, replacing the layer you set before. Returns the warnings, and
+ * throws why the layer is invalid.
+ *
+ *   theme.setLayer({ styles: [{ select: 'channel-list', radius: 12 }] });
+ */
+export function setLayer(layer: object | string): string[] {
+  const json = typeof layer === 'string' ? layer : JSON.stringify(layer);
+  return call('theme.setLayer', () => raw.setLayer(json));
+}
+
+export function resetLayer(): void {
+  raw.resetLayer();
 }
 
 /** The keys of the client strings this build lets plugins replace. */

@@ -1,0 +1,69 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.nebula",
+  "name": "Nebula",
+  "version": "1.0.0",
+  "description": "Purple glass: gradient side bars with rounded corners, borders and shadows, a lighter title bar and no Nitro upsells. Dark and light.",
+  "authors": ["rekindle"],
+  "palette": {
+    "tertiary": "#0c0a14",
+    "secondary": "#120f1d",
+    "base": "#171326",
+    "elevated": "#211b36",
+    "accent": "#8a6dff",
+    "text": "#e4defa",
+    "muted": "#9c93bd",
+    "border": "#2e2648"
+  },
+  "light": {
+    "palette": {
+      "tertiary": "#e6e0fa",
+      "secondary": "#eee9fc",
+      "base": "#f7f4ff",
+      "elevated": "#ffffff",
+      "accent": "#6a4ff0",
+      "text": "#231d3a",
+      "muted": "#6b628c",
+      "border": "#d4cbf2"
+    },
+    "styles": [
+      {
+        "select": "channel-list",
+        "background": { "linear": 180, "stops": ["#eee9fcf2", "#ddd4fbe6"] },
+        "shadow": [0, 6, 24, 0, "#6a4ff033"]
+      }
+    ]
+  },
+  "styles": [
+    {
+      "select": "guild-list",
+      "background": { "linear": 180, "stops": ["#0c0a14", "#1c1236"] },
+      "border": { "width": 1, "color": "#8a6dff44" },
+      "radius": 14,
+      "opacity": 0.96
+    },
+    {
+      "select": "channel-list",
+      "background": { "linear": 180, "stops": ["#161127f2", "#21184ae6"] },
+      "border": { "width": 1, "color": "#8a6dff66" },
+      "radius": 14,
+      "shadow": [0, 6, 28, 0, "#000000aa"],
+      "fallback": { "border": { "width": 2, "color": "#00000088" } }
+    },
+    {
+      "select": "user-area",
+      "background": "#2a2147",
+      "border": { "width": 1, "color": "#8a6dff88" },
+      "radius": 12,
+      "shadow": [0, 4, 16, 0, "#00000088"]
+    },
+    {
+      "select": "channel.header",
+      "background": { "linear": 90, "stops": ["#1b1530", "#2b1f55"] },
+      "opacity": 0.92
+    },
+    { "select": "title-bar", "background": "#0c0a14" },
+    { "select": "nitro-upsell", "hidden": true },
+    { "select": "chat.gift-button", "hidden": true }
+  ]
+}

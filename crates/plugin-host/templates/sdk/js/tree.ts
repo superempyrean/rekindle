@@ -14,8 +14,8 @@
 // which node it was. A view that changes as the plugin's state does is JSX
 // (`rekindle/jsx`).
 
-import * as raw from 'rekindle:plugin/ui-tree@0.13.0';
-import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.13.0';
+import * as raw from 'rekindle:plugin/ui-tree@0.14.0';
+import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.14.0';
 import { __registry, log } from 'rekindle';
 
 export type RootKind = raw.RootKind;

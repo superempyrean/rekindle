@@ -20,9 +20,9 @@
 // `target`, `modifiers`). Message click bindings (`bindClick`) are gestures
 // on messages themselves: double-click to edit, and so on.
 
-import * as raw from 'rekindle:plugin/ui@0.13.0';
-import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.13.0';
-import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.13.0';
+import * as raw from 'rekindle:plugin/ui@0.14.0';
+import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.14.0';
+import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.14.0';
 import { __registry, call, log, optU64, RekindleError, views, type Id, type Root, type View } from 'rekindle';
 
 export { toast } from 'rekindle/ui';

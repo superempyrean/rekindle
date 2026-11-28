@@ -60,6 +60,12 @@ impl Runtime {
         for m in missing {
             self.host_log(&id, model::LogLevel::Warn, &m);
         }
+        // The quick theme stays over every other.
+        if id != theme::QUICK_ID
+            && let Some(quick) = self.find_theme(theme::QUICK_ID)
+        {
+            self.apply_theme(quick);
+        }
     }
 
     pub(super) fn remove_theme_at(&mut self, idx: usize) -> LoadedTheme {

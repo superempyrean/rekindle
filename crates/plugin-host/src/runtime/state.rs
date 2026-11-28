@@ -164,6 +164,10 @@ pub(crate) struct PluginState {
     pub wall: Option<WallClock>,
     /// Slots the plugin added to that this client build can't show.
     pub missing_slots: BTreeSet<String>,
+    /// What the plugin's `theming.set-layer` has set in the backend.
+    pub layer: crate::theme::Applied,
+    /// The layer it set last, to apply again when the client's mode changes.
+    pub layer_want: crate::theme::Layer,
     /// `Some` while `on-compose` runs: whether it is a send, and the parts
     /// the plugin asked to split it into.
     pub composing: Option<Composing>,

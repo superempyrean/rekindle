@@ -12,8 +12,8 @@
 // [guild]; MESSAGE_TRAILING [message]. Up to 5000 per plugin. Clicks on a
 // `clickable` one arrive as `onSlot` `decoration-clicked` (or `onClick`).
 
-import * as raw from 'rekindle:plugin/ui@0.13.0';
-import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.13.0';
+import * as raw from 'rekindle:plugin/ui@0.14.0';
+import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.14.0';
 import { __registry, call, span, u64, views, type Id, type Root, type View } from 'rekindle';
 
 export const NAME_BADGE = 'user.name-badge';

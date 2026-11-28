@@ -16,8 +16,8 @@
 // Slots (menus, buttons) are `rekindle/slots`; badges and accessories
 // `rekindle/decorations`; slash commands `rekindle/commands`.
 
-import * as raw from 'rekindle:plugin/ui@0.13.0';
-import type { Target } from 'rekindle:plugin/types@0.13.0';
+import * as raw from 'rekindle:plugin/ui@0.14.0';
+import type { Target } from 'rekindle:plugin/types@0.14.0';
 import { __registry, call, u64, views, type Id, type Root, type View } from 'rekindle';
 import { on } from 'rekindle/elements';
 

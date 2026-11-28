@@ -401,7 +401,30 @@ pub trait ClientBackend: Send {
         )
     }
 
-    // ===================== ui-tree (0.13.0) =====================
+    /// Whether the client shows a dark theme or the light one, for a
+    /// theme's `dark` and `light` values. `None`: unknown, and the dark
+    /// values apply.
+    fn client_mode(&self) -> Option<crate::model::style::Mode> {
+        None
+    }
+
+    /// The platform whose support table applies to this client
+    /// (`model::style::support`). `None`: it draws no style rules.
+    fn style_platform(&self) -> Option<crate::model::Platform> {
+        None
+    }
+
+    /// Show `plugin`'s style rules, replacing the ones it set before (empty
+    /// takes them out). Convenience over `ui_update`.
+    fn set_styles(
+        &mut self,
+        plugin: &str,
+        rules: Vec<crate::model::StyleRule>,
+    ) -> Result<(), UiError> {
+        self.ui_update(plugin, UiOp::SetStyles { rules })
+    }
+
+    // ===================== ui-tree (0.14.0) =====================
 
     /// Draw an open root of `plugin`'s, or draw it again after a change.
     /// The runtime has checked the tree, the limits and what the root's
