@@ -98,7 +98,13 @@ fn main() -> Result<()> {
     let strings = strings::extract(&bytes, cli.min_len);
     tracing::info!(count = strings.len(), "extracted strings");
 
-    let rustc = rustc_id::detect(&strings);
+    let mut rustc = rustc_id::detect(&strings);
+    if rustc.versions.is_empty()
+        && let Some(version) = rustc.primary_commit().and_then(rustc_id::installed_version)
+    {
+        tracing::info!(%version, "the compiler's version, from an installed toolchain");
+        rustc.versions.push(version);
+    }
     let mut found_crates = crates::detect(&strings);
 
     // Resolve each crate anchor to the section it lives in. Non-fatal: an

@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::crates::{CrateHit, Source};
-use crate::gpui_stack::{self, Core, GpuiStack};
+use crate::gpui_stack::{self, Core, GpuiStack, Renderer};
 use crate::rustc_id::RustcInfo;
 use crate::sections::SectionSpan;
 
@@ -95,6 +95,7 @@ impl Report {
                 Source::Registry => "registry",
                 Source::Git => "git",
                 Source::Workspace => "workspace",
+                Source::Vendored => "vendored",
                 Source::Toolchain => "toolchain",
             };
             let anchor = match &h.section {
@@ -110,35 +111,7 @@ impl Report {
             }
         }
 
-        if !self.gpui.is_empty() {
-            println!();
-            println!("== gpui stack ==");
-            for c in &self.gpui.core {
-                match c {
-                    Core::Registry { package, version } => {
-                        println!("  core   : {package} {version} (crates.io)");
-                    }
-                    Core::Git { checkout, rev } => println!(
-                        "  core   : gpui via git ({} @ {})",
-                        checkout.as_deref().unwrap_or("?"),
-                        rev.as_deref().unwrap_or("?")
-                    ),
-                    Core::Workspace => println!(
-                        "  core   : gpui from a workspace path (vendored/forked, unversioned)"
-                    ),
-                }
-            }
-            for l in &self.gpui.layers {
-                println!(
-                    "  layer  : {} {}",
-                    l.name,
-                    l.version.as_deref().unwrap_or("?")
-                );
-            }
-            for h in &self.gpui.hints {
-                println!("  -> {h}");
-            }
-        }
+        self.print_gpui();
 
         if !self.sections.is_empty() {
             println!();
@@ -149,6 +122,53 @@ impl Report {
                     s.name, s.file_start, s.file_len
                 );
             }
+        }
+    }
+
+    fn print_gpui(&self) {
+        if self.gpui.is_empty() {
+            return;
+        }
+        println!();
+        println!("== gpui stack ==");
+        for c in &self.gpui.core {
+            match c {
+                Core::Registry { package, version } => {
+                    println!("  core   : {package} {version} (crates.io)");
+                }
+                Core::Git { checkout, rev } => println!(
+                    "  core   : gpui via git ({} @ {})",
+                    checkout.as_deref().unwrap_or("?"),
+                    rev.as_deref().unwrap_or("?")
+                ),
+                Core::Workspace => {
+                    println!(
+                        "  core   : gpui from a workspace path (vendored/forked, unversioned)"
+                    );
+                }
+                Core::Vendored { package } => {
+                    println!("  core   : {package}, vendored (unversioned)");
+                }
+            }
+        }
+        for r in &self.gpui.renderers {
+            let name = match r {
+                Renderer::Wgpu => "wgpu (Vulkan or GL)",
+                Renderer::Blade => "blade",
+                Renderer::Metal => "Metal",
+                Renderer::DirectX => "DirectX 11",
+            };
+            println!("  render : {name}");
+        }
+        for l in &self.gpui.layers {
+            println!(
+                "  layer  : {} {}",
+                l.name,
+                l.version.as_deref().unwrap_or("?")
+            );
+        }
+        for h in &self.gpui.hints {
+            println!("  -> {h}");
         }
     }
 }

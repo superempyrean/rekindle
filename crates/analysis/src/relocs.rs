@@ -1,4 +1,4 @@
-//! The pointers a position-independent ELF fills in at load time.
+//! The pointers a position-independent ELF or a Mach-O fills in at load time.
 //!
 //! A PIE executable or a shared object stores 0 in each pointer slot of its
 //! data and keeps the value in a `R_*_RELATIVE` relocation: at load time the
@@ -10,6 +10,9 @@
 //! the section starts with `APS2` and holds groups of SLEB128 deltas, which
 //! `object` doesn't decode. Both forms are read here. RELR (`.relr.dyn`) isn't
 //! yet.
+//!
+//! A Mach-O's slots hold entries of its chained fixups instead, decoded by
+//! [`chained`].
 
 use std::collections::HashMap;
 
@@ -17,10 +20,15 @@ use object::elf::{R_AARCH64_RELATIVE, R_X86_64_RELATIVE, RelocationType};
 use object::{Object, ObjectSection, RelocationFlags};
 
 /// The address each relative relocation writes, mapped to its addend: the
-/// value the pointer at that address holds once loaded at base 0. Empty for
-/// a file that isn't ELF.
+/// value the pointer at that address holds once loaded at base 0. For a
+/// Mach-O, the pointers its chained fixups rebase, mapped to their targets
+/// at its preferred address ([`chained`]). Empty for a PE.
 pub fn relative(obj: &object::File) -> HashMap<u64, u64> {
     let mut out = HashMap::new();
+    if let object::File::MachO64(file) = obj {
+        chained(file, &mut out);
+        return out;
+    }
     if obj.format() != object::BinaryFormat::Elf {
         return out;
     }
@@ -44,6 +52,75 @@ pub fn relative(obj: &object::File) -> HashMap<u64, u64> {
 
 fn is_relative(r_type: RelocationType) -> bool {
     r_type == R_AARCH64_RELATIVE || r_type == R_X86_64_RELATIVE
+}
+
+/// A Mach-O built for macOS 12 or later keeps no pointers in its data:
+/// each slot holds an entry of a fixup chain, which dyld follows at load
+/// time (`LC_DYLD_CHAINED_FIXUPS`). A rebase entry names the target as an
+/// offset from the image's preferred address, the `__TEXT` segment's. Binds
+/// (imports) are left out. An older file, with `LC_DYLD_INFO` rebase
+/// opcodes, stores the pointers themselves and has nothing to add here.
+fn chained(
+    file: &object::read::macho::MachOFile64<'_, object::Endianness>,
+    out: &mut HashMap<u64, u64>,
+) {
+    use object::macho::{LC_DYLD_CHAINED_FIXUPS, LinkeditDataCommand};
+    use object::read::macho::Fixup;
+
+    let endian = file.endian();
+    let data = file.data();
+    let Ok(mut commands) = file.macho_load_commands() else {
+        return;
+    };
+    // (vmaddr, file bytes) of each segment, in load-command order, which is
+    // the order the chains' segment indices count in.
+    let mut segments: Vec<(u64, &[u8])> = Vec::new();
+    let mut fixups = None;
+    let mut base = None;
+    while let Ok(Some(command)) = commands.next() {
+        if let Ok(Some((segment, _))) = command.segment_64() {
+            let (vmaddr, fileoff, filesize) = (
+                segment.vmaddr.get(endian),
+                segment.fileoff.get(endian),
+                segment.filesize.get(endian),
+            );
+            if segment.segname.starts_with(b"__TEXT\0") {
+                base = Some(vmaddr);
+            }
+            let bytes = usize::try_from(fileoff)
+                .ok()
+                .zip(usize::try_from(filesize).ok())
+                .and_then(|(o, n)| data.get(o..o.checked_add(n)?))
+                .unwrap_or(&[]);
+            segments.push((vmaddr, bytes));
+        } else if command.cmd() == LC_DYLD_CHAINED_FIXUPS
+            && let Ok(linkedit) = command.data::<LinkeditDataCommand<object::Endianness>>()
+        {
+            fixups = linkedit.chained_fixups(endian, data).ok();
+        }
+    }
+    let (Some(fixups), Some(base)) = (fixups, base) else {
+        return;
+    };
+    let Ok(mut chains) = fixups.segments(endian) else {
+        return;
+    };
+    while let Ok(Some(chain)) = chains.next() {
+        let Some(&(vmaddr, bytes)) = segments.get(chain.index() as usize) else {
+            continue;
+        };
+        // A malformed entry ends its segment's chains: the iterator would
+        // return the same error again.
+        for fixup in chain.fixups(endian, base, bytes) {
+            match fixup {
+                Ok((offset, Fixup::Rebase(rebase))) => {
+                    out.insert(vmaddr + offset, base.wrapping_add(rebase.target_offset));
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
 }
 
 const GROUPED_BY_INFO: i64 = 1;

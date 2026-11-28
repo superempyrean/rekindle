@@ -18,7 +18,10 @@
 //!
 //! We also catch workspace-local crate paths (`.../crates/<name>/src/...`),
 //! which for an app like Zed reveal its internal crate structure even though
-//! they carry no version.
+//! they carry no version, and vendored copies (`.../vendor/<name>/src/...`),
+//! the layout of `cargo vendor` and of the desktop client's own tree:
+//!
+//!   external/+desktop_crates+ld_desktop_src/.../desktop/vendor/gpui-pre/src\app.rs
 
 use std::collections::BTreeMap;
 
@@ -57,11 +60,41 @@ pub enum Source {
     Git,
     /// From a workspace-local `crates/<name>/` path (no version).
     Workspace,
+    /// From a `vendor/<name>/src/` path: a copy kept in the application's
+    /// tree, under the name of the package it was taken from (no version).
+    Vendored,
     /// From `/rust/deps/<name>-<ver>/` or `/cargo/registry/<hash>/<name>-<ver>/`:
     /// crates vendored into the precompiled
     /// std (e.g. `gimli`, `addr2line` for backtraces). These describe the
     /// toolchain, not the application's own dependency graph.
     Toolchain,
+}
+
+/// The patterns of paths that name a crate but no version.
+fn unversioned_patterns() -> [(Regex, Source); 3] {
+    let re = |pattern: &str| Regex::new(pattern).expect("the pattern is valid");
+    [
+        // git checkouts: the crate dir after a `crates/` segment.
+        (
+            re(
+                r"git[/\\]checkouts[/\\][^/\\]+[/\\][^/\\]+[/\\](?:.*[/\\])?crates[/\\]([A-Za-z0-9_-]+)[/\\]",
+            ),
+            Source::Git,
+        ),
+        // git checkouts of a repository whose crates sit at its root, such
+        // as wgpu's: `checkouts/wgpu-<hash>/<rev>/wgpu-core/src/`.
+        (
+            re(
+                r"git[/\\]checkouts[/\\][^/\\]+[/\\][0-9a-f]{7,40}[/\\]([A-Za-z0-9_-]+)[/\\]src[/\\]",
+            ),
+            Source::Git,
+        ),
+        // vendored: `.../vendor/<name>/src/...`
+        (
+            re(r"(?:^|[/\\])vendor[/\\]([A-Za-z0-9_.-]+)[/\\]src[/\\]"),
+            Source::Vendored,
+        ),
+    ]
 }
 
 /// The crates whose source paths appear in `strings`, one row per name,
@@ -81,11 +114,7 @@ pub fn detect(strings: &[Located]) -> Vec<CrateHit> {
         r"external[/\\][^/\\]*__([A-Za-z0-9_.-]+?)-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)[/\\]",
     )
     .expect("the pattern is valid");
-    // git checkouts: capture the crate dir after a `crates/` segment if present,
-    // else the checkout name.
-    let git_re =
-        Regex::new(r"git[/\\]checkouts[/\\][^/\\]+[/\\][^/\\]+[/\\](?:.*[/\\])?crates[/\\]([A-Za-z0-9_-]+)[/\\]")
-            .expect("the pattern is valid");
+    let unversioned = unversioned_patterns();
     // workspace-local: `.../crates/<name>/src/...`
     let workspace_re = Regex::new(r"(?:^|[/\\])crates[/\\]([A-Za-z0-9_-]+)[/\\]src[/\\]")
         .expect("the pattern is valid");
@@ -144,17 +173,23 @@ pub fn detect(strings: &[Located]) -> Vec<CrateHit> {
                 );
             }
         }
-        for c in git_re.captures_iter(&s.text) {
-            let m = c.get_match();
-            claimed.push(m.range());
-            bump(
-                c[1].to_string(),
-                None,
-                Source::Git,
-                &s.text,
-                s.offset + m.start(),
-                &mut map,
-            );
+        for (re, source) in &unversioned {
+            for c in re.captures_iter(&s.text) {
+                let m = c.get_match();
+                let r = m.range();
+                if claimed.iter().any(|k| k.start < r.end && r.start < k.end) {
+                    continue;
+                }
+                claimed.push(r);
+                bump(
+                    c[1].to_string(),
+                    None,
+                    *source,
+                    &s.text,
+                    s.offset + m.start(),
+                    &mut map,
+                );
+            }
         }
         for c in workspace_re.captures_iter(&s.text) {
             let m = c.get_match();
@@ -298,6 +333,32 @@ mod tests {
         let hits = detect(&strings);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].source, Source::Git);
+    }
+
+    #[test]
+    fn git_checkout_of_a_repository_without_crates_dir() {
+        let strings = vec![s(
+            "/home/runner/.cargo/git/checkouts/wgpu-045f9a3b3e40a5c0/cddb2f5/wgpu-core/src/device/mod.rs",
+        )];
+        let hits = detect(&strings);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "wgpu-core");
+        assert_eq!(hits[0].source, Source::Git);
+    }
+
+    #[test]
+    fn vendored_copy_in_the_application_tree() {
+        // The desktop client's Windows build: forward slashes up to the
+        // crate, then the build host's own separator.
+        let strings = vec![s(
+            "external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/vendor/gpui-pre/src\\app.rs\
+             external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/vendor/gpui-pre-windows/src\\window.rs",
+        )];
+        let hits = detect(&strings);
+        let names: Vec<_> = hits.iter().map(|h| (h.name.as_str(), h.source)).collect();
+        assert!(names.contains(&("gpui-pre", Source::Vendored)));
+        assert!(names.contains(&("gpui-pre-windows", Source::Vendored)));
+        assert_eq!(hits.len(), 2);
     }
 
     #[test]

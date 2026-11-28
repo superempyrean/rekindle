@@ -32,6 +32,9 @@ pub enum Core {
     },
     /// Built from a workspace path: no version information.
     Workspace,
+    /// A copy of a package kept in the application's tree
+    /// (`vendor/gpui-pre/src/...`): its name, but no version.
+    Vendored { package: String },
     /// A crates.io package (`gpui` or `gpui-pre`).
     Registry { package: String, version: String },
 }
@@ -49,6 +52,8 @@ pub struct GpuiStack {
     pub core: Vec<Core>,
     /// Toolkit crates layered on top (gpui-kit family, gpui-component, …).
     pub layers: Vec<Layer>,
+    /// The renderers the platform crates name (normally one per platform).
+    pub renderers: Vec<Renderer>,
     /// Human-readable next steps.
     pub hints: Vec<String>,
 }
@@ -56,6 +61,42 @@ pub struct GpuiStack {
 impl GpuiStack {
     pub fn is_empty(&self) -> bool {
         self.core.is_empty() && self.layers.is_empty()
+    }
+}
+
+/// The GPU backend GPUI draws with, from the crates that implement it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Renderer {
+    /// `gpui_wgpu` on wgpu (`wgpu-core`, `wgpu-hal`): Vulkan or GL on Linux.
+    Wgpu,
+    /// `blade-graphics`, GPUI's Linux renderer before wgpu.
+    Blade,
+    /// `gpui_macos`'s Metal renderer (`objc2-metal` or `metal`).
+    Metal,
+    /// `gpui_windows`'s DirectX 11 renderer.
+    DirectX,
+}
+
+impl Renderer {
+    /// The renderer a crate belongs to, if it is one of a renderer's own.
+    fn of(name: &str) -> Option<Self> {
+        let n = name.replace('_', "-");
+        if n == "gpui-wgpu"
+            || n == "gpui-pre-wgpu"
+            || n.starts_with("wgpu-core")
+            || n.starts_with("wgpu-hal")
+        {
+            Some(Self::Wgpu)
+        } else if n.starts_with("blade-graphics") || n == "gpui-blade" {
+            Some(Self::Blade)
+        } else if n == "gpui-macos" || n == "gpui-pre-macos" || n == "objc2-metal" || n == "metal" {
+            Some(Self::Metal)
+        } else if n == "gpui-windows" || n == "gpui-pre-windows" {
+            Some(Self::DirectX)
+        } else {
+            None
+        }
     }
 }
 
@@ -78,6 +119,12 @@ pub fn classify(hits: &[CrateHit]) -> GpuiStack {
     let mut out = GpuiStack::default();
 
     for h in hits {
+        if h.source != Source::Toolchain
+            && let Some(r) = Renderer::of(&h.name)
+            && !out.renderers.contains(&r)
+        {
+            out.renderers.push(r);
+        }
         if is_core(&h.name) {
             let core = match (h.source, &h.version) {
                 (Source::Registry, Some(v)) => Core::Registry {
@@ -92,6 +139,9 @@ pub fn classify(hits: &[CrateHit]) -> GpuiStack {
                     }
                 }
                 (Source::Workspace, _) => Core::Workspace,
+                (Source::Vendored, _) => Core::Vendored {
+                    package: h.name.clone(),
+                },
                 _ => continue,
             };
             if !out.core.contains(&core) {
@@ -128,8 +178,12 @@ pub fn classify(hits: &[CrateHit]) -> GpuiStack {
             Core::Workspace => {
                 "GPUI built from a workspace path (vendored or forked in-tree): no version. Find the commit it forked from with `rekindle-analyze <binary> --fork-point <zed clone>`".to_string()
             }
+            Core::Vendored { package } => format!(
+                "a vendored copy of {package}, unversioned: its panic locations name the release it was taken from (`rekindle-analyze <binary> --fork-point <clone>`), and the files it edited score lowest"
+            ),
         });
     }
+    out.renderers.sort_unstable();
     if out.layers.iter().any(|l| l.name == "gpui-component") {
         out.hints.push(
             "gpui-component present: the theme likely lives in `gpui_component::ThemeColor` (139 Hsla fields in declaration order at 0.9.0). Probe that, not Zed's theme::ThemeColors".to_string(),
@@ -201,6 +255,45 @@ mod tests {
                 rev: Some("c84af5b".into())
             }]
         );
+    }
+
+    #[test]
+    fn vendored_gpui_pre_and_its_renderer() {
+        let vendor =
+            "external/+desktop_crates+ld_desktop_src/misc/incubator/libdiscord/desktop/vendor";
+        let st = classify(&detect(&[
+            s(&format!(r"{vendor}/gpui-pre/src\app.rs")),
+            s(&format!(
+                r"{vendor}/gpui-pre-windows/src\directx_renderer.rs"
+            )),
+        ]));
+        assert_eq!(
+            st.core,
+            vec![Core::Vendored {
+                package: "gpui-pre".into()
+            }]
+        );
+        assert_eq!(st.renderers, vec![Renderer::DirectX]);
+    }
+
+    #[test]
+    fn linux_and_macos_renderers() {
+        let linux = classify(&detect(&[
+            s("/z/crates/gpui_wgpu/src/wgpu_renderer.rs"),
+            s("/r/.cargo/git/checkouts/wgpu-045f9a3b3e40a5c0/cddb2f5/wgpu-hal/src/vulkan/mod.rs"),
+        ]));
+        assert_eq!(linux.renderers, vec![Renderer::Wgpu]);
+        let blade = classify(&detect(&[s(
+            "/r/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/blade-graphics-0.6.0/src/lib.rs",
+        )]));
+        assert_eq!(blade.renderers, vec![Renderer::Blade]);
+        let macos = classify(&detect(&[
+            s("/z/crates/gpui_macos/src/metal_renderer.rs"),
+            s(
+                "/r/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-metal-0.3.2/src/lib.rs",
+            ),
+        ]));
+        assert_eq!(macos.renderers, vec![Renderer::Metal]);
     }
 
     #[test]

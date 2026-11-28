@@ -89,6 +89,32 @@ pub fn detect(strings: &[Located]) -> RustcInfo {
     info
 }
 
+/// The version of an installed rustup toolchain built from `commit`, read
+/// from each toolchain's channel manifest, for a PE or Mach-O, which don't
+/// name their compiler's version. `None` if no toolchain under
+/// `$RUSTUP_HOME` (or `~/.rustup`) was built from it.
+pub fn installed_version(commit: &str) -> Option<String> {
+    let home = std::env::var_os("RUSTUP_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| std::path::Path::new(&h).join(".rustup"))
+        })?;
+    let short = commit.get(..9)?;
+    let version_re =
+        Regex::new(r#"(?m)^\[pkg\.rustc\]\s*\nversion = "([^"]+)""#).expect("the pattern is valid");
+    std::fs::read_dir(home.join("toolchains"))
+        .ok()?
+        .flatten()
+        .find_map(|t| {
+            let manifest = t.path().join("lib/rustlib/multirust-channel-manifest.toml");
+            let text = std::fs::read_to_string(manifest).ok()?;
+            let version = version_re.captures(&text)?[1].to_string();
+            version.contains(&format!("({short} ")).then_some(version)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
