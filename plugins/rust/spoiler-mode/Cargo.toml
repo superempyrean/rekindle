@@ -1,0 +1,28 @@
+[package]
+name = "spoiler-mode"
+version = "0.1.0"
+edition = "2024"
+description = "A chat-bar toggle that hides everything you send behind a spoiler: the text and every file."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.spoiler-mode"
+name = "Spoiler Mode"
+capabilities = ["read-messages", "intercept-http", "ui", "storage"]
+
+[[package.metadata.rekindle.settings]]
+key = "text"
+type = "toggle"
+label = "Hide the text too, not only files"
+default = true
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
