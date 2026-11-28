@@ -1279,6 +1279,13 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         let roots = rekindle_extension::trees::roots();
         let ctx = tree_context(&roots);
         let trees = crate::tree::draw(look, &roots, &mut surfaces.tree_ids, &ctx);
+        // The trees of the plugin whose page is shown, on that page.
+        let page_trees = match (&surfaces.page, shown.as_deref()) {
+            (Some(_), Some(plugin)) => {
+                crate::tree::page_trees(look, &roots, plugin, &mut surfaces.tree_ids, &ctx)
+            }
+            _ => None,
+        };
         if trees.back.is_some() {
             back.clone_from(&trees.back);
         }
@@ -1306,6 +1313,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
                 .chain(std::iter::once(toasts)),
         );
         mounts = rendered.mounts;
+        mounts.extend(page_trees);
         mounts.extend(trees.mounts);
         surfaces.presses = rendered.presses;
     }

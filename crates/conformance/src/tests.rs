@@ -98,7 +98,14 @@ fn the_platforms_name_real_components_and_root_kinds() {
     }
     assert_eq!(
         root_kinds("phones"),
-        [Kind::Popout, Kind::Modal, Kind::PickerTab]
+        [
+            Kind::Popout,
+            Kind::Modal,
+            Kind::PickerTab,
+            Kind::Page,
+            Kind::SettingsExtra,
+            Kind::SettingsField
+        ]
     );
     assert_eq!(root_kinds("desktop"), Kind::ALL);
 }

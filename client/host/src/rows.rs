@@ -144,6 +144,13 @@ pub(crate) fn page(look: &Look, page: &Page, block: usize) -> Rendered {
             }),
         );
     }
+    // The plugin's trees go under this node, in a mount of their own that
+    // the engine changes in place (`tree::page_trees`).
+    let trees = vec![Cell::new(
+        a11y::ID,
+        Value::Str(crate::tree::PAGE_TREES.into()),
+    )];
+    sections.push(b.node(ElementKind::VIEW, trees, Vec::new(), None));
     let content = b.node(ElementKind::VIEW, look.page_content.clone(), sections, None);
     let scroll = b.node(
         ElementKind::SCROLL,

@@ -162,17 +162,21 @@ pub enum Kind {
     Page,
     PickerTab,
     SettingsExtra,
+    /// In the generated settings page, in the place of the `custom` setting
+    /// [`SETTING`].
+    SettingsField,
     Accessory,
     ProfileSection,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Popout,
         Kind::Modal,
         Kind::Page,
         Kind::PickerTab,
         Kind::SettingsExtra,
+        Kind::SettingsField,
         Kind::Accessory,
         Kind::ProfileSection,
     ];
@@ -184,6 +188,7 @@ impl Kind {
             Kind::Page => "page",
             Kind::PickerTab => "picker-tab",
             Kind::SettingsExtra => "settings-extra",
+            Kind::SettingsField => "settings-field",
             Kind::Accessory => "accessory",
             Kind::ProfileSection => "profile-section",
         }
@@ -421,6 +426,10 @@ fn sample(component: &str, variant: Option<&str>, id: &str) -> Node {
 /// The image a fixture's `image` node shows. The plugin registers a PNG
 /// under this id.
 pub const IMAGE: &str = "conformance";
+
+/// The key of the `custom` setting the `settings-field` root is drawn in.
+/// The plugin declares it in its manifest.
+pub const SETTING: &str = "conformance-field";
 
 /// Components only another component holds, and root components.
 fn in_gallery(c: &Component) -> bool {

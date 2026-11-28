@@ -72,6 +72,7 @@ pub(crate) const COMPONENTS: &[(&str, &[&str])] = &[
     ("string-list", &[]),
     ("popout", &[]),
     ("modal", &[]),
+    ("page", &[]),
 ];
 
 /// What a draw reads from the client besides the look: the keyboard's
@@ -127,10 +128,17 @@ fn components() -> Vec<(String, Vec<String>)> {
 }
 
 /// What the phones draw, for `trees::draw`: popouts and modals over the
-/// screen, and with an emoji picker to put them in (`picker`), the bodies
-/// of the plugins' tabs there.
+/// screen, a plugin's generated settings, settings extras and pages on its
+/// page in rekindle's settings, and with an emoji picker to put them in
+/// (`picker`), the bodies of the plugins' tabs there.
 pub(crate) fn drawing(picker: bool) -> Drawing {
-    let mut kinds = vec![Kind::Popout, Kind::Modal];
+    let mut kinds = vec![
+        Kind::Popout,
+        Kind::Modal,
+        Kind::Settings,
+        Kind::SettingsExtra,
+        Kind::Page,
+    ];
     if picker {
         kinds.push(Kind::PickerTab);
     }
@@ -472,8 +480,9 @@ pub(crate) struct Drawn {
     pub(crate) focus: Option<NodeId>,
 }
 
-/// Draw the open `roots`, the last on top, apart from picker tabs' bodies,
-/// which [`picker_body`] draws. A popout is the guest's own `sheet`, which
+/// Draw the open popouts and modals in `roots`, the last on top. Picker
+/// tabs' bodies are [`picker_body`]'s, and the roots on a plugin's page
+/// [`page_trees`]'. A popout is the guest's own `sheet`, which
 /// the platform raises above the keyboard. A modal's layer leaves the
 /// keyboard's height free at its foot. Nothing without a place for modals
 /// in the look.
@@ -484,14 +493,15 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
     };
     let roots: Vec<&trees::Drawn> = roots
         .iter()
-        .filter(|r| !matches!(r.root.kind, RootKind::PickerTab { .. }))
+        .filter(|r| matches!(r.root.kind, RootKind::Popout { .. } | RootKind::Modal))
         .collect();
     let open: BTreeSet<(String, String)> = roots
         .iter()
         .map(|r| (r.plugin.clone(), r.root.surface.clone()))
         .collect();
-    ids.blocks
-        .retain(|k, _| open.contains(k) || k.1.starts_with(PICKER_KEY));
+    ids.blocks.retain(|k, _| {
+        open.contains(k) || k.1.starts_with(PICKER_KEY) || k.1.starts_with(PAGE_KEY)
+    });
     let style = Style::new(look);
     let drawn = components();
     for r in roots {
@@ -580,6 +590,119 @@ pub(crate) fn picker_body(
     });
     block.settle();
     Some((id, nodes))
+}
+
+/// What starts the key of a block of a plugin's page in [`Ids`].
+const PAGE_KEY: &str = "\u{1f}page:";
+
+/// The accessibility id of the node of rekindle's page that a plugin's
+/// trees go under.
+pub(crate) const PAGE_TREES: &str = "rekindle.page.trees";
+
+/// Where a root goes on its plugin's page, by kind: the generated settings,
+/// then what the plugin adds under them, then its pages.
+fn page_order(kind: &RootKind) -> Option<u8> {
+    match kind {
+        RootKind::Settings => Some(0),
+        RootKind::SettingsExtra => Some(1),
+        RootKind::Page => Some(2),
+        _ => None,
+    }
+}
+
+/// The trees `plugin` shows on its page in rekindle's settings, as a mount
+/// under the page's [`PAGE_TREES`] node: its generated settings, what it
+/// adds under them, then its pages, each under its title. `None` when it
+/// shows none, or every block of ids is taken.
+pub(crate) fn page_trees(
+    look: &Look,
+    roots: &[trees::Drawn],
+    plugin: &str,
+    ids: &mut Ids,
+    ctx: &Context,
+) -> Option<Mount> {
+    let mut mine: Vec<&trees::Drawn> = roots
+        .iter()
+        .filter(|r| r.plugin == plugin && page_order(&r.root.kind).is_some())
+        .collect();
+    mine.sort_by_key(|r| page_order(&r.root.kind));
+    let keys: BTreeSet<String> = mine
+        .iter()
+        .map(|r| format!("{PAGE_KEY}{}", r.root.surface))
+        .chain(std::iter::once(PAGE_KEY.to_string()))
+        .collect();
+    ids.blocks
+        .retain(|k, _| !k.1.starts_with(PAGE_KEY) || (k.0 == plugin && keys.contains(&k.1)));
+    if mine.is_empty() {
+        return None;
+    }
+    let style = Style::new(look);
+    let drawn = components();
+    let mut nodes = Vec::new();
+    let mut sections = Vec::new();
+    for r in mine {
+        let key = format!("{PAGE_KEY}{}", r.root.surface);
+        let block = ids.block(&r.plugin, &key)?;
+        let mut b = Builder {
+            style: &style,
+            ctx,
+            drawn: &drawn,
+            plugin: &r.plugin,
+            surface: &r.root.surface,
+            block,
+            nodes: Vec::new(),
+            autofocus: None,
+            in_row: false,
+        };
+        let v = &r.root.view;
+        let mut children = Vec::new();
+        if matches!(r.root.kind, RootKind::Page) {
+            let rule = with(style.rule.clone(), [c("height", f(1.0))]);
+            let rule_id = b.block.id(v.node, 1);
+            children.push(b.node(rule_id, ElementKind::VIEW, rule, Vec::new(), None));
+            if let Some(title) = text_of(v, "title").filter(|t| !t.is_empty()) {
+                let cells = with(style.heading.clone(), [c("role", s("header"))]);
+                children.push(b.text((v.node, 2), &cells, &title));
+            }
+        }
+        children.extend(b.children(v));
+        let id = b.block.id(v.node, 0);
+        let cells = vec![
+            c("direction", s("column")),
+            c("align", s("stretch")),
+            c("gap", f(12.0)),
+            Cell::new(
+                a11y::ID,
+                s(&format!("rekindle.{}.tree.{}", r.plugin, r.root.surface)),
+            ),
+        ];
+        b.node(id, ElementKind::VIEW, cells, children, None);
+        nodes.append(&mut b.nodes);
+        block.settle();
+        sections.push(id);
+    }
+    let root = ids.block(plugin, PAGE_KEY)?.id(0, 0);
+    nodes.push(MountNode {
+        id: root,
+        kind: ElementKind::VIEW,
+        cells: vec![
+            c("direction", s("column")),
+            c("align", s("stretch")),
+            c("gap", f(16.0)),
+        ],
+        children: sections,
+        on_press: None,
+    });
+    Some(Mount {
+        under: rekindle_wire_inject::Selector::Cell {
+            prop: a11y::ID,
+            value: s(PAGE_TREES),
+        },
+        after: None,
+        before: None,
+        root,
+        nodes,
+    })
 }
 
 /// Forget the picker tab's ids, when no tab of a plugin's tree is shown.
@@ -2332,6 +2455,7 @@ mod tests {
     /// presses take them on a phone. Each event goes through the shared
     /// model's queue, and the record passes the suite's check.
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one walk over every root and step")]
     fn the_conformance_suites_roots_draw_and_send_their_events() {
         use rekindle_conformance::{self as suite, Act, Kind, Line};
         let mut lines = vec![Line::Components {
@@ -2339,7 +2463,7 @@ mod tests {
         }];
         for r in suite::platform_roots("phones") {
             let plugin = format!("conformance.{}", r.name);
-            let view = view_of(&r.tree, &mut 1);
+            let mut view = view_of(&r.tree, &mut 1);
             let kind = match r.kind {
                 Kind::Popout => RootKind::Popout {
                     slot: "chat-bar.button".into(),
@@ -2348,6 +2472,22 @@ mod tests {
                 },
                 Kind::Modal => RootKind::Modal,
                 Kind::PickerTab => RootKind::PickerTab { item: "cf".into() },
+                Kind::Page => RootKind::Page,
+                Kind::SettingsExtra => RootKind::SettingsExtra,
+                // A settings field is drawn in the generated settings page,
+                // a root of the host's.
+                Kind::SettingsField => {
+                    view = TreeView {
+                        node: rekindle_plugin_host::model::HOST_NODES,
+                        component: "column".into(),
+                        props: BTreeMap::new(),
+                        text: String::new(),
+                        listens: Vec::new(),
+                        writes: 0,
+                        children: vec![view],
+                    };
+                    RootKind::Settings
+                }
                 other => panic!("the phones don't draw {other}"),
             };
             let root = TreeRoot {
@@ -2366,6 +2506,20 @@ mod tests {
                 picker_body(&look(), &drawn, &mut ids, Vec::new(), &Context::default())
                     .expect("the picker tab draws")
                     .1
+            } else if matches!(
+                r.kind,
+                Kind::Page | Kind::SettingsExtra | Kind::SettingsField
+            ) {
+                let m = page_trees(&look(), &[drawn], &plugin, &mut ids, &Context::default())
+                    .expect("the page draws");
+                assert_eq!(
+                    m.under,
+                    rekindle_wire_inject::Selector::Cell {
+                        prop: a11y::ID,
+                        value: s(PAGE_TREES)
+                    }
+                );
+                m.nodes
             } else {
                 let d = draw(&look(), &[drawn], &mut ids, &Context::default());
                 assert_eq!(d.mounts.len(), 1, "{}", r.name);
@@ -2601,9 +2755,18 @@ mod tests {
     }
 
     #[test]
-    fn the_phones_draw_popouts_and_modals_and_report_through_the_model() {
+    fn the_phones_draw_popouts_modals_and_pages_and_report_through_the_model() {
         let d = drawing(false);
-        assert_eq!(d.kinds, [Kind::Popout, Kind::Modal]);
+        assert_eq!(
+            d.kinds,
+            [
+                Kind::Popout,
+                Kind::Modal,
+                Kind::Settings,
+                Kind::SettingsExtra,
+                Kind::Page
+            ]
+        );
         assert!(drawing(true).kinds.contains(&Kind::PickerTab));
         assert_eq!(d.components.len(), COMPONENTS.len());
         assert!(deliver("p", "nonsense", None).contains("names nothing"));
