@@ -1,0 +1,35 @@
+[package]
+name = "message-latency"
+version = "0.1.0"
+edition = "2024"
+description = "A line under any message that reached Discord late, with how long it took."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.message-latency"
+name = "Message Latency"
+capabilities = ["read-messages", "ui"]
+
+[[package.metadata.rekindle.settings]]
+key = "threshold"
+type = "number"
+label = "Flag messages that took longer than (seconds)"
+default = 3
+min = 1
+max = 600
+
+[[package.metadata.rekindle.settings]]
+key = "ignore-bots"
+type = "toggle"
+label = "Ignore bots"
+default = true
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true
