@@ -26,6 +26,8 @@ ureq = { workspace = true }
 # Instruction decoding for `short` (operand-aware wildcarding, as ida-sigmaker).
 iced-x86 = { workspace = true }
 gimli = { workspace = true }
+# The pointers a PIE ELF or a Mach-O fills in at load time.
+rekindle-analysis = { workspace = true }
 
 [dev-dependencies]
 # `write` lets the tests synthesize a tiny relocatable object in memory, so the

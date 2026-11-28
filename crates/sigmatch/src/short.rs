@@ -36,10 +36,10 @@ pub struct Section {
     pub executable: bool,
 }
 
-/// A PE32+ image, or an x86-64 or AArch64 ELF image, as laid out in its
-/// file: sections, and the function extents from the exception directory
-/// (`.pdata` `RUNTIME_FUNCTION`s) or `.eh_frame`, which both carry even when
-/// stripped of symbols.
+/// A PE32+ image, an x86-64 or AArch64 ELF image, or an x86-64 or AArch64
+/// Mach-O, as laid out in its file: sections, and the function extents from
+/// the exception directory (`.pdata` `RUNTIME_FUNCTION`s), `.eh_frame` or
+/// `LC_FUNCTION_STARTS`, which all survive stripping symbols.
 #[derive(Debug, Clone)]
 pub struct PeImage<'a> {
     pub bytes: &'a [u8],
@@ -48,6 +48,10 @@ pub struct PeImage<'a> {
     /// `(begin_rva, end_rva)`, sorted by begin.
     pub functions: Vec<(u32, u32)>,
     pub machine: Machine,
+    pub format: Format,
+    /// The pointers the loader writes, read on first use by
+    /// [`PeImage::loaded_pointer`].
+    pointers: std::sync::OnceLock<std::collections::HashMap<u32, u32>>,
 }
 
 /// The instruction set of an image's code.
@@ -55,6 +59,14 @@ pub struct PeImage<'a> {
 pub enum Machine {
     X86_64,
     Aarch64,
+}
+
+/// The container an image came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pe,
+    Elf,
+    MachO,
 }
 
 impl PeImage<'_> {
@@ -78,10 +90,80 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
 }
 
+/// The x86-64 and AArch64 slices of a universal (fat) Mach-O.
+pub fn macho_slices(bytes: &[u8]) -> Result<Vec<(Machine, &[u8])>> {
+    use object::read::macho::{FatArch, MachOFatFile32};
+    let fat = MachOFatFile32::parse(bytes).context("parsing the universal Mach-O")?;
+    Ok(fat
+        .arches()
+        .iter()
+        .filter_map(|arch| {
+            let machine = match arch.architecture() {
+                object::Architecture::X86_64 => Machine::X86_64,
+                object::Architecture::Aarch64 => Machine::Aarch64,
+                _ => return None,
+            };
+            Some((machine, arch.data(bytes).ok()?))
+        })
+        .collect())
+}
+
+/// The function starts `LC_FUNCTION_STARTS` lists, as RVAs from the
+/// `__TEXT` segment: ULEB128 deltas, the first from the segment's start.
+fn function_starts(bytes: &[u8]) -> Option<Vec<u32>> {
+    const LC_FUNCTION_STARTS: u32 = 0x26;
+    let ncmds = u32_at(bytes, 16)? as usize;
+    let mut at = 32;
+    let mut range = None;
+    for _ in 0..ncmds {
+        let (cmd, size) = (u32_at(bytes, at)?, u32_at(bytes, at + 4)? as usize);
+        if cmd == LC_FUNCTION_STARTS {
+            let (off, len) = (
+                u32_at(bytes, at + 8)? as usize,
+                u32_at(bytes, at + 12)? as usize,
+            );
+            range = Some(off..off.checked_add(len)?);
+        }
+        at = at.checked_add(size.max(8))?;
+    }
+    let data = bytes.get(range?)?;
+    let mut out = Vec::new();
+    let (mut rva, mut value, mut shift) = (0u64, 0u64, 0u32);
+    for &b in data {
+        value |= u64::from(b & 0x7f) << shift;
+        shift += 7;
+        if b & 0x80 != 0 {
+            if shift > 63 {
+                return None;
+            }
+            continue;
+        }
+        if value == 0 {
+            break;
+        }
+        rva += value;
+        out.push(u32::try_from(rva).ok()?);
+        (value, shift) = (0, 0);
+    }
+    Some(out)
+}
+
 impl<'a> PeImage<'a> {
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
         if bytes.starts_with(b"\x7fELF") {
             return Self::parse_elf(bytes);
+        }
+        if bytes.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+            return Self::parse_macho(bytes);
+        }
+        if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) {
+            let slices = macho_slices(bytes)?;
+            let (_, slice) = slices
+                .iter()
+                .find(|(m, _)| *m == Machine::Aarch64)
+                .or_else(|| slices.first())
+                .context("a universal Mach-O with no x86-64 or AArch64 slice")?;
+            return Self::parse_macho(slice);
         }
         let bad = || anyhow!("not a PE32+ image");
         if bytes.get(0..2) != Some(b"MZ") {
@@ -123,6 +205,8 @@ impl<'a> PeImage<'a> {
             sections,
             functions: Vec::new(),
             machine: Machine::X86_64,
+            format: Format::Pe,
+            pointers: std::sync::OnceLock::new(),
         };
         // Exception directory = data directory 3.
         if n_dirs > 3 {
@@ -207,7 +291,109 @@ impl<'a> PeImage<'a> {
             sections,
             functions,
             machine,
+            format: Format::Elf,
+            pointers: std::sync::OnceLock::new(),
         })
+    }
+
+    /// A thin 64-bit Mach-O. The image's base is its `__TEXT` segment's
+    /// address, and the functions are `LC_FUNCTION_STARTS`'s: each ends where
+    /// the next starts, or at the end of its section.
+    fn parse_macho(bytes: &'a [u8]) -> Result<Self> {
+        use object::{Object, ObjectSection, ObjectSegment, SectionKind};
+        let obj = object::File::parse(bytes).context("parsing the Mach-O image")?;
+        let machine = match obj.architecture() {
+            object::Architecture::X86_64 => Machine::X86_64,
+            object::Architecture::Aarch64 => Machine::Aarch64,
+            a => bail!("{a:?} Mach-O images are not supported"),
+        };
+        let image_base = obj
+            .segments()
+            .find(|s| s.name().ok().flatten() == Some("__TEXT"))
+            .map(|s| s.address())
+            .context("a Mach-O without a __TEXT segment")?;
+        let rva = |addr: u64| u32::try_from(addr.wrapping_sub(image_base)).ok();
+        let mut sections = Vec::new();
+        for s in obj.sections().filter(|s| s.address() >= image_base) {
+            let (raw_offset, raw_size) = s.file_range().unwrap_or((0, 0));
+            sections.push(Section {
+                name: s.name().unwrap_or_default().to_string(),
+                rva: rva(s.address()).context("section beyond 4 GiB")?,
+                virtual_size: u32::try_from(s.size())?,
+                raw_offset: u32::try_from(raw_offset)?,
+                raw_size: u32::try_from(raw_size)?,
+                executable: s.kind() == SectionKind::Text,
+            });
+        }
+        let starts = function_starts(bytes).unwrap_or_default();
+        let mut functions = Vec::with_capacity(starts.len());
+        for (i, &start) in starts.iter().enumerate() {
+            let Some(section) = sections
+                .iter()
+                .find(|s| s.executable && s.rva <= start && start < s.rva + s.virtual_size)
+            else {
+                continue;
+            };
+            let section_end = section.rva + section.virtual_size;
+            let end = starts
+                .get(i + 1)
+                .copied()
+                .map_or(section_end, |next| next.min(section_end));
+            if end > start {
+                functions.push((start, end));
+            }
+        }
+        Ok(PeImage {
+            bytes,
+            image_base,
+            sections,
+            functions,
+            machine,
+            format: Format::MachO,
+            pointers: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The pointer in the slot at `rva`, as the RVA of its target, once
+    /// loaded: [`PeImage::loaded_pointer`]'s, or the one the file stores.
+    /// `None` for a null or a pointer outside the image.
+    pub fn pointer(&self, rva: u32) -> Option<u32> {
+        if let Some(target) = self.loaded_pointer(rva) {
+            return Some(target);
+        }
+        let stored = u64_at(self.bytes, self.rva_to_offset(rva)?)?;
+        u32::try_from(stored.checked_sub(self.image_base)?)
+            .ok()
+            .filter(|&t| {
+                stored != 0
+                    && self
+                        .sections
+                        .iter()
+                        .any(|s| s.rva <= t && t < s.rva + s.virtual_size.max(s.raw_size))
+            })
+    }
+
+    /// The value the loader writes into the pointer slot at `rva`, as an
+    /// RVA, if the file keeps it out of the slot: an ELF's relative
+    /// relocation or a Mach-O's chained rebase. A PE's slots, those of a
+    /// non-PIE ELF and those of a Mach-O with `LC_DYLD_INFO` rebases hold
+    /// their pointers already.
+    pub fn loaded_pointer(&self, rva: u32) -> Option<u32> {
+        self.pointers
+            .get_or_init(|| {
+                let Ok(obj) = object::File::parse(self.bytes) else {
+                    return std::collections::HashMap::default();
+                };
+                let to_rva = |va: u64| u32::try_from(va.checked_sub(self.image_base)?).ok();
+                // Both are link-time addresses: a relative relocation's
+                // addend is the target's address before the load bias.
+                rekindle_analysis::relocs::relative(&obj)
+                    .into_iter()
+                    .filter_map(|(slot, value)| Some((to_rva(slot)?, to_rva(value)?)))
+                    .collect()
+            })
+            .get(&rva)
+            .copied()
     }
 
     /// The file offset of `rva`, if a section's file bytes hold it. A section

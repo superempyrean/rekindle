@@ -3037,6 +3037,7 @@ dependencies = [
  "gimli",
  "iced-x86",
  "object",
+ "rekindle-analysis",
  "serde",
  "serde_json",
  "tracing",
