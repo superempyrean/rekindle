@@ -202,6 +202,8 @@ fn members_and_permissions() {
     assert_eq!(s.member_permissions(FRIEND, GUILD), Some(ALL_PERMISSIONS));
     assert_eq!(s.my_permissions(GUILD), VIEW_CHANNEL);
     assert_eq!(s.my_permissions(SECRET) & VIEW_CHANNEL, 0);
+    // Someone the client keeps no member row for has none.
+    assert_eq!(s.member_permissions(FRIEND + 1000, GUILD), None);
     assert_eq!(s.member_color(GUILD, FRIEND), Some(0x00ff00));
 }
 

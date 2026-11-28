@@ -482,7 +482,13 @@ impl CacheStore {
     fn permission_context(&self, guild: u64, user: u64) -> Option<(u64, Vec<u64>, u64)> {
         let g = self.guild_record(guild)?;
         let owner = g.props().owner_id;
-        let roles = self.member(guild, user)?.roles;
+        // A client may keep no member row for the user's own membership, so
+        // the user is a member with only @everyone's role until it has one.
+        let roles = match self.member(guild, user) {
+            Some(m) => m.roles,
+            None if owner == Some(user) || self.me_id() == Some(user) => Vec::new(),
+            None => return None,
+        };
         if owner == Some(user) {
             return Some((ALL_PERMISSIONS, roles, user));
         }

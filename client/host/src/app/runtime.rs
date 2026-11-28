@@ -417,6 +417,8 @@ struct Surfaces {
     /// had sent when the ghosts were last read.
     ghost_after: BTreeMap<(u64, u64), Option<u64>>,
     ghosts_read_at: Option<u64>,
+    /// The channel open when the ghosts were last read.
+    ghosts_channel: Option<u64>,
     /// The author of each message a decoration keyed by author was looked
     /// for on, `None` where the store had no answer, and the turns the
     /// guest had sent when they were last read.
@@ -495,6 +497,7 @@ impl Surfaces {
             theme_report: String::new(),
             ghost_after: BTreeMap::new(),
             ghosts_read_at: None,
+            ghosts_channel: None,
             authors: BTreeMap::new(),
             authors_read_at: None,
             media: Vec::new(),
@@ -1186,6 +1189,19 @@ fn ghosts(surfaces: &mut Surfaces) -> Vec<(rekindle_ui_hook::decor::GhostItem, u
     let turns = super::TURNS.load(Ordering::Relaxed);
     let retry = surfaces.ghosts_read_at != Some(turns);
     surfaces.ghosts_read_at = Some(turns);
+    // Only the open channel's ghosts can be drawn, and each lookup reads the
+    // store, so a plugin's ghosts in other channels cost nothing.
+    if retry && !all.is_empty() {
+        surfaces.ghosts_channel = rekindle_plugin_host::backend::cache::CacheStore::new(Box::new(
+            super::database::GuestStore,
+        ))
+        .selection()
+        .and_then(|(_, channel)| channel);
+    }
+    let Some(open) = surfaces.ghosts_channel else {
+        return Vec::new();
+    };
+    let all: Vec<_> = all.into_iter().filter(|g| g.channel == open).collect();
     surfaces
         .ghost_after
         .retain(|k, _| all.iter().any(|g| (g.channel, g.id) == *k));
