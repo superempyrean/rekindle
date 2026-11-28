@@ -23,7 +23,7 @@ export interface Persisted<T> {
  * (pins, recently used items). It is read on first use, not when the module
  * loads. With `read-client`, it is read again after the user switches
  * account, which swaps the plugin's storage. Writes throw a RekindleError as
- * `set` does.
+ * `set` does. Inside JSX, a binding that reads it updates after a `set`.
  *
  *   const pinned = persisted<string[]>('pinned', []);
  *   pinned.set([...pinned(), face]);
@@ -31,7 +31,9 @@ export interface Persisted<T> {
 export function persisted<T>(key: string, fallback: T): Persisted<T> {
   let value: T = fallback;
   let account = -1;
+  const signal = `storage\u0000${key}`;
   const read = (): T => {
+    __registry.track?.(signal);
     if (account !== __registry.account) {
       value = getJson(key, fallback);
       account = __registry.account;
@@ -43,6 +45,7 @@ export function persisted<T>(key: string, fallback: T): Persisted<T> {
     setJson(key, v);
     value = v;
     account = __registry.account;
+    __registry.changed?.(signal);
   };
   p.update = (f: (v: T) => T) => p.set(f(read()));
   return p;

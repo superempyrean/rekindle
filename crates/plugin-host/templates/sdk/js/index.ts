@@ -57,6 +57,7 @@ import type { Event, EventKind } from 'rekindle:plugin/events@0.12.0';
 import type { Message, User } from 'rekindle:plugin/records@0.12.0';
 import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
 import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.12.0';
+import type { RootKind } from 'rekindle:plugin/ui-tree@0.12.0';
 import type { CommandReply, Invocation } from 'rekindle:plugin/command-types@0.12.0';
 import type { ComposeResult, Draft, Upload, UploadResult } from 'rekindle:plugin/compose-types@0.12.0';
 import type { RenderInput, Transform } from 'rekindle:plugin/render-types@0.12.0';
@@ -352,7 +353,40 @@ export const __registry = {
   treeClosed: undefined as undefined | ((root: number) => void),
   /** The manifest's settings: each key's type, and a select's options. Set by the entry module. */
   schema: [] as Array<{ key: string; type: string; options?: string[] }>,
+  /** Run after every call into the plugin. `rekindle/jsx` sends its queued ops here. */
+  afterCall: [] as Array<() => void>,
+  /** Set by `rekindle/jsx`: a stored value or setting (`storage\0key`, `setting\0key`) was read, so a JSX binding reading it re-runs when it changes. */
+  track: undefined as undefined | ((key: string) => void),
+  /** Set by `rekindle/jsx`: a value `track` saw changed. */
+  changed: undefined as undefined | ((key: string) => void),
+  /** Set by `rekindle/jsx`: opens a view as a root, or closes the roots of one kind. */
+  views: undefined as
+    | undefined
+    | {
+        open(kind: RootKind, view: View, id?: string): Root;
+        close(match: (kind: RootKind) => boolean): void;
+      },
 };
+
+/** @internal `rekindle/jsx`'s views. A plugin with a view has JSX, whose compiled code imports `rekindle/jsx`. */
+export function views(): NonNullable<typeof __registry.views> {
+  if (!__registry.views) throw new Error('a view is a JSX component: write it in a .tsx file, which brings in rekindle/jsx');
+  return __registry.views;
+}
+
+/** A component that draws a surface (`popout`, `modal`, a picker tab). `close` closes the surface. */
+export type View = (props: { close(): void }) => unknown;
+
+/** An open view. */
+export interface Root {
+  /** The root node. */
+  readonly node: number;
+  /** False once the view is closed, by the plugin or by the user. */
+  readonly open: boolean;
+  close(): void;
+}
+
+export type { TreeEventInfo, TreeEventInfo as PressEvent } from './components';
 
 /** @internal u64 parameters take a number or a bigint. */
 export function u64(n: Id): bigint {

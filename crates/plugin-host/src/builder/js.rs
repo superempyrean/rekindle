@@ -1,7 +1,8 @@
 //! TypeScript plugins (and plain-JavaScript entries), built with jco (`jco componentize`).
 //!
 //! The project is a `package.json` with a `rekindle` table; the code starts at
-//! `src/index.ts` (or `.js`). `rekindle build` generates an entry module that
+//! `src/index.ts` (or `.tsx`, `.js`). `.tsx` and `.jsx` files are compiled
+//! by Babel with Solid's compiler into calls to `rekindle/jsx`. `rekindle build` generates an entry module that
 //! imports the plugin's handlers (named exports, or a default-exported
 //! object), fills in the ones it leaves out, and adapts the JS runtime to the
 //! sandbox (see `templates/js/prelude.mjs`). jco bundles it with the plugin's
@@ -28,18 +29,31 @@ pub const JCO_VERSION: &str = "1.41.0";
 /// The TypeScript the shared toolchain installs.
 pub const TYPESCRIPT_VERSION: &str = "7.0.2";
 
+/// The Solid release `rekindle/jsx` renders with.
+pub const SOLID_VERSION: &str = "1.9.19";
+
+/// What compiles `.tsx` and `.jsx` for `rekindle/jsx`: Solid's compiler, its
+/// JSX plugin and Babel, pinned with Solid.
+const JSX_PACKAGES: [(&str, &str); 4] = [
+    ("babel-preset-solid", "1.9.19"),
+    ("babel-plugin-jsx-dom-expressions", "0.40.14"),
+    ("@babel/core", "7.29.13"),
+    ("@babel/preset-typescript", "7.29.7"),
+];
+
 /// jco's package file, relative to a `node_modules` parent.
 const JCO_PACKAGE: &str = "node_modules/@bytecodealliance/jco/package.json";
 
-/// The JavaScript toolchain (jco and TypeScript) shared by every project
-/// that has no `node_modules` of its own: `cache/js-toolchain/<jco version>`
-/// in the rekindle home.
+/// The JavaScript toolchain (jco, TypeScript, Solid and Babel) shared by
+/// every project that has no `node_modules` of its own:
+/// `cache/js-toolchain/<jco version>-solid-<Solid version>` in the rekindle
+/// home.
 pub fn shared_toolchain_dir() -> Result<PathBuf> {
     Ok(crate::home::Home::from_env()?
         .root()
         .join("cache")
         .join("js-toolchain")
-        .join(JCO_VERSION))
+        .join(format!("{JCO_VERSION}-solid-{SOLID_VERSION}")))
 }
 
 /// Install the shared toolchain with npm, unless it is already installed.
@@ -51,14 +65,21 @@ pub fn install_shared_toolchain() -> Result<PathBuf> {
         return Ok(dir);
     }
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    std::fs::write(
-        dir.join("package.json"),
-        format!(
-            r#"{{"name":"rekindle-js-toolchain","private":true,"dependencies":{{"@bytecodealliance/jco":"{JCO_VERSION}","typescript":"{TYPESCRIPT_VERSION}"}}}}"#
-        ),
-    )?;
+    let mut deps = serde_json::Map::new();
+    for (name, version) in [
+        ("@bytecodealliance/jco", JCO_VERSION),
+        ("typescript", TYPESCRIPT_VERSION),
+        ("solid-js", SOLID_VERSION),
+    ]
+    .into_iter()
+    .chain(JSX_PACKAGES)
+    {
+        deps.insert(name.into(), version.into());
+    }
+    let package = serde_json::json!({ "name": "rekindle-js-toolchain", "private": true, "dependencies": deps });
+    std::fs::write(dir.join("package.json"), package.to_string())?;
     eprintln!(
-        "note: installing jco {JCO_VERSION} and TypeScript {TYPESCRIPT_VERSION} into {}, once for every plugin without its own node_modules",
+        "note: installing jco {JCO_VERSION}, TypeScript {TYPESCRIPT_VERSION} and Solid {SOLID_VERSION} into {}, once for every plugin without its own node_modules",
         dir.display()
     );
     let mut npm = if cfg!(windows) {
@@ -108,7 +129,7 @@ const ENTRY: &str = include_str!("../../templates/js/entry.mjs");
 /// by the editor through the scaffolded tsconfig's `paths`. One module per
 /// contract interface that needs a capability, so importing a module is what
 /// imports the interface.
-const SDK: [(&str, &str); 36] = [
+const SDK: [(&str, &str); 38] = [
     ("index.ts", include_str!("../../templates/sdk/js/index.ts")),
     (
         "globals.d.ts",
@@ -164,6 +185,11 @@ const SDK: [(&str, &str); 36] = [
     (
         "components.d.ts",
         include_str!("../../templates/sdk/js/components.d.ts"),
+    ),
+    ("jsx.ts", include_str!("../../templates/sdk/js/jsx.ts")),
+    (
+        "jsx-runtime.ts",
+        include_str!("../../templates/sdk/js/jsx-runtime.ts"),
     ),
     ("slots.ts", include_str!("../../templates/sdk/js/slots.ts")),
     (
@@ -395,7 +421,9 @@ pub(super) fn read(package_json: &Path) -> Result<(Manifest, Config)> {
         Some(e) => dir.join(e),
         None => [
             "src/index.ts",
+            "src/index.tsx",
             "src/index.js",
+            "src/index.jsx",
             "src/index.mts",
             "src/index.mjs",
         ]
@@ -443,6 +471,83 @@ fn jco(dir: &Path) -> Result<PathBuf> {
         .parent()
         .expect("find_up returns a file under node_modules");
     Ok(jco_dir.join(rel))
+}
+
+/// Solid's ES modules, which `solid-js` and `solid-js/universal` resolve to
+/// in a plugin: the client build, not the server build Node's export
+/// conditions pick.
+struct Solid {
+    core: PathBuf,
+    universal: PathBuf,
+}
+
+fn solid(dir: &Path, install: bool) -> Result<Option<Solid>> {
+    Ok(
+        toolchain_file(dir, "node_modules/solid-js/package.json", install)?.map(|pkg| {
+            let root = pkg.parent().expect("a package file is in a directory");
+            Solid {
+                core: root.join("dist/solid.js"),
+                universal: root.join("universal/dist/universal.js"),
+            }
+        }),
+    )
+}
+
+/// Babel and the presets that compile JSX for `rekindle/jsx`, by package
+/// directory.
+struct Babel {
+    core: PathBuf,
+    solid: PathBuf,
+    typescript: PathBuf,
+}
+
+fn babel(dir: &Path) -> Result<Babel> {
+    let find = |name: &str| -> Result<PathBuf> {
+        let pkg = toolchain_file(dir, &format!("node_modules/{name}/package.json"), true)?
+            .with_context(|| {
+                format!(
+                    "the JavaScript toolchain has no {name}, which compiles JSX; `npm install` it, or delete the shared \
+                     toolchain's directory and build again"
+                )
+            })?;
+        Ok(pkg
+            .parent()
+            .expect("a package file is in a directory")
+            .to_path_buf())
+    };
+    Ok(Babel {
+        core: find("@babel/core")?,
+        solid: find("babel-preset-solid")?,
+        typescript: find("@babel/preset-typescript")?,
+    })
+}
+
+/// Whether the plugin has JSX: a `.tsx` or `.jsx` file in its entry's
+/// directory or below it.
+fn has_jsx(entry: &Path) -> bool {
+    let Some(root) = entry.parent() else {
+        return false;
+    };
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if !matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some("node_modules" | "target")
+                ) {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == "tsx" || x == "jsx") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn node(dir: &Path) -> Command {
@@ -501,9 +606,22 @@ pub(super) fn build(
     }
     let raw_map = b.join("bundle.js.map");
     let imports = b.join("bundle.imports.json");
+    let jsx = has_jsx(&entry);
+    let babel = if jsx { Some(babel(dir)?) } else { None };
+    let solid = solid(dir, jsx)?;
     std::fs::write(
         b.join("bundle.config.mjs"),
-        bundle_config(&b.join("prelude.mjs"), &sdk, b, &raw_map, &imports),
+        bundle_config(
+            &Bundle {
+                prelude: &b.join("prelude.mjs"),
+                sdk: &sdk,
+                out_dir: b,
+                map: &raw_map,
+                imports: &imports,
+            },
+            solid.as_ref(),
+            babel.as_ref(),
+        ),
     )?;
     let out = b.join("component.wasm");
 
@@ -648,38 +766,79 @@ const PRELUDE_GLOBALS: [&str; 5] = [
     "clearInterval",
 ];
 
+/// The paths a bundler configuration names.
+struct Bundle<'a> {
+    prelude: &'a Path,
+    sdk: &'a Path,
+    out_dir: &'a Path,
+    map: &'a Path,
+    imports: &'a Path,
+}
+
 /// The bundler configuration: `rekindle:` imports are the component's own,
 /// not modules to bundle; `rekindle` and `rekindle/*` are the SDK; and
-/// `console`/timers come from the prelude.
+/// `console`/timers come from the prelude. With `solid`, `solid-js` and
+/// `solid-js/universal` are Solid's client modules. With `babel`, `.tsx` and
+/// `.jsx` files go through Solid's compiler, which turns JSX into calls to
+/// `rekindle/jsx`.
 ///
-/// It also saves the bundle's source map to `map` (with `sources` relative to
-/// `out_dir`) and its external imports to `imports`, and drops the map from
-/// the bundle's output, because jco refuses a bundle with any file besides
-/// the code.
-fn bundle_config(prelude: &Path, sdk: &Path, out_dir: &Path, map: &Path, imports: &Path) -> String {
+/// It also saves the bundle's source map to `b.map` (with `sources` relative
+/// to `b.out_dir`) and its external imports to `b.imports`, and drops the map
+/// from the bundle's output, because jco refuses a bundle with any file
+/// besides the code.
+fn bundle_config(b: &Bundle, solid: Option<&Solid>, babel: Option<&Babel>) -> String {
     let js_path = |p: &Path| {
         serde_json::to_string(&p.to_string_lossy().replace('\\', "/")).expect("a string serializes")
     };
-    let prelude = js_path(prelude);
+    let prelude = js_path(b.prelude);
     let inject: Vec<String> = PRELUDE_GLOBALS
         .iter()
         .map(|g| format!("    {g}: [{prelude}, '{g}'],"))
         .collect();
+    let mut head = String::from("import { writeFileSync } from 'node:fs';\n");
+    let mut plugins = String::new();
+    if let Some(s) = solid {
+        let _ = write!(
+            plugins,
+            "\x20 {{\n    name: 'rekindle-solid',\n    resolveId(source) {{\n\
+             \x20     return {{ 'solid-js': {}, 'solid-js/universal': {} }}[source] ?? null;\n    }},\n  }},\n",
+            js_path(&s.core),
+            js_path(&s.universal),
+        );
+    }
+    if let Some(babel) = babel {
+        let _ = write!(
+            head,
+            "import {{ createRequire }} from 'node:module';\n\
+             const babel = createRequire(import.meta.url)({});\n",
+            js_path(&babel.core)
+        );
+        let _ = write!(
+            plugins,
+            "\x20 {{\n    name: 'rekindle-jsx',\n    async transform(code, id) {{\n\
+             \x20     if (!/\\.[jt]sx$/.test(id)) return null;\n\
+             \x20     const presets = [[{}, {{ generate: 'universal', moduleName: 'rekindle/jsx' }}]];\n\
+             \x20     if (id.endsWith('.tsx')) presets.push([{}, {{}}]);\n\
+             \x20     const out = await babel.transformAsync(code, {{ filename: id, babelrc: false, configFile: false, sourceMaps: true, presets }});\n\
+             \x20     return {{ code: out.code, map: out.map, moduleType: 'js' }};\n    }},\n  }},\n",
+            js_path(&babel.solid),
+            js_path(&babel.typescript),
+        );
+    }
     format!(
-        "import {{ writeFileSync }} from 'node:fs';\n\
-         export default {{\n  external: [/^rekindle:/],\n  resolve: {{ alias: {{ rekindle: {} }} }},\n  transform: {{ inject: {{\n{}\n  }} }},\n\
+        "{head}export default {{\n  external: [/^rekindle:/],\n  resolve: {{ alias: {{ rekindle: {} }} }},\n  transform: {{ inject: {{\n{}\n  }} }},\n\
          \x20 output: {{ dir: {}, sourcemap: true }},\n\
-         \x20 plugins: [{{\n    name: 'rekindle-source-map',\n    generateBundle(_, bundle) {{\n\
+         \x20 plugins: [\n{plugins}  {{\n    name: 'rekindle-source-map',\n    generateBundle(_, bundle) {{\n\
          \x20     for (const [name, file] of Object.entries(bundle)) {{\n\
          \x20       if (file.type === 'chunk' && file.map) writeFileSync({}, JSON.stringify(file.map));\n\
          \x20       if (file.type === 'chunk') writeFileSync({}, JSON.stringify(file.imports));\n\
          \x20       if (file.type === 'asset' && name.endsWith('.map')) delete bundle[name];\n\
          \x20     }}\n    }},\n  }}],\n}};\n",
-        js_path(sdk),
+        js_path(b.sdk),
         inject.join("\n"),
-        js_path(out_dir),
-        js_path(map),
-        js_path(imports),
+        js_path(b.out_dir),
+        js_path(b.map),
+        js_path(b.imports),
     )
 }
 

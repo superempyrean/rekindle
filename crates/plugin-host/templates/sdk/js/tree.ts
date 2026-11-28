@@ -58,7 +58,8 @@ export function textNode(text: string): Node {
   return { component: '#text', props: {}, text, children: [], listens: [] };
 }
 
-function toProp(v: Prop): PropValue {
+/** @internal A prop as the contract carries it. */
+export function toProp(v: Prop): PropValue {
   if (v === undefined) return { tag: 'unset' };
   if (typeof v === 'boolean') return { tag: 'flag', val: v };
   if (typeof v === 'number') return { tag: 'number', val: v };
@@ -81,6 +82,11 @@ interface Shown {
 }
 
 let next = 1;
+
+/** @internal A node id no other node of this plugin has. */
+export function allocNode(): number {
+  return next++;
+}
 const shown = new Map<string, Shown>();
 
 function mount(n: Node, ops: Op[]): Mounted {
@@ -136,7 +142,8 @@ function patchChildren(parent: number, old: Mounted[], children: Node[], ops: Op
   return out;
 }
 
-function apply(ops: Op[]): void {
+/** @internal Send ops to the host in one pply. */
+export function apply(ops: Op[]): void {
   if (!ops.length) return;
   try {
     raw.apply(ops);

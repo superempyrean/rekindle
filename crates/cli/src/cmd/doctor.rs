@@ -118,16 +118,18 @@ fn toolchain() -> Vec<Check> {
     };
     vec![if dir.join(".installed").is_file() {
         Check::ok(format!(
-            "jco {} and TypeScript {} are installed in {}",
+            "jco {}, TypeScript {} and Solid {} are installed in {}",
             js::JCO_VERSION,
             js::TYPESCRIPT_VERSION,
+            js::SOLID_VERSION,
             dir.display()
         ))
     } else {
         Check::ok(format!(
-            "jco {} and TypeScript {} aren't installed yet; the first TypeScript build installs them in {}",
+            "jco {}, TypeScript {} and Solid {} aren't installed yet; the first TypeScript build installs them in {}",
             js::JCO_VERSION,
             js::TYPESCRIPT_VERSION,
+            js::SOLID_VERSION,
             dir.display()
         ))
     }]

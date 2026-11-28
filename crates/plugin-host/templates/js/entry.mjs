@@ -158,6 +158,7 @@ const lifecycle = {
   },
   deactivate: () => handle('deactivate', []),
   onSettingsChanged(key) {
+    if (registry.changed) registry.changed(`setting\u0000${key}`);
     callback('setting', registry.settings, key, [key]);
     handle('onSettingsChanged', [key]);
   },
@@ -283,5 +284,20 @@ const httpFilter = {
     return orDefault(handle('onResponse', [res]), { tag: 'pass' });
   },
 };
+
+// After every call into the plugin, the SDK sends what the call queued (the
+// ops `rekindle/jsx` collected) in one go.
+function flushing(hooks) {
+  for (const [name, f] of Object.entries(hooks)) {
+    hooks[name] = (...args) => {
+      try {
+        return f(...args);
+      } finally {
+        for (const after of registry.afterCall) safely('the SDK after a call', after);
+      }
+    };
+  }
+}
+[lifecycle, eventHandler, uiHandler, uiTreeHandler, timerHandler, composeHandler, eventFilter, httpFilter].forEach(flushing);
 
 // {{EXPORTS}}

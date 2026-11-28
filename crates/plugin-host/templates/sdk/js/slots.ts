@@ -23,7 +23,7 @@
 import * as raw from 'rekindle:plugin/ui@0.12.0';
 import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.12.0';
 import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.12.0';
-import { __registry, call, log, optU64, RekindleError, u64, type Id } from 'rekindle';
+import { __registry, call, log, optU64, RekindleError, u64, views, type Id, type Root, type View } from 'rekindle';
 import { toElements, type Element, type Elements } from 'rekindle/elements';
 import { close, node, showElements } from 'rekindle/tree';
 
@@ -284,6 +284,10 @@ export function profileOpened(ev: SlotEvent): { section: string; user: UserRef }
 
 /** An item added through a slot object (`slots.chatBar.add(...)`). */
 export interface SlotHandle<T> {
+  /** The slot's name. */
+  readonly slot: string;
+  /** The item's id. */
+  readonly id: string;
   /** Whether the item is in the client now. False while the slot is missing on this client build. */
   readonly available: boolean;
   /** Change some of the item's fields. The id stays. */
@@ -322,10 +326,12 @@ export interface MenuEntry<A extends unknown[]> {
   onClick?: (...args: A) => void;
 }
 
-/** A tab in the client's emoji picker. Its body is your panel with the same id. */
+/** A tab in the client's emoji picker. Its body is `render`, or your panel with the same id. */
 export interface TabItem {
   id: string;
   title: string;
+  /** The tab's body, a JSX component. It is drawn when the tab is added, so it is there before the user first picks the tab. Its `close` does nothing. */
+  render?: View;
   /** Runs when the user picks the tab, before `onSlot`. */
   onClick?: (click: SlotClick) => void;
 }
@@ -345,7 +351,14 @@ __registry.featuresChanged.push(() => {
   }
 });
 
-function track<T extends { id: string }>(slot: string, item: T, toRaw: (item: T) => raw.SlotItem, click: (item: T) => Click | undefined): SlotHandle<T> {
+function track<T extends { id: string }>(
+  slot: string,
+  item: T,
+  toRaw: (item: T) => raw.SlotItem,
+  click: (item: T) => Click | undefined,
+  added?: (item: T) => void,
+  removed?: () => void,
+): SlotHandle<T> {
   let current = { ...item };
   const key = slotKey(slot, item.id);
   const entry = {
@@ -362,11 +375,14 @@ function track<T extends { id: string }>(slot: string, item: T, toRaw: (item: T)
         if (!(e instanceof RekindleError && e.code === 'unavailable')) throw e;
         entry.available = false;
       }
+      if (entry.available) added?.(current);
     },
   };
   entry.add();
   tracked.add(entry);
   return {
+    slot,
+    id: item.id,
     get available() {
       return entry.available;
     },
@@ -376,6 +392,7 @@ function track<T extends { id: string }>(slot: string, item: T, toRaw: (item: T)
     },
     remove() {
       tracked.delete(entry);
+      removed?.();
       remove(slot, current.id);
     },
   };
@@ -478,12 +495,18 @@ export const dmList = bar(DM_LIST);
 /** The client's emoji picker, beside Emoji, GIFs and Stickers. */
 export const expressionPicker = {
   name: EXPRESSION_PICKER_TAB,
-  /** A tab whose body is your `Panel` with the same id: keep it current with its `show()`. */
-  addTab: (item: TabItem): SlotHandle<TabItem> =>
-    track(
+  /** A tab whose body is `render`, or your `Panel` with the same id: keep it current with its `show()`. */
+  addTab: (item: TabItem): SlotHandle<TabItem> => {
+    let body: Root | undefined;
+    return track(
       EXPRESSION_PICKER_TAB,
       item,
       (t) => ({ tag: 'list-item', val: { id: t.id, title: t.title } }),
       (t) => t.onClick && ((_t, c) => t.onClick!(c)),
-    ),
+      (t) => {
+        if (t.render && !body?.open) body = views().open({ tag: 'picker-tab', val: t.id }, t.render, t.id);
+      },
+      () => body?.close(),
+    );
+  },
 };

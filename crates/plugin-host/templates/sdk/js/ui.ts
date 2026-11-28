@@ -22,13 +22,15 @@
 
 import * as raw from 'rekindle:plugin/ui@0.12.0';
 import type { Target, UiEvent } from 'rekindle:plugin/types@0.12.0';
-import { __registry, call, u64, type Id } from 'rekindle';
+import { __registry, call, u64, views, type Id, type Root, type View } from 'rekindle';
 import { Elements, on, toElements, type Element } from 'rekindle/elements';
 import { close, closeKind, node, rootOf, showElements } from 'rekindle/tree';
 import { pickerTabs } from 'rekindle/slots';
 
 export { element, Elements, on, uiValue } from 'rekindle/elements';
 export { span, token, rgba } from 'rekindle';
+export type { Root, View } from 'rekindle';
+export * as slots from 'rekindle/slots';
 export type { Element };
 export type ToastKind = raw.ToastKind;
 export type UiError = raw.UiError;
@@ -89,6 +91,29 @@ export function removePanel(id: string): void {
 
 export function closeModal(): void {
   closeKind('modal');
+  __registry.views?.close((k) => k.tag === 'modal');
+}
+
+/** Where a popout opens beside its anchor. */
+export type Placement = 'above' | 'below' | 'start' | 'end';
+
+/**
+ * Open `view`, a JSX component, in a popout beside one of your slot items
+ * (`slots.chatBar.add(...)` returns one). It opens only during a user
+ * gesture, such as the click on that item. Opening it again replaces the
+ * one open there. Hosts that don't draw popouts yet draw it as a modal.
+ */
+export function popout(anchor: { readonly slot: string; readonly id: string }, view: View, placement: Placement = 'above'): Root {
+  return views().open({ tag: 'popout', val: [anchor.slot, anchor.id, placement] }, view, anchor.id);
+}
+
+/**
+ * Open `view`, a JSX component, as a modal dialog. A plugin has one modal
+ * open at a time, and it opens only during a user gesture. `id` names its
+ * surface in tests.
+ */
+export function modal(view: View, id?: string): Root {
+  return views().open({ tag: 'modal' }, view, id);
 }
 
 /**

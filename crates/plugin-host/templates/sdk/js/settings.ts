@@ -16,7 +16,8 @@
 // `store` holds each setting by key. `rekindle build` types it from the
 // schema in `.rekindle/settings.d.ts`, which the tsconfig's `include` has to
 // list: a toggle is a boolean, a select the union of its options, a
-// string-list a `string[]`, and so on. Assigning to it calls `set`.
+// string-list a `string[]`, and so on. Assigning to it calls `set`. Inside
+// JSX, a binding that reads `store.tint` updates when the user changes it.
 //
 // Types: toggle, select, slider, number, text, secret, color, keybind,
 // string-list, table, users, channels, guilds. A secret is text the settings
@@ -69,7 +70,11 @@ function toValue(key: string, value: unknown): SettingValue | boolean | number |
 
 /** Each setting's value by key; assigning one sets it (validated, as `set` is). */
 export const store: Settings = new Proxy({} as Record<string, unknown>, {
-  get: (_, key) => (typeof key === 'string' ? fromValue(key, raw.get(key)) : undefined),
+  get: (_, key) => {
+    if (typeof key !== 'string') return undefined;
+    __registry.track?.(`setting\u0000${key}`);
+    return fromValue(key, raw.get(key));
+  },
   set: (_, key, value) => {
     if (typeof key !== 'string') return false;
     set(key, toValue(key, value));
