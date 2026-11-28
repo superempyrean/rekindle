@@ -50,14 +50,14 @@ fn typecheck(dir: &Path) {
     );
 }
 
-/// Build `dir` and check what it imports: only `rekindle:plugin@0.11.0`
+/// Build `dir` and check what it imports: only `rekindle:plugin@0.12.0`
 /// interfaces (no WASI), and of those carrying a capability, exactly `caps`.
 /// Returns its hook exports. TypeScript projects are type-checked too.
 fn check_imports(dir: &Path, caps: &[Capability]) -> Vec<String> {
     let out = rekindle_plugin_host::testing::build(dir).unwrap();
     for i in &out.inspection.imports {
         assert!(
-            i.starts_with("rekindle:plugin/") && i.ends_with("@0.11.0"),
+            i.starts_with("rekindle:plugin/") && i.ends_with("@0.12.0"),
             "foreign import {i}"
         );
     }
@@ -787,7 +787,12 @@ mod dx_ts {
     #[test]
     fn handles_settings_persisted_commands_and_events() {
         let dir = needs!(plugin_dir(REL));
-        let mut h = Harness::for_crate(&dir).unwrap();
+        // The test checks what the plugin does, not how fast QuickJS runs
+        // it while the other tests build: the production limit is 50 ms.
+        let mut h = Harness::builder(&dir)
+            .event_time(std::time::Duration::from_secs(10))
+            .start()
+            .unwrap();
         h.assert_active();
         typecheck(&dir);
         assert!(
