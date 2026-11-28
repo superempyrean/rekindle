@@ -331,20 +331,20 @@ pub struct PropertySupport {
 /// What `platform` draws of `property`, and what it draws instead.
 pub fn property_support(platform: Option<Platform>, property: Property) -> (Support, &'static str) {
     use Platform::{Android, Desktop, Ios};
-    use Property::{Background, Color, Hidden, Shadow};
+    use Property::{Color, Hidden, Shadow};
     use Support::{Approximate, Full};
     let Some(platform) = platform else {
         return (Support::None, "This client draws no style rules.");
     };
     match (platform, property) {
-        // A surface inside one of the client's components is drawn
-        // invisible: its parent lays it out before rekindle can take it out.
         // Text the client lays out with its HTML renderer, such as a
         // message's time, takes its colour from the client's style sheet.
         (Desktop, Color) => (
             Approximate,
             "Text the client draws as HTML, such as a message's time, keeps its colour; a token sets it.",
         ),
+        // A surface inside one of the client's components is drawn
+        // invisible: its parent lays it out before rekindle can take it out.
         (Desktop, Hidden) => (
             Approximate,
             "The inbox, the Nitro bar and the gift, sticker and app buttons keep their space when hidden.",
