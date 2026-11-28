@@ -1530,6 +1530,12 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         },
     );
     rows.extend(surfaces.assets.rows.iter().cloned());
+    // The client's mode for the themes' `dark` and `light` values and
+    // `when` layers: the palette the guest named last.
+    let shown = super::theme::shown();
+    if shown != "none" {
+        rekindle_ui_hook::set_shown_theme(Some(shown));
+    }
     let faces = super::fonts::faces(
         &driver
             .theme_values()
