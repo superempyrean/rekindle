@@ -1168,9 +1168,13 @@ fn image(theme: &str, mode: Mode) -> Element {
     }
 }
 
+/// A thumbnail as a PNG, each pixel drawn as a square of [`SCALE`], so a
+/// client that smooths a picture as it scales it keeps the edges.
 fn png(p: &theme_preview::Palette) -> Vec<u8> {
-    theme_preview::png(&theme_preview::render(p))
+    theme_preview::png(&theme_preview::render(p).scaled(SCALE))
 }
+
+const SCALE: u32 = 3;
 
 fn local_card(t: &LocalTheme) -> Card {
     let (name, version, description) = t.theme.as_ref().map_or_else(

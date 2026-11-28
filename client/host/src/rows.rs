@@ -417,6 +417,7 @@ impl<'l> Builder<'l> {
         plugin: &str,
         surface: &str,
         key: &str,
+        label: &str,
         (element, value, placeholder): &(String, String, String),
         press: &dyn Fn((String, UiInput)) -> Press,
     ) -> NodeId {
@@ -441,6 +442,8 @@ impl<'l> Builder<'l> {
             a11y::ID,
             Value::Str(format!("rekindle.{plugin}.{key}.input")),
         ));
+        // The row's title, which a screen reader reads for the field.
+        cells.push(Cell::new(a11y::LABEL, Value::Str(label.into())));
         let edit = (element.clone(), UiInput::Text(value.clone()));
         self.presses
             .insert((surface.into(), key.into()), press(edit));
@@ -564,7 +567,7 @@ impl<'l> Builder<'l> {
                     lines.push(self.text(&look.subtitle, s));
                 }
                 if let Some(field) = &r.input {
-                    lines.push(self.input(plugin, surface, &r.key, field, press));
+                    lines.push(self.input(plugin, surface, &r.key, &r.title, field, press));
                 }
                 inner.push(self.node(ElementKind::VIEW, look.column.clone(), lines, None));
                 match r.end {

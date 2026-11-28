@@ -268,6 +268,19 @@ impl Image {
         }
     }
 
+    /// The picture with each pixel a `k` by `k` square.
+    pub fn scaled(&self, k: u32) -> Image {
+        let mut out = Image::new(self.width * k, self.height * k);
+        for y in 0..out.height {
+            for x in 0..out.width {
+                let from = (((y / k) * self.width + x / k) * 4) as usize;
+                let to = ((y * out.width + x) * 4) as usize;
+                out.rgba[to..to + 4].copy_from_slice(&self.rgba[from..from + 4]);
+            }
+        }
+        out
+    }
+
     /// The colour at `(x, y)`.
     pub fn at(&self, x: u32, y: u32) -> Color {
         let at = ((y * self.width + x) * 4) as usize;
@@ -484,5 +497,8 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(adler32(b"Wikipedia"), 0x11e6_0398);
         assert!(png.ends_with(&[0xae, 0x42, 0x60, 0x82]));
+        let big = img.scaled(3);
+        assert_eq!((big.width, big.height), (WIDTH * 3, HEIGHT * 3));
+        assert_eq!(big.at(7, 13), img.at(2, 4));
     }
 }

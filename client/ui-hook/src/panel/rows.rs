@@ -539,6 +539,23 @@ mod tests {
     }
 
     #[test]
+    fn an_image_is_a_row_of_its_own() {
+        let items = widget_items(&[Widget::Image {
+            image: "theme-preview:local.x:dark".into(),
+            width: 256,
+            height: 160,
+        }]);
+        assert_eq!(
+            items,
+            [Item::Image {
+                image: "theme-preview:local.x:dark".into(),
+                width: 256,
+                height: 160
+            }]
+        );
+    }
+
+    #[test]
     fn the_grid_shows_the_menu() {
         let grid = vec![Widget::Tabs {
             id: "tab".into(),
