@@ -1,0 +1,53 @@
+[package]
+name = "fix-embeds"
+version = "0.1.0"
+edition = "2024"
+description = "Rewrites X, Twitter, Instagram, TikTok and Reddit links in messages you send to hosts whose embeds work, and any rules of your own."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.fix-embeds"
+name = "Fix Embeds"
+capabilities = ["read-messages", "intercept-http"]
+
+[[package.metadata.rekindle.settings]]
+key = "twitter"
+type = "select"
+label = "X and Twitter links"
+options = ["fxtwitter.com", "vxtwitter.com", "fixupx.com", "Leave them"]
+default = "fxtwitter.com"
+
+[[package.metadata.rekindle.settings]]
+key = "instagram"
+type = "toggle"
+label = "Instagram links through ddinstagram.com"
+default = true
+
+[[package.metadata.rekindle.settings]]
+key = "tiktok"
+type = "toggle"
+label = "TikTok links through tnktok.com"
+default = true
+
+[[package.metadata.rekindle.settings]]
+key = "reddit"
+type = "toggle"
+label = "Reddit links through rxddit.com"
+default = true
+
+[[package.metadata.rekindle.settings]]
+key = "rules"
+type = "table"
+label = "Rules of your own"
+columns = ["Host", "Replace with"]
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
