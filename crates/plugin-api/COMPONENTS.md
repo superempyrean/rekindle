@@ -78,6 +78,8 @@ Desktop: The client's `TextInput` and `FieldState`.
 
 Phones: The guest's `input` kind: `changeText` is `input` and the return key `submit`. A `multiline` field grows to several lines, and its return key starts a new one.
 
+Not drawn on desktop yet: `multiline`.
+
 ## `switch`
 
 An on/off switch with a label.
@@ -393,6 +395,8 @@ Events: `dismiss`.
 Desktop: Under the plugin's settings on its page in rekindle's settings page, below the client's divider, with its title as the client's `Heading`.
 
 Phones: A plugin panel in rekindle's page.
+
+Not drawn on phones yet.
 
 ## Icons
 

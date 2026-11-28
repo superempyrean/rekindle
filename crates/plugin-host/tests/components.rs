@@ -396,6 +396,20 @@ fn markdown(s: &Schema) -> String {
             }
         }
         writeln!(o, "\nDesktop: {}\n\nPhones: {}", c.desktop, c.phones).unwrap();
+        for (platform, p) in &s.platforms {
+            if p.missing.contains(&c.name) {
+                writeln!(o, "\nNot drawn on {platform} yet.").unwrap();
+            }
+            let variants: Vec<String> = c
+                .variants
+                .iter()
+                .filter(|v| p.missing.contains(&format!("{}/{v}", c.name)))
+                .map(|v| format!("`{v}`"))
+                .collect();
+            if !variants.is_empty() {
+                writeln!(o, "\nNot drawn on {platform} yet: {}.", variants.join(", ")).unwrap();
+            }
+        }
     }
     o.push_str("\n## Icons\n\n");
     let is: Vec<String> = s.icons.iter().map(|i| format!("`{i}`")).collect();

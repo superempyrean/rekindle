@@ -2852,6 +2852,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rekindle-conformance"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "rekindle-desktop"
 version = "0.0.0"
 dependencies = [

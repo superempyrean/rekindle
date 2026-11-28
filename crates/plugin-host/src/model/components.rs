@@ -22,6 +22,9 @@ pub struct Schema {
     pub icons: Vec<String>,
     #[serde(rename = "component")]
     pub components: Vec<Component>,
+    /// What each platform doesn't draw yet, by platform.
+    #[serde(default)]
+    pub platforms: BTreeMap<String, Platform>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,6 +41,17 @@ pub struct Component {
     pub phones: String,
     #[serde(default)]
     pub props: BTreeMap<String, Prop>,
+}
+
+/// What a platform doesn't draw yet.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Platform {
+    /// Components, and `component/variant`s.
+    #[serde(default)]
+    pub missing: Vec<String>,
+    /// The root kinds it draws, when it doesn't draw them all.
+    #[serde(default)]
+    pub roots: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

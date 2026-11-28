@@ -1,0 +1,16 @@
+[package]
+name = "rekindle-conformance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The ui-tree conformance suite: fixture trees for every component, variant and root kind, the events each platform must send back, and the check of a run's record."
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

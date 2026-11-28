@@ -24,6 +24,12 @@
 # Every component also takes `id` (text): a handle for tests and for the
 # events of hosts that draw the tree as a panel. `variant` is a prop like
 # the others.
+#
+# `platforms` says what each platform doesn't draw yet: `missing` lists
+# components and `component/variant`s, and `roots` the root kinds it draws
+# when it doesn't draw them all. The conformance suite
+# (`rekindle-conformance`) checks what each platform reports in
+# `ui-tree.components` against the schema less `missing`.
 
 version = 1
 
@@ -35,6 +41,13 @@ icons = [
     "cross", "info", "warning", "download", "upload", "globe", "code", "hash",
     "at", "smile", "image", "music", "play", "pause",
 ]
+
+[platforms.desktop]
+missing = ["input/multiline"]
+
+[platforms.phones]
+missing = ["page"]
+roots = ["popout", "modal", "picker-tab"]
 
 [[component]]
 name = "text"
