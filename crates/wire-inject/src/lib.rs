@@ -84,6 +84,7 @@ pub mod compose;
 mod json;
 pub mod pick;
 mod select;
+pub mod style;
 mod switches;
 pub mod theme;
 pub mod tooltip;
