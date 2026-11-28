@@ -1040,7 +1040,9 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     driver.use_framework_theme(palettes);
     driver.use_wire_theme();
     driver.use_wire_chat_bar();
-    // Plugins read the client from the guest's own store.
+    // Plugins read the client from the guest's own store, also while a
+    // hook on the guest's thread waits on them.
+    crate::embedded::net::serve_while_waiting(super::database::serve);
     rekindle_extension::read_cache(rekindle_plugin_host::backend::cache::CacheStore::new(
         Box::new(super::database::GuestStore),
     ));

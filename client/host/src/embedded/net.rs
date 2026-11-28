@@ -191,7 +191,31 @@ pub fn forwarded(t: &str) -> bool {
 }
 
 fn wait<T>(rx: &mpsc::Receiver<T>, limit: Duration) -> Option<T> {
-    rx.recv_timeout(limit).ok()
+    let Some(serve) = SERVE.get() else {
+        return rx.recv_timeout(limit).ok();
+    };
+    let until = std::time::Instant::now() + limit;
+    loop {
+        serve();
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left.min(SERVE_SLICE)) {
+            Ok(v) => return Some(v),
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// What a hook runs while it waits on the runtime, so a plugin that reads
+/// the client while it filters gets its answer: the platform's reads of
+/// the client's store, which have to be made on the hook's thread.
+static SERVE: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+/// How often a waiting hook runs [`SERVE`].
+const SERVE_SLICE: Duration = Duration::from_millis(2);
+
+/// Run `serve` on a hook's thread while it waits on the runtime.
+pub fn serve_while_waiting(serve: fn()) {
+    let _ = SERVE.set(serve);
 }
 
 /// Run dispatch `t` past the plugins' event filters, before the client
