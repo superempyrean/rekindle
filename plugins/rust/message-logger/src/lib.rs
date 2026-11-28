@@ -13,14 +13,23 @@
 //! plugin can't send any of it anywhere. Settings come from the manifest's
 //! schema, so the user can see and change them without the plugin running.
 
+use std::collections::BTreeMap;
+
 use rekindle_sdk::components as c;
 use rekindle_sdk::decorations;
 use rekindle_sdk::messages::Message;
 use rekindle_sdk::prelude::*;
 
 const MAX_HISTORY: usize = 10;
+/// Edited messages whose newest text is kept for a delete.
+const MAX_EDITED: usize = 200;
 
-struct MessageLogger;
+struct MessageLogger {
+    /// Each edited message as its latest edit left it, by id. A client
+    /// whose store lags its screen still hands over the text from before
+    /// an edit with a delete that follows it closely.
+    edited: BTreeMap<u64, Message>,
+}
 
 fn ignored(m: &Message) -> bool {
     (settings::bool("ignore-bots") && (m.bot || m.webhook))
@@ -129,13 +138,24 @@ impl Plugin for MessageLogger {
         events::subscribe(&[EventKind::Message]);
         restore();
         ui::register_command("clear-log", "Message Logger: forget everything kept");
-        Ok(MessageLogger)
+        Ok(MessageLogger {
+            edited: BTreeMap::new(),
+        })
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::MessageDeleted(d) => on_deleted(d.channel, d.id, d.cached),
-            Event::MessageEdited((m, before)) => on_edited(&m, before),
+            Event::MessageDeleted(d) => {
+                let newest = self.edited.remove(&d.id);
+                on_deleted(d.channel, d.id, newest.or(d.cached));
+            }
+            Event::MessageEdited((m, before)) => {
+                on_edited(&m, before);
+                self.edited.insert(m.id, m);
+                if self.edited.len() > MAX_EDITED {
+                    self.edited.pop_first();
+                }
+            }
             _ => {}
         }
     }

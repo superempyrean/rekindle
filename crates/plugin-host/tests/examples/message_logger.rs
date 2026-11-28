@@ -1,3 +1,4 @@
+use rekindle_plugin_host::api;
 use rekindle_plugin_host::backend::fixtures::{ALICE, BOT, GENERAL};
 use rekindle_plugin_host::model::{Element, Span, SpanColor};
 use rekindle_plugin_host::settings::SettingValue;
@@ -31,6 +32,25 @@ fn a_deleted_message_comes_back_as_a_ghost_row() {
 }
 
 #[test]
+fn a_delete_soon_after_an_edit_keeps_the_edited_text() {
+    let mut h = harness();
+    let m = h.receive_message(GENERAL, ALICE, "teh plan");
+    let edited = h.edit_message(GENERAL, m.id, "the plan");
+    // A client whose store lags its screen still holds the earlier text.
+    let stale = api::Message {
+        content: "teh plan".into(),
+        ..edited
+    };
+    h.event(api::Event::MessageDeleted(api::DeletedMessage {
+        channel: GENERAL,
+        id: m.id,
+        guild: stale.guild,
+        cached: Some(stale),
+    }));
+    assert_eq!(h.ghosts(GENERAL)[0].content, vec![Span::plain("the plan")]);
+}
+
+#[test]
 fn edits_keep_a_history_under_the_message() {
     let mut h = harness();
     let m = h.receive_message(GENERAL, ALICE, "teh plan");
@@ -39,8 +59,8 @@ fn edits_keep_a_history_under_the_message() {
     let acc = h.accessory(m.id).expect("history");
     assert_eq!(
         acc[0],
-        Element::Text {
-            text: "Edited 2 time(s). Before:".into()
+        Element::Heading {
+            text: "Edited 2 times, newest first".into()
         }
     );
     let texts: Vec<&str> = acc[1..]
