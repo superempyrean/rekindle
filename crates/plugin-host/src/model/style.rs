@@ -332,35 +332,22 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
             Approximate,
             "The inbox, the Nitro bar and the gift, sticker and app buttons keep their space when hidden.",
         ),
-        // Android's views draw shadows by elevation.
-        (Android, Shadow) => (
-            Approximate,
-            "Shadows are drawn by elevation, so their offset and spread are approximate.",
-        ),
-        // The iPhone's host draws the same cells as Android's. Its gradient
-        // and shadow drawing hasn't been read.
-        (Ios, Background) => (
-            Approximate,
-            "A gradient is drawn as the colour halfway between its stops.",
-        ),
-        (Ios, Shadow) => (
-            Approximate,
-            "Shadows are drawn by the system, so their spread is approximate.",
-        ),
+        // The phones draw the guest's own shadow cell, which has an offset,
+        // a blur and a colour but no spread.
+        (Android | Ios, Shadow) => (Approximate, "Shadows are drawn without their spread."),
         _ => (Full, ""),
     }
 }
 
 /// What `platform` draws of rules in `state`.
 pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'static str) {
-    use Platform::{Android, Ios, Preview};
-    use State::Pressed;
+    use Platform::Preview;
     let none = (
         Support::None,
         "Rules for a state aren't drawn; the surface keeps the client's look in it.",
     );
     match (platform, state) {
-        (Some(Preview), _) | (Some(Android | Ios), Pressed) => (Support::Full, ""),
+        (Some(Preview), _) => (Support::Full, ""),
         _ => none,
     }
 }
@@ -391,9 +378,8 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
 /// When the platform doesn't draw one of a rule's properties in full, the
 /// rule's `fallback` properties are drawn over it, with no note for the
 /// ones they set. Otherwise an approximate property is kept for the backend
-/// to approximate (a gradient on a platform that draws only colours becomes
-/// [`Fill::solid`] here), and one the platform doesn't draw is dropped. A
-/// rule for a state the platform doesn't draw is dropped.
+/// to approximate, and one the platform doesn't draw is dropped. A rule for
+/// a state the platform doesn't draw is dropped.
 pub fn for_platform(
     platform: Option<Platform>,
     rules: &[StyleRule],
@@ -441,12 +427,8 @@ pub fn for_platform(
             if !chosen.contains(&p) {
                 note(why);
             }
-            match level {
-                Support::None => props.clear(p),
-                _ if p == Property::Background && platform == Some(Platform::Ios) => {
-                    props.background = props.background.map(|f| Fill::Solid(f.solid()));
-                }
-                _ => {}
+            if level == Support::None {
+                props.clear(p);
             }
         }
         if !props.is_empty() {
@@ -687,26 +669,18 @@ mod tests {
         let r = r.unwrap();
 
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
-        // States are drawn on the phones only, for now.
+        // States are drawn in the preview only, for now.
         assert_eq!(desktop.len(), 2);
         assert_eq!(notes.len(), 1, "{notes:?}");
 
         let (ios, notes) = for_platform(Some(Platform::Ios), &r);
-        // The gradient is its midpoint; the hover rule is dropped.
+        // The gradient is drawn; the hover rule is dropped.
         assert_eq!(ios.len(), 2);
-        assert_eq!(
-            ios[0].props.background,
-            Some(Fill::Solid(Color {
-                r: 127,
-                g: 127,
-                b: 127,
-                a: 255
-            }))
-        );
+        assert!(matches!(ios[0].props.background, Some(Fill::Linear { .. })));
         // The author's fallback shadow replaces the rule's, with no note for it.
         assert_eq!(ios[1].props.shadow.map(|s| s.blur), Some(2.0));
         assert!(ios[1].props.border.is_some());
-        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert_eq!(notes.len(), 2, "{notes:?}");
 
         let (none, notes) = for_platform(None, &r);
         assert!(none.is_empty());
@@ -722,7 +696,7 @@ mod tests {
         assert!(!shadow.fallback.is_empty());
         assert!(
             t.iter()
-                .any(|s| s.property == "state:pressed" && s.level == Support::Full)
+                .any(|s| s.property == "state:pressed" && s.level == Support::None)
         );
         assert!(support(None).iter().all(|s| s.level == Support::None));
     }
