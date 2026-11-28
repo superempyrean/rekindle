@@ -60,11 +60,12 @@ fn decoration(cs: &ClientStatus) -> Option<Decoration> {
     Some(d)
 }
 
+/// Where the icons go. A name badge is after the user's name in messages,
+/// the member list and profiles, so it covers the member list too.
 fn kinds() -> Vec<&'static str> {
     match settings::selected("where") {
-        0 => vec![NAME_BADGE],
         1 => vec![MEMBER_LIST_TRAILING],
-        _ => vec![NAME_BADGE, MEMBER_LIST_TRAILING],
+        _ => vec![NAME_BADGE],
     }
 }
 

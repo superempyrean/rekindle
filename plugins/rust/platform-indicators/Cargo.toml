@@ -2,7 +2,7 @@
 name = "platform-indicators"
 version = "0.1.0"
 edition = "2024"
-description = "Desktop/mobile/web icons next to names, from presence (people state + keyed decorations)."
+description = "An icon by each user's name for each platform they're on: desktop, phone and web, in its status colour."
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -18,8 +18,8 @@ capabilities = ["read-client", "read-users", "ui"]
 key = "where"
 type = "select"
 label = "Show platform icons"
-options = ["Next to names", "In the member list", "Both"]
-default = "Both"
+options = ["By names everywhere", "In the member list only"]
+default = "By names everywhere"
 
 [dependencies]
 rekindle-sdk = { path = "../../../crates/sdk" }
