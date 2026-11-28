@@ -83,6 +83,12 @@ pub(crate) struct SurfaceStyles {
     pub(crate) platform: Option<Platform>,
     /// Each plugin's style rules, in the order the plugins set them.
     pub(crate) rules: Vec<(String, Vec<StyleRule>)>,
+    /// Each theme's background image, icons and sounds, in the same order.
+    pub(crate) assets: Vec<(String, rekindle_plugin_host::model::assets::ThemeAssets)>,
+    /// Each plugin's corner radius scale, the last set last.
+    pub(crate) radius_scales: Vec<(String, f32)>,
+    /// Font files plugins and themes registered: (plugin, family, bytes).
+    pub(crate) fonts: Vec<(String, String, std::sync::Arc<[u8]>)>,
 }
 
 impl SurfaceStyles {
@@ -107,6 +113,26 @@ impl SurfaceStyles {
                 self.styles.retain(|_, s| !s.is_empty());
                 Ok(())
             }
+            UiOp::SetRadiusScale { scale } => {
+                if self.platform.is_none() {
+                    return Err(UiError::Unavailable);
+                }
+                self.radius_scales.retain(|(p, _)| p != plugin);
+                if let Some(s) = scale {
+                    self.radius_scales.push((plugin.to_string(), s));
+                }
+                Ok(())
+            }
+            UiOp::SetThemeAssets { assets } => {
+                if self.platform.is_none() {
+                    return Err(UiError::Unavailable);
+                }
+                self.assets.retain(|(p, _)| p != plugin);
+                if !assets.is_empty() {
+                    self.assets.push((plugin.to_string(), assets));
+                }
+                Ok(())
+            }
             UiOp::SetStyles { rules } => {
                 if self.platform.is_none() {
                     return Err(UiError::Unavailable);
@@ -127,6 +153,8 @@ impl SurfaceStyles {
         }
         self.styles.retain(|_, s| !s.is_empty());
         self.rules.retain(|(p, _)| p != plugin);
+        self.assets.retain(|(p, _)| p != plugin);
+        self.radius_scales.retain(|(p, _)| p != plugin);
     }
 
     /// The style that applies to each surface a plugin restyled.
@@ -581,13 +609,18 @@ impl ClientBackend for DetourBackend {
     /// For now, only colour tokens are applied, so a tint has no effect.
     fn set_tint(&mut self, _plugin: &str, _tint: Option<Tint>) {}
 
-    /// For now, fonts aren't applied: the family is accepted and unused.
-    fn register_font(
-        &mut self,
-        _plugin: &str,
-        _family: &str,
-        _data: Vec<u8>,
-    ) -> Result<(), String> {
+    /// Kept for a platform that registers fonts with the client's text
+    /// system ([`crate::Driver::fonts`]).
+    fn register_font(&mut self, plugin: &str, family: &str, data: Vec<u8>) -> Result<(), String> {
+        let mut s = self.shared.surfaces.lock().unwrap();
+        if !s
+            .fonts
+            .iter()
+            .any(|(_, f, d)| f == family && d.len() == data.len())
+        {
+            s.fonts
+                .push((plugin.to_string(), family.to_string(), data.into()));
+        }
         Ok(())
     }
 

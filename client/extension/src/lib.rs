@@ -542,6 +542,38 @@ impl Driver {
         self.shared.surfaces.lock().unwrap().platform = Some(platform);
     }
 
+    /// Every theme's background image, icons and sounds, as (plugin,
+    /// assets), the first set first. A later theme's icon or sound of the
+    /// same name wins.
+    pub fn theme_assets(&self) -> Vec<(String, rekindle_plugin_host::model::assets::ThemeAssets)> {
+        self.shared.surfaces.lock().unwrap().assets.clone()
+    }
+
+    /// The font files plugins and themes registered, as (family, bytes), in
+    /// the order they were registered. A client keeps fonts until it
+    /// restarts, so one a plugin no longer uses stays here.
+    pub fn fonts(&self) -> Vec<(String, std::sync::Arc<[u8]>)> {
+        self.shared
+            .surfaces
+            .lock()
+            .unwrap()
+            .fonts
+            .iter()
+            .map(|(_, f, d)| (f.clone(), d.clone()))
+            .collect()
+    }
+
+    /// The corner radius scale that applies: the one a plugin set last.
+    pub fn radius_scale(&self) -> Option<f32> {
+        self.shared
+            .surfaces
+            .lock()
+            .unwrap()
+            .radius_scales
+            .last()
+            .map(|(_, s)| *s)
+    }
+
     /// Every plugin's style rules, as (plugin, rules), the first set first.
     /// A later rule for the same surface wins.
     pub fn style_rules(&self) -> Vec<(String, Vec<rekindle_plugin_host::model::StyleRule>)> {

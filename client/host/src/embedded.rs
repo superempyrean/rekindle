@@ -60,6 +60,9 @@ pub mod ui_tree {
 }
 /// The types of the plugins' style rules, for a platform that draws them.
 pub mod styles {
+    pub use rekindle_plugin_host::model::assets::{
+        Asset, BackgroundImage, Fit, ThemeAssets, Under,
+    };
     pub use rekindle_plugin_host::model::style::*;
     pub use rekindle_plugin_host::model::{Color, SurfaceStyle};
 }
@@ -127,6 +130,17 @@ pub struct Snapshot {
     /// Each plugin's style rules, as (plugin, rules), the first set first,
     /// reduced to what the platform draws.
     pub styles: Vec<(String, Vec<rekindle_plugin_host::model::StyleRule>)>,
+    /// Each theme's background image, icons and sounds, as (plugin,
+    /// assets), the first set first. The bytes aren't in the report.
+    pub assets: Vec<(String, rekindle_plugin_host::model::assets::ThemeAssets)>,
+    /// The corner radius scale a theme set, the one set last.
+    pub radius_scale: Option<f32>,
+    /// Each font token a plugin set (`font-primary` and the rest), with its
+    /// family.
+    pub font_tokens: BTreeMap<String, String>,
+    /// The font files registered, as (family, bytes). Not in the report.
+    #[serde(skip)]
+    pub font_files: Vec<(String, std::sync::Arc<[u8]>)>,
     /// Each named surface's style a plugin set (`theming.set-surface`),
     /// the one set last.
     pub surface_styles: Vec<(String, rekindle_plugin_host::model::SurfaceStyle)>,
@@ -407,7 +421,8 @@ fn up(o: &Options) -> anyhow::Result<Driver> {
         wire_menus: o.menus,
         wire_picker_tabs: false,
         elements: BTreeMap::new(),
-        wire_values: false,
+        // Takes the tokens that aren't colours, so plugins can set fonts.
+        wire_values: true,
         tweaks: o.tweaks.clone(),
     };
     let args = ExtArgs {
@@ -522,6 +537,17 @@ fn take(driver: &mut Driver) -> Snapshot {
             .collect(),
         theme,
         styles: driver.style_rules(),
+        assets: driver.theme_assets(),
+        radius_scale: driver.radius_scale(),
+        font_tokens: driver
+            .theme_values()
+            .into_iter()
+            .filter_map(|(t, v)| match v {
+                rekindle_plugin_host::model::ThemeValue::Font(f) => Some((t, f)),
+                _ => None,
+            })
+            .collect(),
+        font_files: driver.fonts(),
         surface_styles: driver.surface_styles(),
         accessory_colour: driver.theme_colour(rekindle_ui_hook::decor::ACCESSORY_TOKEN),
         slash_commands: driver

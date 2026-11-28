@@ -58,6 +58,7 @@
 //! component can't claim to be a theme.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -66,7 +67,10 @@ use serde_json::Value as Json;
 use crate::backend::ClientBackend;
 use crate::capability::Capability;
 use crate::manifest::{self, Manifest, UpdateSource};
-use crate::model::style::{self, Mode, StyleRule};
+use crate::model::assets::{
+    Asset, AssetKind, BackgroundImage, Fit, ThemeAssets, Under, asset_support,
+};
+use crate::model::style::{self, Mode, StyleRule, Support};
 use crate::model::{Color, SURFACES, SurfaceStyle, ThemeValue, Tint, UiError, UiOp};
 use crate::settings::{self, SettingSpec};
 use crate::tokens::{self, ThemeError, TokenInfo, TokenKind};
@@ -76,17 +80,7 @@ use crate::tokens::{self, ThemeError, TokenInfo, TokenKind};
 pub const FORMAT: u32 = 2;
 /// Top-level keys of format 2 that later versions of rekindle draw. A theme
 /// that sets one loads with a warning.
-const LATER: &[&str] = &[
-    "fonts",
-    "background",
-    "icons",
-    "sounds",
-    "emoji",
-    "effects",
-    "when",
-    "requires",
-    "platform",
-];
+const LATER: &[&str] = &["emoji", "effects", "requires", "platform"];
 /// The quick theme's id: the CSS the user writes on rekindle's Themes page,
 /// shown over every other theme.
 pub const QUICK_ID: &str = "local.quick-theme";
@@ -119,8 +113,12 @@ pub fn is_theme_file(name: &str) -> bool {
 
 /// What an installed theme is called (`plugins/<id>/theme.json`).
 pub const FILE_NAME: &str = "theme.json";
-/// Max size of a theme file.
-pub const MAX_BYTES: usize = 256 * 1024;
+/// Max size of a theme file, its assets included.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Max size of a layer `theming.set-layer` takes.
+pub const MAX_LAYER_BYTES: usize = 256 * 1024;
+/// Max size of one asset.
+pub const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
 /// Max tokens in one layer (the top level, or one variant).
 pub const MAX_TOKENS: usize = 512;
 /// Max variants.
@@ -154,6 +152,60 @@ pub struct Layer {
     /// Tokens and styles for the client's dark or light themes only, over
     /// the rest. Empty in a mode's own layer.
     pub modes: BTreeMap<Mode, Layer>,
+    /// Font families bundled with the theme: each one's files, by asset
+    /// path. Which family each role uses is a font token.
+    pub fonts: BTreeMap<String, Vec<String>>,
+    /// The background image. `Some(None)` takes one a lower layer set out.
+    pub background: Option<Option<Background>>,
+    /// The client's icon names, each to an SVG asset.
+    pub icons: BTreeMap<String, String>,
+    /// The client's sound names, each to an audio asset.
+    pub sounds: BTreeMap<String, String>,
+    /// Values for a guild, a channel or one of the client's modes, over
+    /// the rest while it is shown.
+    pub when: Vec<When>,
+    /// The theme's files, by path.
+    pub assets: Arc<BTreeMap<String, Asset>>,
+    /// Every corner radius the client draws, times this (0-2.5).
+    pub radius_scale: Option<f32>,
+}
+
+/// A theme's background image, as the theme names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Background {
+    /// An asset path.
+    pub image: String,
+    pub under: Under,
+    pub fit: Fit,
+    pub blur: f32,
+    pub dim: f32,
+    pub opacity: f32,
+}
+
+/// A layer shown while every condition it names holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct When {
+    pub mode: Option<Mode>,
+    pub guild: Option<u64>,
+    pub channel: Option<u64>,
+    pub layer: Layer,
+}
+
+/// What the client shows, for the `when` conditions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shown {
+    pub mode: Option<Mode>,
+    pub guild: Option<u64>,
+    pub channel: Option<u64>,
+}
+
+impl When {
+    fn holds(&self, shown: Shown) -> bool {
+        self.mode
+            .is_none_or(|m| Some(m) == shown.mode.or(Some(Mode::Dark)))
+            && self.guild.is_none_or(|g| Some(g) == shown.guild)
+            && self.channel.is_none_or(|c| Some(c) == shown.channel)
+    }
 }
 
 impl Layer {
@@ -176,7 +228,63 @@ impl Layer {
             };
             out.modes.insert(*mode, merged);
         }
+        out.fonts
+            .extend(over.fonts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if over.background.is_some() {
+            out.background.clone_from(&over.background);
+        }
+        out.icons
+            .extend(over.icons.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.sounds
+            .extend(over.sounds.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.when.extend(over.when.iter().cloned());
+        if over.radius_scale.is_some() {
+            out.radius_scale = over.radius_scale;
+        }
+        if !over.assets.is_empty() {
+            out.assets = over.assets.clone();
+        }
         out
+    }
+
+    /// What shows while the client shows `shown`: the mode's values, then
+    /// each `when` layer whose conditions hold, in order.
+    pub fn for_shown(&self, shown: Shown) -> Layer {
+        let mode = shown.mode.unwrap_or(Mode::Dark);
+        let mut out = self.for_mode(mode);
+        out.when.clear();
+        for w in self.when.iter().filter(|w| w.holds(shown)) {
+            let mut l = w.layer.for_mode(mode);
+            l.when.clear();
+            out = out.with(&l);
+        }
+        out
+    }
+
+    /// The assets the layer shows, as bytes, for the backend.
+    pub fn theme_assets(&self) -> ThemeAssets {
+        let get = |path: &String| self.assets.get(path).cloned();
+        ThemeAssets {
+            background: self.background.clone().flatten().map(|b| BackgroundImage {
+                image: get(&b.image),
+                name: b.image,
+                under: b.under,
+                fit: b.fit,
+                blur: b.blur,
+                dim: b.dim,
+                opacity: b.opacity,
+            }),
+            icons: self
+                .icons
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), get(v)?)))
+                .collect(),
+            sounds: self
+                .sounds
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), get(v)?)))
+                .collect(),
+        }
     }
 
     /// What shows while the client shows a theme of `mode`: the mode's
@@ -237,6 +345,9 @@ struct RawTheme {
     default_variant: Option<String>,
     #[serde(default)]
     updates: Option<UpdateSource>,
+    /// The theme's files, base64, by path.
+    #[serde(default)]
+    assets: BTreeMap<String, String>,
     #[serde(flatten)]
     values: RawValues,
     /// Anything else: format 2's keys for later versions ([`LATER`]), or a
@@ -277,6 +388,67 @@ struct RawValues {
     /// Values for the client's light theme only.
     #[serde(default)]
     light: Option<Box<RawValues>>,
+    /// Families and their files, and `roles`: font token -> family.
+    #[serde(default)]
+    fonts: Option<BTreeMap<String, Json>>,
+    /// `null` takes a lower layer's out.
+    #[serde(default, deserialize_with = "some_or_null")]
+    background: Option<Option<RawBackground>>,
+    #[serde(default)]
+    icons: BTreeMap<String, String>,
+    #[serde(default)]
+    sounds: BTreeMap<String, String>,
+    #[serde(default)]
+    when: Vec<RawWhen>,
+    #[serde(default)]
+    radius_scale: Option<f32>,
+}
+
+/// A present key as `Some`, `null` included.
+fn some_or_null<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct RawBackground {
+    image: String,
+    #[serde(default)]
+    under: Under,
+    #[serde(default)]
+    fit: Fit,
+    #[serde(default)]
+    blur: f32,
+    #[serde(default)]
+    dim: f32,
+    #[serde(default = "one")]
+    opacity: f32,
+    /// Later versions draw a video; its poster is the image.
+    #[serde(default)]
+    video: Option<String>,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct RawWhen {
+    #[serde(default)]
+    client_theme: Option<Mode>,
+    #[serde(default)]
+    guild: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(flatten)]
+    values: RawValues,
+    #[serde(flatten)]
+    later: BTreeMap<String, Json>,
 }
 
 /// What `theming.set-layer` takes: a theme's values without its header.
@@ -365,7 +537,14 @@ pub fn parse(bytes: &[u8]) -> Result<Theme> {
     let catalog = catalog();
     let mut warnings = Vec::new();
     later_keys("", &raw.later, v2, &mut warnings)?;
-    let base = values("", &raw.values, v2, true, &catalog, &mut warnings)?;
+    let assets = Arc::new(decode_assets(&raw.assets, v2)?);
+    let cx = Cx {
+        v2,
+        catalog: &catalog,
+        assets: Some(&assets),
+    };
+    let mut base = values("", &raw.values, &cx, true, &mut warnings)?;
+    base.assets = assets.clone();
 
     if raw.variants.len() > MAX_VARIANTS {
         bail!(
@@ -394,7 +573,8 @@ pub fn parse(bytes: &[u8]) -> Result<Theme> {
         }
         let at = format!("variants[{}].", v.name);
         later_keys(&at, &v.later, v2, &mut warnings)?;
-        let layer = values(&at, &v.values, v2, true, &catalog, &mut warnings)?;
+        let mut layer = values(&at, &v.values, &cx, true, &mut warnings)?;
+        layer.assets = assets.clone();
         variants.push(Variant {
             name: v.name.clone(),
             label,
@@ -433,9 +613,9 @@ pub fn parse(bytes: &[u8]) -> Result<Theme> {
 /// Read the values `theming.set-layer` takes: `tokens`, `tint`, `surfaces`
 /// and `styles`, as in a theme file. Returns the layer and its warnings.
 pub fn parse_layer(json: &str) -> Result<(Layer, Vec<String>)> {
-    if json.len() > MAX_BYTES {
+    if json.len() > MAX_LAYER_BYTES {
         bail!(
-            "the layer is {} bytes; the limit is {MAX_BYTES}",
+            "the layer is {} bytes; the limit is {MAX_LAYER_BYTES}",
             json.len()
         );
     }
@@ -444,8 +624,126 @@ pub fn parse_layer(json: &str) -> Result<(Layer, Vec<String>)> {
     if let Some(key) = raw.later.keys().next() {
         bail!("invalid layer: unknown field `{key}`");
     }
-    let out = values("", &raw.values, true, true, &catalog(), &mut warnings)?;
+    let catalog = catalog();
+    let cx = Cx {
+        v2: true,
+        catalog: &catalog,
+        assets: None,
+    };
+    let out = values("", &raw.values, &cx, true, &mut warnings)?;
     Ok((out, warnings))
+}
+
+/// What reading a theme's values needs besides them.
+struct Cx<'a> {
+    v2: bool,
+    catalog: &'a BTreeMap<String, TokenInfo>,
+    /// The theme's files. A plugin's layer has none.
+    assets: Option<&'a BTreeMap<String, Asset>>,
+}
+
+impl Cx<'_> {
+    fn asset(&self, at: &str, path: &str) -> Result<String> {
+        match self.assets {
+            None => bail!("{at}: a layer has no files; a plugin registers its own"),
+            Some(a) if a.contains_key(path) => Ok(path.to_string()),
+            Some(_) => bail!("{at}: the theme has no file `{path}` in its `assets`"),
+        }
+    }
+}
+
+fn decode_assets(raw: &BTreeMap<String, String>, v2: bool) -> Result<BTreeMap<String, Asset>> {
+    use base64::Engine as _;
+    if !raw.is_empty() && !v2 {
+        bail!("assets: write `\"rekindle-theme\": 2` to use it");
+    }
+    raw.iter()
+        .map(|(path, b64)| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .with_context(|| format!("assets.{path} isn't base64"))?;
+            if bytes.len() > MAX_ASSET_BYTES {
+                bail!(
+                    "assets.{path} is {} bytes; the limit is {MAX_ASSET_BYTES}",
+                    bytes.len()
+                );
+            }
+            Ok((path.clone(), Arc::from(bytes)))
+        })
+        .collect()
+}
+
+/// A theme file with each file it names, read from beside it by `read`,
+/// put into its `assets`. For a theme the user keeps as a folder.
+pub fn with_files(bytes: &[u8], read: impl Fn(&str) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
+    let mut v: Json = if crate::theme_css::is_css(bytes) {
+        crate::theme_css::compile(std::str::from_utf8(bytes)?)?
+    } else {
+        serde_json::from_slice(bytes)?
+    };
+    let mut paths = BTreeSet::new();
+    collect_paths(&v, &mut paths);
+    let assets = v
+        .as_object_mut()
+        .context("a theme file is an object")?
+        .entry("assets")
+        .or_insert_with(|| Json::Object(serde_json::Map::new()));
+    if let Some(map) = assets.as_object_mut() {
+        for p in paths {
+            if map.contains_key(&p) {
+                continue;
+            }
+            if let Some(b) = read(&p) {
+                map.insert(
+                    p,
+                    Json::String(base64::engine::general_purpose::STANDARD.encode(b)),
+                );
+            }
+        }
+    }
+    Ok(serde_json::to_vec(&v)?)
+}
+
+/// The asset paths a theme's values name: font files, the background
+/// image, icons and sounds, at any level.
+fn collect_paths(v: &Json, out: &mut BTreeSet<String>) {
+    let Some(o) = v.as_object() else { return };
+    if let Some(Json::Object(fonts)) = o.get("fonts") {
+        for (k, files) in fonts {
+            if k == "roles" {
+                continue;
+            }
+            for f in files.as_array().into_iter().flatten() {
+                if let Some(f) = f.as_str() {
+                    out.insert(f.to_string());
+                }
+            }
+        }
+    }
+    if let Some(img) = o
+        .get("background")
+        .and_then(|b| b.get("image"))
+        .and_then(Json::as_str)
+    {
+        out.insert(img.to_string());
+    }
+    for key in ["icons", "sounds"] {
+        if let Some(Json::Object(m)) = o.get(key) {
+            out.extend(m.values().filter_map(Json::as_str).map(str::to_string));
+        }
+    }
+    for key in ["dark", "light"] {
+        if let Some(sub) = o.get(key) {
+            collect_paths(sub, out);
+        }
+    }
+    for list in ["variants", "when"] {
+        for sub in o.get(list).and_then(Json::as_array).into_iter().flatten() {
+            collect_paths(sub, out);
+        }
+    }
 }
 
 /// A [`Layer`] from `raw`: its palette, then its tokens over it, its tint,
@@ -454,11 +752,22 @@ pub fn parse_layer(json: &str) -> Result<(Layer, Vec<String>)> {
 fn values(
     at: &str,
     raw: &RawValues,
-    v2: bool,
+    cx: &Cx<'_>,
     modes: bool,
-    catalog: &BTreeMap<String, TokenInfo>,
     warnings: &mut Vec<String>,
 ) -> Result<Layer> {
+    let (v2, catalog) = (cx.v2, cx.catalog);
+    let later = raw.radius_scale.is_some()
+        || raw.fonts.is_some()
+        || raw.background.is_some()
+        || !raw.icons.is_empty()
+        || !raw.sounds.is_empty()
+        || !raw.when.is_empty();
+    if later && !v2 {
+        bail!(
+            "{at}fonts, background, icons, sounds and when: write `\"rekindle-theme\": 2` to use them"
+        );
+    }
     let mut out = layer(
         at,
         &raw.tokens,
@@ -492,15 +801,126 @@ fn values(
         if raw_mode.tint.is_some() || !raw_mode.surfaces.is_empty() {
             bail!("{at}{name}: takes `tokens`, `palette` and `styles` only");
         }
-        let layer = values(
-            &format!("{at}{name}."),
-            raw_mode,
-            v2,
-            false,
-            catalog,
-            warnings,
-        )?;
+        let layer = values(&format!("{at}{name}."), raw_mode, cx, false, warnings)?;
         out.modes.insert(mode, layer);
+    }
+    if let Some(fonts) = &raw.fonts {
+        for (key, v) in fonts {
+            let here = format!("{at}fonts.{key}");
+            match key.as_str() {
+                "roles" => {
+                    let roles = v
+                        .as_object()
+                        .with_context(|| format!("{here} must map font tokens to families"))?;
+                    for (token, family) in roles {
+                        let family = family
+                            .as_str()
+                            .with_context(|| format!("{here}.{token} must be a family name"))?;
+                        let canonical = tokens::canonical(token);
+                        match catalog.get(canonical) {
+                            Some(info) if info.kind == TokenKind::Font => {
+                                out.tokens.insert(
+                                    canonical.to_string(),
+                                    ThemeValue::Font(family.to_string()),
+                                );
+                            }
+                            _ => bail!(
+                                "{here}.{token} isn't a font token (font-primary, font-headline, font-code)"
+                            ),
+                        }
+                    }
+                }
+                "scale" | "letter-spacing" | "line-height" => warnings.push(format!(
+                    "{here}: this version of rekindle doesn't draw it yet; it is skipped"
+                )),
+                family => {
+                    let files = v
+                        .as_array()
+                        .with_context(|| format!("{here} must list the family's files"))?;
+                    let mut paths = Vec::new();
+                    for f in files {
+                        let f = f
+                            .as_str()
+                            .with_context(|| format!("{here} must list file paths"))?;
+                        paths.push(cx.asset(&here, f)?);
+                    }
+                    out.fonts.insert(family.to_string(), paths);
+                }
+            }
+        }
+    }
+    if let Some(bg) = &raw.background {
+        out.background = Some(match bg {
+            None => None,
+            Some(b) => {
+                let here = format!("{at}background");
+                let unit = |x: f32, what: &str| -> Result<f32> {
+                    if (0.0..=1.0).contains(&x) {
+                        Ok(x)
+                    } else {
+                        bail!("{here}.{what} must be between 0 and 1, not {x}")
+                    }
+                };
+                if !(0.0..=64.0).contains(&b.blur) {
+                    bail!("{here}.blur must be between 0 and 64, not {}", b.blur);
+                }
+                if b.video.is_some() {
+                    warnings.push(format!(
+                        "{here}.video: this version of rekindle draws the image only"
+                    ));
+                }
+                Some(Background {
+                    image: cx.asset(&here, &b.image)?,
+                    under: b.under,
+                    fit: b.fit,
+                    blur: b.blur,
+                    dim: unit(b.dim, "dim")?,
+                    opacity: unit(b.opacity, "opacity")?,
+                })
+            }
+        });
+    }
+    if let Some(x) = raw.radius_scale {
+        if !(0.0..=2.5).contains(&x) {
+            bail!("{at}radius-scale must be between 0 and 2.5, not {x}");
+        }
+        out.radius_scale = Some(x);
+    }
+    for (name, path) in &raw.icons {
+        out.icons
+            .insert(name.clone(), cx.asset(&format!("{at}icons.{name}"), path)?);
+    }
+    for (name, path) in &raw.sounds {
+        out.sounds
+            .insert(name.clone(), cx.asset(&format!("{at}sounds.{name}"), path)?);
+    }
+    for (i, w) in raw.when.iter().enumerate() {
+        let here = format!("{at}when[{i}].");
+        if !modes {
+            bail!("{here}: `when` can't be nested");
+        }
+        let id = |v: &Option<String>, what: &str| -> Result<Option<u64>> {
+            v.as_deref()
+                .map(|s| {
+                    s.parse::<u64>()
+                        .with_context(|| format!("{here}{what} must be an id, as a string"))
+                })
+                .transpose()
+        };
+        if let Some(key) = w.later.keys().next() {
+            bail!("{here}: unknown field `{key}`");
+        }
+        let (guild, channel) = (id(&w.guild, "guild")?, id(&w.channel, "channel")?);
+        if w.client_theme.is_none() && guild.is_none() && channel.is_none() {
+            bail!("{here}: names no condition (`client-theme`, `guild` or `channel`)");
+        }
+        let layer = values(&here, &w.values, cx, false, warnings)?;
+        out.when.push(When {
+            mode: w.client_theme,
+            guild,
+            channel,
+            layer,
+        });
     }
     Ok(out)
 }
@@ -867,8 +1287,12 @@ pub struct Applied {
     pub tint: bool,
     pub surfaces: BTreeSet<String>,
     pub styles: bool,
+    /// The font families registered.
+    pub fonts: BTreeSet<String>,
+    pub assets: bool,
+    pub radius_scale: bool,
     /// What the client draws approximately or not at all of the style
-    /// rules, a line each, for the theme's settings page.
+    /// rules and assets, a line each, for the theme's settings page.
     pub approximated: Vec<String>,
 }
 
@@ -883,7 +1307,15 @@ pub fn apply(
 ) -> (Applied, Vec<String>) {
     let mut now = Applied::default();
     let mut missing = Vec::new();
-    let want = &want.for_mode(backend.client_mode().unwrap_or(Mode::Dark));
+    let shown = {
+        let sel = backend.selection();
+        Shown {
+            mode: backend.client_mode(),
+            guild: sel.guild,
+            channel: sel.channel,
+        }
+    };
+    let want = &want.for_shown(shown);
 
     for t in prev.tokens.iter().filter(|t| !want.tokens.contains_key(*t)) {
         backend.reset_value(plugin, t);
@@ -939,6 +1371,58 @@ pub fn apply(
         match backend.set_styles(plugin, rules) {
             Ok(()) => now.styles = any,
             Err(_) if any => missing.push("this client can't draw style rules".into()),
+            Err(_) => {}
+        }
+    }
+    let platform = backend.style_platform();
+    let assets = want.theme_assets();
+    let used = [
+        (AssetKind::Background, assets.background.is_some()),
+        (AssetKind::Fonts, !want.fonts.is_empty()),
+        (AssetKind::Icons, !assets.icons.is_empty()),
+        (AssetKind::Sounds, !assets.sounds.is_empty()),
+    ];
+    for (kind, used) in used {
+        let (level, why) = asset_support(platform, kind);
+        if used && level != Support::Full && !why.is_empty() {
+            now.approximated.push(why.to_string());
+        }
+    }
+    now.fonts.clone_from(&prev.fonts);
+    for (family, files) in &want.fonts {
+        if now.fonts.contains(family) {
+            continue;
+        }
+        for f in files {
+            if let Some(bytes) = want.assets.get(f)
+                && let Err(e) = backend.register_font(plugin, family, bytes.to_vec())
+            {
+                missing.push(format!("the font `{family}` wasn't registered: {e}"));
+            }
+        }
+        now.fonts.insert(family.clone());
+    }
+    if want.radius_scale.is_some() {
+        let (level, why) = style::radius_scale_support(platform);
+        if level != Support::Full {
+            now.approximated.push(why.to_string());
+        }
+    }
+    if want.radius_scale.is_some() || prev.radius_scale {
+        let scale = want.radius_scale;
+        match backend.ui_update(plugin, UiOp::SetRadiusScale { scale }) {
+            Ok(()) => now.radius_scale = scale.is_some(),
+            Err(_) if scale.is_some() => {
+                missing.push("this client can't scale corner radii".into());
+            }
+            Err(_) => {}
+        }
+    }
+    if !assets.is_empty() || prev.assets {
+        let any = !assets.is_empty();
+        match backend.ui_update(plugin, UiOp::SetThemeAssets { assets }) {
+            Ok(()) => now.assets = any,
+            Err(_) if any => missing.push("this client can't show a theme's files".into()),
             Err(_) => {}
         }
     }
@@ -1134,16 +1618,16 @@ mod tests {
     fn format_2_adds_styles_and_reads_format_1() {
         let t = parse(&file2(
             r#", "styles": [{"select": "channel-list", "radius": 12, "opacity": 0.9}],
-                 "fonts": {}, "variants": [{"name": "a", "styles": [{"select": "member-list", "hidden": true}], "background": null}]"#,
+                 "effects": [], "variants": [{"name": "a", "styles": [{"select": "member-list", "hidden": true}], "emoji": {}}]"#,
         ))
         .unwrap();
         assert_eq!(t.base.styles.len(), 1);
-        // The fonts and the variant's background are for later versions.
+        // Effects and the variant's emoji are for later versions.
         assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
         assert_eq!(t.resolved(None).styles.len(), 2);
         // Format 1 has none of it.
         assert!(err(r#", "styles": []"#).contains("\"rekindle-theme\": 2"));
-        assert!(err(r#", "fonts": {}"#).contains("\"rekindle-theme\": 2"));
+        assert!(err(r#", "effects": []"#).contains("\"rekindle-theme\": 2"));
         assert!(
             format!("{:#}", parse(&file2(r#", "fontz": {}"#)).unwrap_err())
                 .contains("unknown field `fontz`")
@@ -1240,6 +1724,78 @@ mod tests {
             )
             .contains("nested")
         );
+    }
+
+    #[test]
+    fn assets_when_layers_and_folders() {
+        // A 1x1 PNG's first bytes are enough: assets aren't decoded here.
+        let png = "iVBORw0KGgo=";
+        let svg = "PHN2Zy8+";
+        let t = parse(&file2(&format!(
+            r##", "assets": {{"bg.png": "{png}", "gear.svg": "{svg}", "Inter.ttf": "AAEAAA=="}},
+                 "fonts": {{"Inter": ["Inter.ttf"], "roles": {{"font-primary": "Inter"}}}},
+                 "background": {{"image": "bg.png", "under": "chat", "blur": 6, "dim": 0.3}},
+                 "icons": {{"Settings": "gear.svg"}},
+                 "when": [{{"guild": "42", "tokens": {{"background-brand": "#ff0000"}}}},
+                          {{"client-theme": "light", "background": null}}]"##
+        )))
+        .unwrap();
+        let l = t.resolved(None);
+        assert_eq!(l.fonts["Inter"], ["Inter.ttf"]);
+        assert_eq!(l.tokens["font-primary"], ThemeValue::Font("Inter".into()));
+        let assets = l.theme_assets();
+        assert_eq!(
+            assets.background.as_ref().map(|b| b.under),
+            Some(Under::Chat)
+        );
+        assert!(assets.icons.contains_key("Settings"));
+        let in_guild = l.for_shown(Shown {
+            guild: Some(42),
+            ..Shown::default()
+        });
+        assert_eq!(
+            in_guild.tokens["background-brand"],
+            ThemeValue::Color(Color::hex(0xff0000))
+        );
+        let light = l.for_shown(Shown {
+            mode: Some(Mode::Light),
+            ..Shown::default()
+        });
+        assert!(light.theme_assets().background.is_none());
+        assert!(
+            !l.for_shown(Shown::default())
+                .tokens
+                .contains_key("background-brand")
+        );
+
+        let missing = format!(
+            "{:#}",
+            parse(&file2(r#", "icons": {"Settings": "nope.svg"}"#)).unwrap_err()
+        );
+        assert!(missing.contains("no file `nope.svg`"), "{missing}");
+        assert!(parse_layer(r#"{"icons": {"Settings": "x.svg"}}"#).is_err());
+        assert!(err(r#", "icons": {"Settings": "x.svg"}"#).contains("rekindle-theme"));
+
+        // A theme kept as a folder: its files are read from beside it.
+        let folder = with_files(&file2(r#", "icons": {"Settings": "gear.svg"}"#), |p| {
+            (p == "gear.svg").then(|| b"<svg/>".to_vec())
+        })
+        .unwrap();
+        let t = parse(&folder).unwrap();
+        assert_eq!(
+            &*t.resolved(None).theme_assets().icons["Settings"],
+            b"<svg/>"
+        );
+
+        let mut b = MockBackend::new();
+        let (applied, _) = apply(
+            &mut b,
+            "dev.test.theme",
+            &t.resolved(None),
+            &Applied::default(),
+        );
+        assert!(applied.assets);
+        assert_eq!(b.theme_assets().len(), 1);
     }
 
     #[test]

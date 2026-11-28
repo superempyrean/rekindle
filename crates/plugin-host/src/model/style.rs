@@ -149,6 +149,9 @@ pub struct StyleProps {
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// The colour of the surface's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
 }
 
 impl StyleProps {
@@ -177,6 +180,9 @@ impl StyleProps {
         if self.hidden {
             out.push(Property::Hidden);
         }
+        if self.color.is_some() {
+            out.push(Property::Color);
+        }
         out
     }
 
@@ -188,6 +194,7 @@ impl StyleProps {
             Property::Shadow => self.shadow = None,
             Property::Opacity => self.opacity = None,
             Property::Hidden => self.hidden = false,
+            Property::Color => self.color = None,
         }
     }
 
@@ -200,6 +207,7 @@ impl StyleProps {
             Property::Shadow => self.shadow = other.shadow,
             Property::Opacity => self.opacity = other.opacity,
             Property::Hidden => self.hidden = other.hidden,
+            Property::Color => self.color = other.color,
         }
     }
 }
@@ -224,16 +232,18 @@ pub enum Property {
     Shadow,
     Opacity,
     Hidden,
+    Color,
 }
 
 impl Property {
-    pub const ALL: [Property; 6] = [
+    pub const ALL: [Property; 7] = [
         Property::Background,
         Property::Border,
         Property::Radius,
         Property::Shadow,
         Property::Opacity,
         Property::Hidden,
+        Property::Color,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -244,6 +254,7 @@ impl Property {
             Property::Shadow => "shadow",
             Property::Opacity => "opacity",
             Property::Hidden => "hidden",
+            Property::Color => "color",
         }
     }
 }
@@ -352,7 +363,20 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
     }
 }
 
-/// The support table of `platform`: every property, then every state.
+/// What `platform` draws of a theme's `radius-scale`.
+pub fn radius_scale_support(platform: Option<Platform>) -> (Support, &'static str) {
+    match platform {
+        Some(Platform::Desktop | Platform::Preview) => (Support::Full, ""),
+        _ => (
+            Support::None,
+            "Corner radii keep the client's sizes on this device.",
+        ),
+    }
+}
+
+/// The support table of `platform`: every property, then every state, then
+/// every kind of asset (`asset:background` and the rest), then
+/// `radius-scale`.
 pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
     let props = Property::ALL.into_iter().map(|p| {
         let (level, fallback) = property_support(platform, p);
@@ -362,8 +386,18 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
         let (level, fallback) = state_support(platform, s);
         (format!("state:{}", s.as_str()), level, fallback)
     });
+    let assets = super::assets::AssetKind::ALL.into_iter().map(|k| {
+        let (level, fallback) = super::assets::asset_support(platform, k);
+        (format!("asset:{}", k.as_str()), level, fallback)
+    });
+    let scale = std::iter::once({
+        let (level, fallback) = radius_scale_support(platform);
+        ("radius-scale".to_string(), level, fallback)
+    });
     props
         .chain(states)
+        .chain(assets)
+        .chain(scale)
         .map(|(property, level, fallback)| PropertySupport {
             property,
             level,
@@ -545,6 +579,7 @@ fn props(
                     .as_bool()
                     .ok_or_else(|| format!("{here} must be true or false"))?;
             }
+            "color" => p.color = Some(color(&here, Some(v))?),
             k if LATER.contains(&k) => warnings.push(format!(
                 "{here}: this version of rekindle doesn't draw `{k}`; it is skipped"
             )),
@@ -690,7 +725,7 @@ mod tests {
     #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 10);
+        assert_eq!(t.len(), 16);
         let shadow = t.iter().find(|s| s.property == "shadow").unwrap();
         assert_eq!(shadow.level, Support::Approximate);
         assert!(!shadow.fallback.is_empty());

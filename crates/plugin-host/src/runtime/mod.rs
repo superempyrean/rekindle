@@ -319,8 +319,9 @@ pub struct Runtime {
     /// called in and click bindings are tried in.
     plugins: Vec<Loaded>,
     themes: Vec<LoadedTheme>,
-    /// The client's mode the themes and layers were last applied for.
-    mode: Option<crate::model::style::Mode>,
+    /// What the client showed when the themes and layers were last applied:
+    /// its mode, guild and channel.
+    shown: crate::theme::Shown,
     /// The logged-in account (storage namespaces are per account).
     account: Option<u64>,
 }
@@ -351,7 +352,7 @@ impl Runtime {
             settings: HashMap::new(),
             plugins: Vec::new(),
             themes: Vec::new(),
-            mode: None,
+            shown: crate::theme::Shown::default(),
             account: None,
             last_load: LoadTimes::default(),
             compiled,
@@ -414,21 +415,38 @@ impl Runtime {
         features_of(&*self.backend.lock().unwrap())
     }
 
-    /// Apply every theme and plugin layer again if the client went from a
-    /// dark theme to the light one or back, so their `dark` and `light`
-    /// values follow. Call it as often as the platform polls.
+    /// Apply themes and plugin layers again when what the client shows
+    /// changed: every one when it went from a dark theme to the light one
+    /// or back, so their `dark` and `light` values follow, and the ones
+    /// with `when` layers when the guild or channel changed. Call it as
+    /// often as the platform polls.
     pub fn follow_client_mode(&mut self) {
-        let now = self.backend.lock().unwrap().client_mode();
-        if now == self.mode {
+        let now = {
+            let b = self.backend.lock().unwrap();
+            let sel = b.selection();
+            crate::theme::Shown {
+                mode: b.client_mode(),
+                guild: sel.guild,
+                channel: sel.channel,
+            }
+        };
+        if now == self.shown {
             return;
         }
-        self.mode = now;
+        let all = now.mode != self.shown.mode;
+        self.shown = now;
         for idx in 0..self.themes.len() {
-            self.apply_theme(idx);
+            let t = &self.themes[idx].theme;
+            if all || !t.base.when.is_empty() || t.variants.iter().any(|v| !v.layer.when.is_empty())
+            {
+                self.apply_theme(idx);
+            }
         }
         for p in &mut self.plugins {
             let state = p.store.data_mut();
-            if state.layer_want == crate::theme::Layer::default() {
+            if state.layer_want == crate::theme::Layer::default()
+                || (!all && state.layer_want.when.is_empty())
+            {
                 continue;
             }
             let (applied, _) = crate::theme::apply(

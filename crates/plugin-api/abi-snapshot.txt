@@ -298,6 +298,17 @@ surface channel.header
 surface voice-panel
 surface activity-panel
 surface nitro-upsell
+surface message
+surface message.author
+surface message.timestamp
+surface message.content
+surface message.reply-bar
+surface message.attachments
+surface message.reactions
+surface channel.name
+surface channel.unread
+surface member.name
+surface member.status
 component text variants=[body,muted,heading,subheading,code,danger] props=[lines] events=[]
 component span variants=[] props=[bold,code,color,italic,token] events=[press]
 component button variants=[secondary,primary,danger,ghost,pill,icon] props=[active,disabled,icon,label,tooltip] events=[press]

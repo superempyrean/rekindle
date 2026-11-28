@@ -172,7 +172,7 @@ pub struct Background {
 }
 
 /// The named layout surfaces a plugin may hide or restyle.
-pub const SURFACES: [&str; 16] = [
+pub const SURFACES: [&str; 27] = [
     "guild-list",
     "channel-list",
     "member-list",
@@ -189,6 +189,19 @@ pub const SURFACES: [&str; 16] = [
     "voice-panel",
     "activity-panel",
     "nitro-upsell",
+    // The parts of a message, a channel-list row and a member-list row,
+    // each one on every row.
+    "message",
+    "message.author",
+    "message.timestamp",
+    "message.content",
+    "message.reply-bar",
+    "message.attachments",
+    "message.reactions",
+    "channel.name",
+    "channel.unread",
+    "member.name",
+    "member.status",
 ];
 
 /// The client strings a plugin may replace (`theming.set-string`), by
@@ -292,6 +305,16 @@ pub enum UiOp {
     /// platform draws (`style::for_platform`).
     SetStyles {
         rules: Vec<super::StyleRule>,
+    },
+    /// A theme's background image, icons and sounds, replacing the last
+    /// set (empty takes them out).
+    SetThemeAssets {
+        assets: super::assets::ThemeAssets,
+    },
+    /// Every corner radius the client draws, times `scale`; `None` takes
+    /// the plugin's scale out.
+    SetRadiusScale {
+        scale: Option<f32>,
     },
     SetBackground {
         background: Option<Background>,

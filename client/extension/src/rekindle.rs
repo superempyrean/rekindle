@@ -388,7 +388,11 @@ impl Rekindle {
         }
         let mut changed = false;
         for (path, modified) in now {
-            if self.theme_files.get(&path).is_some_and(|(m, _)| *m == modified) {
+            if self
+                .theme_files
+                .get(&path)
+                .is_some_and(|(m, _)| *m == modified)
+            {
                 continue;
             }
             let previous = self.theme_files.get(&path).and_then(|(_, id)| id.clone());
@@ -396,7 +400,10 @@ impl Rekindle {
                 if path == quick {
                     theme::quick_theme(&String::from_utf8_lossy(&b)).unwrap_or_default()
                 } else {
-                    b
+                    // The files it names are read from beside it.
+                    let dir = path.parent().map(std::path::Path::to_path_buf);
+                    theme::with_files(&b, |p| std::fs::read(dir.as_ref()?.join(p)).ok())
+                        .unwrap_or(b)
                 }
             });
             let id = match bytes {
@@ -408,12 +415,22 @@ impl Rekindle {
                 }
                 Ok(b) => match self.runtime.reload(&b, Trust::ThirdParty) {
                     Ok(id) => {
-                        let verb = if previous.is_some() { "reloaded" } else { "loaded" };
-                        self.host_log(&id, LogLevel::Info, &format!("{verb} from {}", path.display()));
+                        let verb = if previous.is_some() {
+                            "reloaded"
+                        } else {
+                            "loaded"
+                        };
+                        self.host_log(
+                            &id,
+                            LogLevel::Info,
+                            &format!("{verb} from {}", path.display()),
+                        );
                         Some(id)
                     }
                     Err(e) => {
-                        let who = previous.clone().unwrap_or_else(|| path.display().to_string());
+                        let who = previous
+                            .clone()
+                            .unwrap_or_else(|| path.display().to_string());
                         self.host_log(&who, LogLevel::Error, &format!("not loaded: {e:#}"));
                         previous
                     }

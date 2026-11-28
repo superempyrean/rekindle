@@ -54,6 +54,16 @@ impl MockBackend {
         self.bump();
     }
 
+    /// The corner radius scale that applies: the one set last.
+    pub fn radius_scale(&self) -> Option<f32> {
+        self.radius_scales.last().map(|(_, s)| *s)
+    }
+
+    /// Every theme's assets, as (plugin, assets), the first set first.
+    pub fn theme_assets(&self) -> &[(String, crate::model::assets::ThemeAssets)] {
+        &self.theme_assets
+    }
+
     /// Every plugin's style rules, as (plugin, rules), the first set first.
     pub fn style_rules(&self) -> &[(String, Vec<crate::model::StyleRule>)] {
         &self.style_rules

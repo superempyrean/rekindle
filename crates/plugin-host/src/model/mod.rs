@@ -5,6 +5,7 @@
 //! generated bindings, so they don't depend on wasmtime's codegen.
 
 mod actions;
+pub mod assets;
 mod color;
 pub mod components;
 mod elements;

@@ -92,7 +92,9 @@ pub fn compile(text: &str) -> Result<Json> {
                     bail!("{at}: `{k}` isn't a custom property (write `--{k}`)");
                 };
                 let v = resolve(v, scope, &vars).with_context(|| format!("{at} {k}"))?;
-                if let Some(colour) = name.strip_prefix("palette-") {
+                if name == "radius-scale" {
+                    out.insert("radius-scale".into(), token_value(&v));
+                } else if let Some(colour) = name.strip_prefix("palette-") {
                     entry(out, "palette").insert(colour.into(), json!(v));
                 } else if crate::theme::is_token(name) {
                     entry(out, "tokens").insert(name.into(), token_value(&v));
@@ -312,6 +314,7 @@ fn property(k: &str, v: &str) -> Result<(&'static str, Json)> {
             ("shadow", json!([at(0), at(1), at(2), at(3), color]))
         }
         "opacity" => ("opacity", num(v)?),
+        "color" => ("color", json!(v)),
         "display" if v == "none" => ("hidden", json!(true)),
         _ => bail!("rekindle doesn't draw `{k}: {v}`"),
     })
@@ -388,7 +391,7 @@ nitro-upsell { display: none; }
     fn mistakes_are_errors() {
         let head = "/* @id dev.test.x\n@name X\n@version 1 */\n";
         let err = |body: &str| format!("{:#}", compile(&format!("{head}{body}")).unwrap_err());
-        assert!(err("channel-list { color: red; }").contains("doesn't draw"));
+        assert!(err("channel-list { filter: blur(2px); }").contains("doesn't draw"));
         assert!(err("channel-list > x { opacity: 1; }").contains("one surface"));
         assert!(err("channel-list { background: var(--nope); }").contains("isn't declared"));
         assert!(err(":root { radius-md: 4; }").contains("custom property"));

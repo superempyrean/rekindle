@@ -113,6 +113,10 @@ pub struct MockBackend {
     surface_styles: BTreeMap<String, Vec<(String, SurfaceStyle)>>,
     /// Each plugin's style rules, in the order the plugins set them.
     style_rules: Vec<(String, Vec<crate::model::StyleRule>)>,
+    /// Each theme's assets, in the order they were set.
+    theme_assets: Vec<(String, crate::model::assets::ThemeAssets)>,
+    /// Each plugin's corner radius scale, the last set last.
+    pub(crate) radius_scales: Vec<(String, f32)>,
     /// What `client_mode` answers ([`MockBackend::set_client_mode`]).
     pub(crate) client_mode: Option<crate::model::style::Mode>,
     /// The client's elements by name, none until a test names some.
@@ -201,6 +205,8 @@ impl MockBackend {
             trees: BTreeMap::new(),
             surface_styles: BTreeMap::new(),
             style_rules: Vec::new(),
+            theme_assets: Vec::new(),
+            radius_scales: Vec::new(),
             client_mode: None,
             elements: crate::model::NamedElements::default(),
             notifications: Vec::new(),
@@ -636,6 +642,8 @@ impl ClientBackend for MockBackend {
     fn plugin_unloaded(&mut self, plugin: &str) {
         self.elements.plugin_unloaded(plugin);
         self.style_rules.retain(|(p, _)| p != plugin);
+        self.theme_assets.retain(|(p, _)| p != plugin);
+        self.radius_scales.retain(|(p, _)| p != plugin);
         self.slot_items.retain(|(p, _, _)| p != plugin);
         self.profile_sections.retain(|(p, _, _), _| p != plugin);
         self.modals.retain(|(p, _)| p != plugin);
@@ -1284,6 +1292,18 @@ impl ClientBackend for MockBackend {
                     stack.retain(|(q, _)| q != plugin);
                 }
                 self.surface_styles.retain(|_, s| !s.is_empty());
+            }
+            UiOp::SetRadiusScale { scale } => {
+                self.radius_scales.retain(|(q, _)| q != plugin);
+                if let Some(s) = scale {
+                    self.radius_scales.push((p, s));
+                }
+            }
+            UiOp::SetThemeAssets { assets } => {
+                self.theme_assets.retain(|(q, _)| q != plugin);
+                if !assets.is_empty() {
+                    self.theme_assets.push((p, assets));
+                }
             }
             UiOp::SetStyles { rules } => {
                 self.style_rules.retain(|(q, _)| q != plugin);

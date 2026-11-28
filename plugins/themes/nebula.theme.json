@@ -3,8 +3,14 @@
   "id": "dev.rekindle.nebula",
   "name": "Nebula",
   "version": "1.0.0",
-  "description": "Purple glass: gradient side bars with rounded corners, borders and shadows, a lighter title bar and no Nitro upsells. Dark and light.",
+  "description": "Purple glass: gradient side bars with rounded corners, borders and shadows, a lighter title bar no Nitro upsells and a star for the settings cog. Dark and light.",
   "authors": ["rekindle"],
+  "assets": {
+    "icons/star.svg": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xMiAybDIuOSA2LjYgNy4xLjYtNS40IDQuNyAxLjYgNy02LjItMy43LTYuMiAzLjcgMS42LTdMMiA5LjJsNy4xLS42eiIvPjwvc3ZnPg=="
+  },
+  "icons": { "Settings": "icons/star.svg" },
+  "radius-scale": 1.25,
+  "fonts": { "roles": { "font-headline": "Segoe UI" } },
   "palette": {
     "tertiary": "#0c0a14",
     "secondary": "#120f1d",
@@ -63,6 +69,8 @@
       "opacity": 0.92
     },
     { "select": "title-bar", "background": "#0c0a14" },
+    { "select": "message.timestamp", "color": "#b49cff" },
+    { "select": "message.author", "color": "#e9e2ff" },
     { "select": "nitro-upsell", "hidden": true },
     { "select": "chat.gift-button", "hidden": true }
   ]
