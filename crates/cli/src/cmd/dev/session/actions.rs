@@ -9,7 +9,7 @@ use rekindle_plugin_host::api::{
     Target, UserRef,
 };
 use rekindle_plugin_host::backend::sample_message;
-use rekindle_plugin_host::model::{Mods, UiEvent};
+use rekindle_plugin_host::model::{Mods, Selector, TreeEvent, TreeValue, UiEvent};
 use rekindle_plugin_host::runtime::Status;
 use rekindle_plugin_host::settings::SettingValue;
 use serde_json::{Value, json};
@@ -60,6 +60,24 @@ impl Session {
             Action::Decoration { plugin, kind, key } => self.click_decoration(&plugin, kind, key),
             Action::Profile { user } => self.open_profile(user),
             Action::ModalClose { plugin } => self.close_modal(&plugin),
+            Action::Press {
+                plugin,
+                selector,
+                mods,
+            } => self.tree_event(&plugin, &selector, "press", TreeValue::None, mods),
+            Action::Type {
+                plugin,
+                selector,
+                text,
+                submit,
+            } => {
+                let value = TreeValue::Text(text);
+                self.tree_event(&plugin, &selector, "input", value.clone(), Mods::default())?;
+                if submit {
+                    self.tree_event(&plugin, &selector, "submit", value, Mods::default())?;
+                }
+                Ok(())
+            }
             Action::SlotAvailability { slot, available } => {
                 self.set_slot_available(&slot, available);
                 Ok(())
@@ -272,15 +290,65 @@ impl Session {
 
     /// The user dismisses a plugin's modal; the plugin isn't called.
     fn close_modal(&mut self, plugin: &str) -> Result<(), ApiError> {
-        let mut b = self.backend.lock().unwrap();
-        if b.modal(plugin).is_none() {
+        let surface = {
+            let mut b = self.backend.lock().unwrap();
+            let Some(modal) = b.modal(plugin) else {
+                return Err(ApiError::new(
+                    404,
+                    format!("plugin `{plugin}` has no open modal"),
+                ));
+            };
+            let surface = modal.id.clone();
+            if b.tree(plugin, &surface).is_none() {
+                b.close_modal(plugin);
+                return Ok(());
+            }
+            surface
+        };
+        self.runtime
+            .close_root(plugin, &surface)
+            .map(|_| ())
+            .map_err(conflict)
+    }
+
+    /// An event on the node of `plugin`'s open roots that `selector`
+    /// matches, as the client would send it.
+    fn tree_event(
+        &mut self,
+        plugin: &str,
+        selector: &str,
+        kind: &str,
+        value: TreeValue,
+        mods: Mods,
+    ) -> Result<(), ApiError> {
+        self.require_active(plugin)?;
+        let sel = Selector::parse(selector).map_err(ApiError::bad)?;
+        let node = {
+            let b = self.backend.lock().unwrap();
+            b.trees(plugin)
+                .iter()
+                .find_map(|r| r.view.select(&sel).cloned())
+        };
+        let Some(node) = node else {
             return Err(ApiError::new(
                 404,
-                format!("plugin `{plugin}` has no open modal"),
+                format!("no node of plugin `{plugin}` matches `{selector}`"),
             ));
+        };
+        if !node.listens.iter().any(|l| l == kind) {
+            return Err(ApiError::bad(format!(
+                "`{selector}` ({}) doesn't listen for `{kind}`",
+                node.component
+            )));
         }
-        b.close_modal(plugin);
-        Ok(())
+        self.note(format!("{kind}: {plugin} / {selector}"));
+        let ev = TreeEvent {
+            node: node.node,
+            kind: kind.into(),
+            value,
+            mods,
+        };
+        self.runtime.tree_events(plugin, vec![ev]).map_err(conflict)
     }
 
     /// Pretend this client build does (or doesn't) have a slot's hook point.

@@ -15,7 +15,6 @@ type UiResult = wasmtime::Result<Result<(), wit::ui::UiError>>;
 const MAX_SLOT_ITEMS: usize = 25;
 const MAX_LABEL: usize = 48;
 const MAX_DECORATIONS: usize = 5000;
-const MAX_ACCESSORIES: usize = 200;
 const MAX_GHOSTS_PER_CHANNEL: usize = 500;
 const MAX_KEYBINDS: usize = 10;
 const MAX_SLASH_COMMANDS: usize = 25;
@@ -110,39 +109,6 @@ impl wit::ui::Host for PluginState {
             height: h,
         });
         Ok(Ok(()))
-    }
-
-    fn show_panel(&mut self, panel: wit::ui::Panel) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        let panel = convert::panel_from_wit(panel);
-        self.backend.lock().unwrap().show_panel(&self.id, panel);
-        Ok(())
-    }
-
-    fn remove_panel(&mut self, id: String) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        self.backend.lock().unwrap().remove_panel(&self.id, &id);
-        Ok(())
-    }
-
-    fn show_modal(&mut self, panel: wit::ui::Panel) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        let panel = convert::panel_from_wit(panel);
-        self.backend.lock().unwrap().show_modal(&self.id, panel);
-        Ok(())
-    }
-
-    fn close_modal(&mut self) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        self.backend.lock().unwrap().close_modal(&self.id);
-        Ok(())
-    }
-
-    fn set_settings_extra(&mut self, elements: Vec<wit::types::Element>) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        let elements = convert::elements_from_wit(elements);
-        let _ = self.ui_op(UiOp::SetSettingsExtra { elements });
-        Ok(())
     }
 
     fn register_command(&mut self, id: String, title: String) -> wasmtime::Result<()> {
@@ -284,30 +250,6 @@ impl wit::ui::Host for PluginState {
             return err(UiError::NotFound);
         }
         reply(self.ui_op(UiOp::SetActive { slot, id, active }))
-    }
-
-    fn set_profile_section(
-        &mut self,
-        section_id: String,
-        user: u64,
-        elements: Vec<wit::types::Element>,
-    ) -> wasmtime::Result<()> {
-        self.require(Capability::Ui)?;
-        if !self
-            .slot_items
-            .contains(&(model::SLOT_PROFILE_SECTION.to_string(), section_id.clone()))
-        {
-            self.warn(format!(
-                "set-profile-section for unknown section `{section_id}` ignored"
-            ));
-            return Ok(());
-        }
-        let elements = convert::elements_from_wit(elements);
-        self.backend
-            .lock()
-            .unwrap()
-            .set_profile_section(&self.id, &section_id, user, elements);
-        Ok(())
     }
 
     fn set_profile_art(&mut self, user: u64, art: Option<wit::ui::ProfileArt>) -> UiResult {
@@ -485,36 +427,6 @@ impl wit::ui::Host for PluginState {
         self.decorations.retain(|(k, _)| *k != kind);
         let _ = self.ui_op(UiOp::ClearDecorations { kind });
         Ok(())
-    }
-
-    fn set_message_accessory(
-        &mut self,
-        message: api::MessageRef,
-        elements: Option<Vec<wit::types::Element>>,
-    ) -> UiResult {
-        self.require(Capability::Ui)?;
-        let elements = elements.map(|e| {
-            convert::elements_from_wit(e)
-                .into_iter()
-                .take(64)
-                .collect::<Vec<_>>()
-        });
-        if elements.is_some()
-            && !self.accessories.contains(&message.id)
-            && self.accessories.len() >= MAX_ACCESSORIES
-        {
-            return err(UiError::Limit);
-        }
-        let set = elements.is_some();
-        let r = self.ui_op(UiOp::SetMessageAccessory { message, elements });
-        if r.is_ok() {
-            if set {
-                self.accessories.insert(message.id);
-            } else {
-                self.accessories.remove(&message.id);
-            }
-        }
-        reply(r)
     }
 
     fn set_ghost_message(&mut self, ghost: wit::ui::GhostMessage) -> UiResult {

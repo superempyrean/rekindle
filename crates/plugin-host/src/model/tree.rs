@@ -1085,8 +1085,8 @@ fn lower_into(v: &TreeView, out: &mut Vec<Element>) {
         }
         "image" => out.push(Element::Image {
             image: v.text_prop("asset"),
-            width: v.number_prop("width").max(0.0) as u32,
-            height: v.number_prop("height").max(0.0) as u32,
+            width: v.number_prop("width").clamp(0.0, 1024.0) as u32,
+            height: v.number_prop("height").clamp(0.0, 1024.0) as u32,
         }),
         "field" => out.push(Element::Field {
             key: label(),

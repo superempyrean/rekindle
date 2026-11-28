@@ -6,7 +6,8 @@ async function pick(i: number): Promise<void> {
   const slot = 'chat-bar.button';
   const target = JSON.parse((await preview.state()).slots.targets[slot].target);
   await preview.click('open', { slot, target });
-  await preview.ui('picker', `face-${i}`, { kind: 'clicked' });
+  assert.equal((await preview.tree('picker'))?.component, 'modal');
+  await preview.press(`#face-${i}`);
 }
 
 test('picking a face puts it in the composer', async () => {

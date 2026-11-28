@@ -2,10 +2,10 @@
 
 use crate::bindings::wit;
 use crate::capability::Capability;
-use crate::model::{self, ElementInsert, ElementOp, ElementStyle, Place, PressMode, UiError};
+use crate::model::{self, ElementOp, ElementStyle, PressMode, UiError};
 
-use super::convert::{self, color_from_wit};
-use super::state::{PluginState, valid_id};
+use super::convert::color_from_wit;
+use super::state::PluginState;
 
 type ElementResult = wasmtime::Result<Result<(), wit::elements::ElementError>>;
 
@@ -82,39 +82,6 @@ impl wit::elements::Host for PluginState {
             M::Retarget(to) => PressMode::Retarget(to),
         };
         self.element_op("elements.on-press", ElementOp::OnPress { name, mode })
-    }
-
-    fn insert(
-        &mut self,
-        id: String,
-        name: String,
-        at: wit::elements::Place,
-        elements: Vec<wit::types::Element>,
-    ) -> ElementResult {
-        if !valid_id(&id) || elements.is_empty() {
-            self.require(Capability::Ui)?;
-            return Ok(Err(wit::elements::ElementError::Invalid));
-        }
-        let place = match at {
-            wit::elements::Place::Before => Place::Before,
-            wit::elements::Place::After => Place::After,
-            wit::elements::Place::Inside => Place::Inside,
-        };
-        let elements: Vec<model::Element> = convert::elements_from_wit(elements);
-        self.element_op(
-            "elements.insert",
-            ElementOp::Insert(ElementInsert {
-                id,
-                name,
-                place,
-                elements,
-            }),
-        )
-    }
-
-    fn remove(&mut self, id: String) -> wasmtime::Result<()> {
-        self.element_op("elements.remove", ElementOp::Remove { id })
-            .map(|_| ())
     }
 
     fn reset(&mut self, name: String) -> wasmtime::Result<()> {

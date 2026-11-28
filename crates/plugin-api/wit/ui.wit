@@ -7,15 +7,17 @@
 //   * Keyed decorations: small host-drawn badges/text attached to a user,
 //     channel, guild or message, pushed ahead of time so the host never
 //     calls into wasm while it paints a list. `ui.set-decoration`.
-//   * Surfaces the plugin owns: panels, its settings page, modals, notices,
-//     toasts, profile sections, message accessories, ghost messages.
+//   * Surfaces the plugin owns: notices, toasts and ghost messages here,
+//     and everything it draws itself (pages, modals, popouts, picker tabs,
+//     its settings page's extras, profile sections, message accessories,
+//     inserts beside the client's elements) as `ui-tree` roots.
 //
 // Every slot/decoration/surface name may be unavailable on a client build
 // (its hook point didn't resolve); `host.features()` lists what works, and
 // calls fail with `unavailable` rather than trapping.
 
 interface ui {
-    use types.{snowflake, color, icon, element, span, target, message-ref, user-ref, modifiers};
+    use types.{snowflake, color, icon, span, target, user-ref, modifiers};
     use command-types.{slash-command};
 
     enum ui-error {
@@ -39,19 +41,6 @@ interface ui {
     /// Register a PNG (max 256 KiB, 256x256) for icons, badges, images in
     /// panels and rich-presence assets. Plugin-bundled; never fetched.
     register-image: func(id: string, png: list<u8>) -> result<_, ui-error>;
-
-    // ---- Panels, modals, settings page ----
-
-    record panel { id: string, title: string, elements: list<element> }
-    show-panel: func(panel: panel);
-    remove-panel: func(id: string);
-    /// One modal per plugin; the user can always dismiss it.
-    show-modal: func(panel: panel);
-    close-modal: func();
-    /// Extra elements under the plugin's generated settings page (for
-    /// things a schema can't express: a preview, a "test" button).
-    /// Interactions arrive via `on-ui` with surface `settings-page`.
-    set-settings-extra: func(elements: list<element>);
 
     // ---- Commands ----
 
@@ -96,9 +85,10 @@ interface ui {
     //     "dm-list.button"            [none]      above the DM list
     //   lists (item: list-item)
     //     "voice-panel.status"        [channel]   one line of text in the voice panel
-    //     "profile.section"           [user]      a section in profiles (content via set-profile-section)
+    //     "profile.section"           [user]      a section in profiles (content: a ui-tree
+    //                                             profile-section root per user)
     //     "expression-picker.tab"     [none]      a tab beside Emoji, GIFs and Stickers; its body is
-    //                                             the plugin's panel with the item's id (show-panel)
+    //                                             a ui-tree picker-tab root with the item's id
 
     record menu-item {
         id: string,
@@ -154,9 +144,6 @@ interface ui {
     /// Flip an icon button's `active` state without re-adding it.
     set-active: func(slot: string, id: string, active: bool) -> result<_, ui-error>;
 
-    /// Content of a profile section for one user (answer to
-    /// `slot-event.profile-opened`).
-    set-profile-section: func(section-id: string, user: snowflake, elements: list<element>);
     /// One line in the voice panel ("Call 1:02:33"). With `since-ms`, the
     /// host renders a live elapsed time after `text` (no 1 s timer needed).
     set-voice-status: func(id: string, text: string, since-ms: option<u64>) -> result<_, ui-error>;
@@ -238,11 +225,9 @@ interface ui {
     clear-decorations: func(kind: string);
 
     // ---- Message-attached content (pushed, keyed by message) ----
-
-    /// Elements under a message (Translate's translation, an edit history,
-    /// a link preview the plugin built). Shown until removed or the
-    /// message leaves the client's cache.
-    set-message-accessory: func(message: message-ref, elements: option<list<element>>) -> result<_, ui-error>;
+    //
+    // What a plugin draws under a message (Translate's translation, an edit
+    // history) is a ui-tree accessory root.
 
     /// A plugin-drawn "ghost" row in a channel, positioned by id: how a
     /// logging plugin shows a deleted message where it was. Styled as the
@@ -310,14 +295,14 @@ interface ui {
 /// name fails with `unavailable`. Everything a plugin did here is undone
 /// when it unloads.
 interface elements {
-    use types.{color, element};
+    use types.{color};
 
     enum element-error {
         /// This build has no element of that name.
         unavailable,
         /// An empty or too-long id, or a retarget at the element itself.
         invalid,
-        /// Over 16 inserts, or over 32 elements in one.
+        /// Over a limit of the host's on changes to the client's elements.
         limit,
     }
 
@@ -359,11 +344,6 @@ interface elements {
     /// A style with every field `none` drops the plugin's style.
     style: func(name: string, style: element-style) -> result<_, element-error>;
     on-press: func(name: string, mode: press-mode) -> result<_, element-error>;
-    /// Draw `elements` next to or inside `name`, drawn as a panel's rows
-    /// are. Calling it again with the same `id` replaces them. Interactions
-    /// reach `on-ui` with surface `insert:<id>`.
-    insert: func(id: string, name: string, at: place, elements: list<element>) -> result<_, element-error>;
-    remove: func(id: string);
     /// Undo `hide`, `style` and `on-press` for `name`.
     reset: func(name: string);
 }

@@ -511,6 +511,53 @@ struct ModalCloseBody {
     plugin: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressBody {
+    plugin: String,
+    selector: String,
+    #[serde(default)]
+    mods: Mods,
+}
+
+pub(super) fn parse_press(body: &[u8]) -> Result<Action, ApiError> {
+    let b: PressBody = json(body)?;
+    ident("plugin", &b.plugin)?;
+    text("selector", &b.selector)?;
+    Ok(Action::Press {
+        plugin: b.plugin,
+        selector: b.selector,
+        mods: b.mods,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TypeBody {
+    plugin: String,
+    selector: String,
+    text: String,
+    #[serde(default)]
+    submit: bool,
+}
+
+pub(super) fn parse_type(body: &[u8]) -> Result<Action, ApiError> {
+    let b: TypeBody = json(body)?;
+    ident("plugin", &b.plugin)?;
+    text("selector", &b.selector)?;
+    if b.text.len() > MAX_TEXT {
+        return Err(ApiError::bad(format!(
+            "`text` must be at most {MAX_TEXT} bytes"
+        )));
+    }
+    Ok(Action::Type {
+        plugin: b.plugin,
+        selector: b.selector,
+        text: b.text,
+        submit: b.submit,
+    })
+}
+
 pub(super) fn parse_modal_close(body: &[u8]) -> Result<Action, ApiError> {
     let b: ModalCloseBody = json(body)?;
     ident("plugin", &b.plugin)?;

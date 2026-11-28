@@ -107,9 +107,25 @@ pub(crate) enum Action {
     Profile {
         user: rekindle_plugin_host::api::UserRef,
     },
-    /// The user dismissed a plugin's modal (the plugin isn't called).
+    /// The user dismissed a plugin's modal. A `ui-tree` modal's plugin
+    /// hears `on-closed`.
     ModalClose {
         plugin: String,
+    },
+    /// A press on the node of a plugin's open `ui-tree` root that the
+    /// selector matches.
+    Press {
+        plugin: String,
+        selector: String,
+        mods: Mods,
+    },
+    /// Typing into the `input` node the selector matches: one `input`
+    /// event, and `submit` if `submit` is set.
+    Type {
+        plugin: String,
+        selector: String,
+        text: String,
+        submit: bool,
     },
     /// Pretend this client build does (or doesn't) have a slot's hook point.
     SlotAvailability {
@@ -183,6 +199,8 @@ const POSTS: &[(&str, Parser)] = &[
     ("/api/decoration", bodies::parse_decoration),
     ("/api/profile", bodies::parse_profile),
     ("/api/modal/close", bodies::parse_modal_close),
+    ("/api/press", bodies::parse_press),
+    ("/api/type", bodies::parse_type),
     ("/api/slot-availability", bodies::parse_slot_availability),
     ("/api/send", bodies::parse_send),
     ("/api/setting", bodies::parse_setting),

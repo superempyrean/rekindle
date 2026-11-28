@@ -264,8 +264,7 @@ interface types {
     /// Mouse/keyboard modifiers held during a gesture.
     record modifiers { shift: bool, ctrl: bool, alt: bool, meta: bool }
 
-    // ---- Panel elements (shared by panels, modals, settings, accessories,
-    //      profile sections) ----
+    // ---- Elements (a render transform's accessory) ----
     //
     // Host-rendered, data only: no markup, no pixels, no URLs that load
     // anything (images are the plugin's own bundled assets, by id).
@@ -343,10 +342,11 @@ interface types {
     }
 
     record ui-event {
-        /// Where the element is: a panel or modal (its id), `settings-page`
-        /// (extras under the generated settings page), `notice` (the
-        /// notice's button, element `button`), or `message:<id>` (an
-        /// accessory). A panel/modal id wins over the reserved names.
+        /// Where the element is: `notice` (the notice's button, element
+        /// `button`), `element:<name>` (a press on one of the client's
+        /// elements, element `<name>`), `wire-raw` (a press a plugin's own
+        /// engine work handles), or `message:<id>` (an action in a render
+        /// accessory).
         surface: string,
         element: string,
         value: ui-value,

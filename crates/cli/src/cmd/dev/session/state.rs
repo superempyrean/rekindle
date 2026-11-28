@@ -267,6 +267,7 @@ fn theme_state(b: &MockBackend) -> Vec<Value> {
 fn plugin_surfaces(b: &MockBackend, id: &str) -> Value {
     json!({
         "panels": b.panels().filter(|(p, _)| *p == id).map(|(_, x)| x).collect::<Vec<_>>(),
+        "trees": b.trees(id),
         "commands": b.commands().iter().filter(|c| c.plugin == id).map(|c| json!({ "id": c.id, "title": c.title })).collect::<Vec<_>>(),
         "settings_extra": b.settings_extra(id),
         "notice": b.notice(id),

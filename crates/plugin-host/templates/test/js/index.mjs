@@ -65,6 +65,11 @@ export const preview = {
     call('POST', '/api/slot', { plugin: PLUGIN, item, target, ...(slot ? { slot } : {}), ...(mods ? { mods: { ...NO_MODS, ...mods } } : {}) }),
   /** An interaction with one of the plugin's surfaces: `ui('main', 'save', { kind: 'clicked' })`. */
   ui: (surface, element, value) => call('POST', '/api/ui', { plugin: PLUGIN, surface, element, value }),
+  /** Press the node of one of the plugin's open `ui-tree` roots that `selector` matches: `press('#save')`, `press('button[label=Save]')`. */
+  press: (selector, mods) => call('POST', '/api/press', { plugin: PLUGIN, selector, ...(mods ? { mods: { ...NO_MODS, ...mods } } : {}) }),
+  /** Type into the `input` node `selector` matches. A trailing newline is Enter: it sends `submit` too. */
+  typeInto: (selector, text) =>
+    call('POST', '/api/type', { plugin: PLUGIN, selector, text: text.replace(/\n$/, ''), submit: text.endsWith('\n') }),
 
   receive: (channel, author, content) => call('POST', '/api/receive', { channel: id(channel), author: id(author), content }),
   send: (channel, text) => call('POST', '/api/send', { channel: id(channel), text }),
@@ -101,6 +106,10 @@ export const preview = {
     return t?.value;
   },
   /** One of the plugin's panels as the client shows it: `{ id, title, elements }`. */
+  /** One of the plugin's open `ui-tree` roots by its surface (a panel's or modal's id, `settings-page`, `message:<id>`), as the host keeps it. */
+  async tree(root) {
+    return mine(await this.state())?.trees?.find((t) => t.surface === root)?.view;
+  },
   async panel(panelId) {
     return mine(await this.state())?.panels?.find((p) => p.id === panelId);
   },

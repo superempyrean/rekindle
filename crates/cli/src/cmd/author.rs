@@ -645,6 +645,7 @@ fn inspect(wasm: &Path, json: bool) -> Result<()> {
             "lifecycle" => "activate / deactivate / settings and feature changes",
             "event-handler" => "client events it subscribes to",
             "ui-handler" => "clicks, commands, keybinds, slash commands on its own UI",
+            "ui-tree-handler" => "presses, typing and changes in the UI it draws",
             "timer-handler" => "its own timers",
             "compose-handler" => "the messages you send, before they go out",
             "renderer" => "how messages look (render isolate: can't keep or send what it sees)",

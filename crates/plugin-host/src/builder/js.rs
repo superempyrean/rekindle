@@ -590,7 +590,7 @@ fn entry_module(plugin: &str, exports: &[&str], settings: &[SettingSpec]) -> Str
 
 /// The plugin's handlers (checked for `async` in the source). The entry
 /// module has the same list.
-const HANDLERS: [&str; 20] = [
+const HANDLERS: [&str; 22] = [
     "activate",
     "deactivate",
     "onSettingsChanged",
@@ -598,6 +598,8 @@ const HANDLERS: [&str; 20] = [
     "onEvents",
     "onEvent",
     "onUi",
+    "onTreeEvents",
+    "onClosed",
     "onCommand",
     "onSlot",
     "onKeybind",

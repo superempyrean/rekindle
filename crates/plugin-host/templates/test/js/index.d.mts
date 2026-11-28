@@ -33,6 +33,16 @@ export interface Toast { text: string; kind: 'info' | 'success' | 'warning' | 'e
 export interface LogLine { level: 'error' | 'warn' | 'info' | 'debug' | 'trace'; message: string }
 export interface Mods { shift?: boolean; ctrl?: boolean; alt?: boolean; meta?: boolean }
 
+/** A node of a `ui-tree` root, as the host keeps it. */
+export interface TreeNode {
+  node: number;
+  component: string;
+  props?: Record<string, { type: string; value?: unknown }>;
+  text?: string;
+  listens?: string[];
+  children?: TreeNode[];
+}
+
 export declare const preview: {
   /** The id of the plugin under test. */
   readonly plugin: string;
@@ -49,6 +59,10 @@ export declare const preview: {
   click(item: string, options?: { slot?: string; target?: unknown; mods?: Mods }): Promise<State>;
   /** An interaction with one of the plugin's surfaces: `ui('main', 'save', { kind: 'clicked' })`. */
   ui(surface: string, element: string, value: { kind: string; value?: unknown }): Promise<State>;
+  /** Press the node of one of the plugin's open `ui-tree` roots that `selector` matches: `press('#save')`, `press('button[label=Save]')`. */
+  press(selector: string, mods?: Partial<Mods>): Promise<State>;
+  /** Type into the `input` node `selector` matches. A trailing newline is Enter: it sends `submit` too. */
+  typeInto(selector: string, text: string): Promise<State>;
 
   receive(channel: Id, author: Id, content: string): Promise<State>;
   send(channel: Id, text: string): Promise<State>;
@@ -74,6 +88,8 @@ export declare const preview: {
   theme(token: string): Promise<string | undefined>;
   /** One of the plugin's panels as the client shows it. `undefined` if it isn't showing. */
   panel(id: string): Promise<{ id: string; title: string; elements: Array<Record<string, any>> } | undefined>;
+  /** One of the plugin's open `ui-tree` roots by its surface, as the host keeps it. `undefined` if none is open there. */
+  tree(root: string): Promise<TreeNode | undefined>;
   /** A panel's headings and text lines, and fields as `key: value`, top to bottom. */
   panelText(id: string): Promise<string[]>;
   /** The id of a channel in the simulated client, by name (`'general'`). */
