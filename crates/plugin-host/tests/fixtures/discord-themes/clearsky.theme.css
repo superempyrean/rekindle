@@ -1,0 +1,36 @@
+/**
+ * @name Clearsky for BetterDiscord
+ * @author Clearsky Team
+ * @version 7.0.1
+ * @description An accent over a picture of the sky.
+ */
+@import url("https://themes.example.dev/clearsky/main.css");
+
+:root {
+  --main-color: #2780e6; /* main accent color */
+  --hover-color: #1e63b3;
+  --success-color: #43b581;
+  --danger-color: #982929;
+  --online-color: #43b581;
+  --idle-color: #faa61a;
+  --dnd-color: #982929;
+  --background-image: url(https://themes.example.dev/clearsky/sky.jpg);
+  --main-font: "gg sans", "Helvetica Neue", sans-serif;
+}
+
+:is(.theme-light, .theme-dark .theme-light) {
+  --background-shading: rgba(252, 252, 252, 0.3);
+  --normal-text: #36363c;
+  --muted-text: #75757e;
+}
+
+:is(.theme-dark, .theme-light .theme-dark) {
+  --background-shading: rgba(0, 0, 0, 0.4);
+  --normal-text: #d8d8db;
+  --muted-text: #aeaeb4;
+}
+
+:is(.theme-midnight, .theme-light .theme-midnight) {
+  --background-shading: rgba(0, 0, 0, 0.8);
+  --normal-text: #dcdcde;
+}

@@ -27,6 +27,8 @@ enum Cmd {
     #[command(flatten)]
     Plugins(cmd::plugins::Commands),
     #[command(flatten)]
+    Theme(cmd::theme::Commands),
+    #[command(flatten)]
     Wire(cmd::wire::Commands),
 }
 
@@ -44,6 +46,7 @@ fn main() -> Result<()> {
         Cmd::Community(c) => cmd::community::run(c),
         Cmd::Dev(c) => cmd::dev::run(c),
         Cmd::Plugins(c) => cmd::plugins::run(c),
+        Cmd::Theme(c) => cmd::theme::run(c),
         Cmd::Wire(c) => cmd::wire::run(c),
     }
 }

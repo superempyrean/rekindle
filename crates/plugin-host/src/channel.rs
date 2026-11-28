@@ -104,6 +104,10 @@ pub struct ChannelPlugin {
     /// (`plugins/<sha256>.wasm` from [`build`]). A first-party plugin's
     /// project-key signature is at `<url>.sig`.
     pub url: String,
+    /// A theme's thumbnail colours, so the theme catalog shows it before
+    /// it is downloaded. [`build`] reads them from the theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<crate::theme_preview::Preview>,
 }
 
 /// A plugin in the community index.
@@ -589,6 +593,11 @@ fn host_file(dir: &Path, path: &Path, bytes: &[u8], m: Manifest) -> Result<Chann
         std::fs::copy(&sig_path, signing::sig_path_for(&hosted))
             .with_context(|| format!("copying {}", sig_path.display()))?;
     }
+    let preview = m
+        .theme
+        .then(|| crate::theme::parse(bytes).ok())
+        .flatten()
+        .map(|t| crate::theme_preview::Preview::of_theme(&t));
     Ok(ChannelPlugin {
         id: m.id,
         name: m.name,
@@ -597,6 +606,7 @@ fn host_file(dir: &Path, path: &Path, bytes: &[u8], m: Manifest) -> Result<Chann
         wit: m.wit,
         sha256,
         url,
+        preview,
     })
 }
 
@@ -736,6 +746,7 @@ mod tests {
             wit: wit.into(),
             sha256: signing::sha256_hex(body),
             url: format!("{id}-{version}.wasm"),
+            preview: None,
         }
     }
 

@@ -9,7 +9,9 @@
 //! - [`capability`]: capabilities and the three trust levels.
 //! - [`manifest`]: the metadata embedded in each component.
 //! - [`theme`]: themes without code (a `.theme.json` the host applies), and
-//!   [`tokens`], the theme tokens.
+//!   [`tokens`], the theme tokens; [`theme_import`]: Discord themes written
+//!   for BetterDiscord and Vencord, read as rekindle themes; [`theme_preview`]:
+//!   a theme's thumbnail; [`theme_export`]: a theme written back out.
 //! - [`runtime`]: loading, gating, fault isolation.
 //! - [`backend`]: the [`ClientBackend`] seam and [`MockBackend`].
 //! - [`api`]: the contract records (state, events, compose, render), shared
@@ -50,6 +52,9 @@ pub mod store;
 pub mod testing;
 pub mod theme;
 pub mod theme_css;
+pub mod theme_export;
+pub mod theme_import;
+pub mod theme_preview;
 pub mod tokens;
 pub mod updates;
 pub mod validate;

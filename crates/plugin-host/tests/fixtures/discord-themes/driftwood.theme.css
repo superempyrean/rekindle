@@ -1,0 +1,57 @@
+/**
+ * @name Driftwood
+ * @author tester
+ * @version 3.1
+ * @description A warm brown theme.
+ * @source https://example.com/driftwood
+ */
+@import url('https://fonts.googleapis.com/css2?family=Inter&display=swap');
+
+:root {
+  --driftwood-accent: 214, 132, 76;
+  --font-primary: 'Inter', sans-serif;
+  --radius-md: 0.75rem;
+}
+
+.theme-dark {
+  --background-primary: #2b2420;
+  --background-secondary: #231d1a;
+  --background-secondary-alt: #1f1a17;
+  --background-tertiary: #1a1613;
+  --background-floating: #18130f;
+  --background-modifier-hover: rgba(214, 132, 76, 0.08);
+  --background-modifier-selected: rgba(214, 132, 76, 0.16);
+  --background-modifier-accent: hsla(25, 30%, 60%, 0.12);
+  --channeltextarea-background: #342b26;
+  --text-normal: #e8dcd2;
+  --text-muted: #a8988b;
+  --header-primary: #fff3e8;
+  --header-secondary: #cdbcae;
+  --interactive-normal: #b9a596;
+  --interactive-hover: #e8dcd2;
+  --interactive-active: #ffffff;
+  --interactive-muted: #5d4f45;
+  --brand-experiment: rgb(var(--driftwood-accent));
+  --brand-experiment-560: rgb(194 112 56);
+  --text-link: #f0a868 !important;
+  --elevation-high: 0 8px 16px rgba(0, 0, 0, 0.24);
+  --scrollbar-thin-thumb: #4a3c33;
+  --background-image: url("https://example.com/wood.jpg");
+}
+
+.theme-light {
+  --background-primary: #fbf6f1;
+  --background-secondary: #f2e9e0;
+  --background-tertiary: #e8dccf;
+  --text-normal: #3b2f27;
+  --header-primary: #22180f;
+  --brand-experiment: rgb(var(--driftwood-accent));
+}
+
+/* The web client's own elements. */
+.app_a3002d .sidebar_ded4b5 { border-radius: 8px 0 0 0; }
+.wrapper_d281dd { background: var(--background-tertiary); }
+@media (max-width: 600px) {
+  .chat_a7d72e { padding: 0; }
+}
+@keyframes glow { from { opacity: 0.5; } to { opacity: 1; } }

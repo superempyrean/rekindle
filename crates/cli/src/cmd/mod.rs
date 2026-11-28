@@ -11,5 +11,7 @@ pub(crate) mod doctor;
 /// `install`, `enable`, `disable`, `developer-mode`, `list`, `uninstall`;
 /// `keygen`, `sign`, `verify`, `channel`.
 pub(crate) mod plugins;
+/// `theme import`, `theme export`, `theme preview`.
+pub(crate) mod theme;
 /// `pick`.
 pub(crate) mod wire;

@@ -1,0 +1,23 @@
+@property --colors {
+  syntax: 'off | on';
+  inherits: false;
+  initial-value: on;
+}
+
+.panels_x1 /* user panel */ {
+  background: var(--bg-3);
+}
+
+@container root style(--colors: on) {
+  body,
+  .theme-dark:not(.custom-user-profile-theme),
+  .theme-light:not(.custom-user-profile-theme) {
+    --background-base-low: var(--bg-4);
+    --background-base-lower: var(--bg-3);
+    --chat-background: yellow;
+    --chat-background-default: var(--bg-3);
+    --text-default: var(--text-3);
+    --control-connect-background-default: var(--accent-4);
+    --background-secondary-alt: var(--bg-3);
+  }
+}

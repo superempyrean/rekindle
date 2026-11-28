@@ -1,0 +1,13 @@
+/**
+ * @name Quarry
+ * @author tester
+ * @version 1.2
+ * @description Grey stone and one blue.
+ */
+@import url('https://themes.example.dev/quarry/dist/quarry.css');
+
+:root {
+  --accent: 3, 102, 214;
+  --link-colour: 48, 144, 255;
+  --server-icon-size: 35px;
+}

@@ -1,0 +1,15 @@
+.theme-dark, .theme-darker, .theme-midnight, .visual-refresh.theme-dark {
+  --background-primary: #1e1e2e;
+  --background-secondary: #181825;
+  --background-tertiary: #11111b;
+  --background-base-low: #1e1e2e;
+  --text-normal: #cdd6f4;
+  --text-default: #cdd6f4;
+  --brand-500: #cba6f7;
+  --brand-560: #b48ef0;
+}
+.theme-light, .visual-refresh.theme-light {
+  --background-base-low: #eff1f5;
+  --text-default: #4c4f69;
+  --brand-500: #8839ef;
+}

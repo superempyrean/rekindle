@@ -133,6 +133,7 @@ pub fn is_theme(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
         || crate::theme_css::is_css(bytes)
+        || crate::theme_import::is_discord_theme(bytes)
 }
 
 /// Whether `name` is a token rekindle knows, or an alias of one.
@@ -516,11 +517,16 @@ pub fn parse(bytes: &[u8]) -> Result<Theme> {
         );
     }
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
-    let v: Json = if crate::theme_css::is_css(bytes) {
+    // A Discord theme's notes are its warnings.
+    let (v, imported) = if let Some(i) = crate::theme_import::as_theme(bytes) {
+        i?
+    } else if crate::theme_css::is_css(bytes) {
         let text = std::str::from_utf8(bytes).context("a CSS theme is UTF-8")?;
-        crate::theme_css::compile(text).context("invalid CSS theme")?
+        let json = crate::theme_css::compile(text).context("invalid CSS theme")?;
+        (json, Vec::new())
     } else {
-        serde_json::from_slice(bytes).context("theme file is not valid JSON")?
+        let json = serde_json::from_slice(bytes).context("theme file is not valid JSON")?;
+        (json, Vec::new())
     };
     match v.get("rekindle-theme") {
         None => bail!("not a rekindle theme: it has no `\"rekindle-theme\": {FORMAT}`"),
@@ -535,7 +541,7 @@ pub fn parse(bytes: &[u8]) -> Result<Theme> {
     let v2 = raw.format >= 2;
 
     let catalog = catalog();
-    let mut warnings = Vec::new();
+    let mut warnings = imported;
     later_keys("", &raw.later, v2, &mut warnings)?;
     let assets = Arc::new(decode_assets(&raw.assets, v2)?);
     let cx = Cx {
