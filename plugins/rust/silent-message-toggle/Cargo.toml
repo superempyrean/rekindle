@@ -1,0 +1,34 @@
+[package]
+name = "silent-message-toggle"
+version = "0.1.0"
+edition = "2024"
+description = "A chat-bar toggle that sends your messages without notifying anyone, as @silent does."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.silent-message-toggle"
+name = "Silent Message Toggle"
+capabilities = ["read-messages", "intercept-http", "ui", "storage"]
+
+[[package.metadata.rekindle.settings]]
+key = "once"
+type = "toggle"
+label = "Turn off again after one message"
+default = false
+
+[[package.metadata.rekindle.settings]]
+key = "prefix"
+type = "text"
+label = "Also send silently any message that starts with"
+default = ""
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
