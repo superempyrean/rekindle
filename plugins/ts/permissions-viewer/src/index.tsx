@@ -22,12 +22,23 @@ function describe(bits: bigint): string[] {
   return names.length ? names : ['No permissions'];
 }
 
-function show(title: string, subtitle: string, bits: bigint | undefined): void {
-  const lines = bits === undefined ? ["The client hasn't loaded this member's roles."] : describe(bits).map((l) => `• ${l}`);
+/**
+ * `user` is the member's id, whose avatar heads the dialog. The host gives
+ * `null` for a member whose roles the client hasn't loaded.
+ */
+function show(title: string, subtitle: string, bits: bigint | null | undefined, user?: string): void {
+  const lines = bits == null ? ["The client hasn't loaded this member's roles."] : describe(bits).map((l) => `• ${l}`);
   modal(
     ({ close }) => (
       <modal title={title}>
-        <text>{subtitle}</text>
+        {user === undefined ? (
+          <text>{subtitle}</text>
+        ) : (
+          <row gap="sm">
+            <avatar variant="sm" user={user} />
+            <text>{subtitle}</text>
+          </row>
+        )}
         <For each={lines}>{(line) => <text>{line}</text>}</For>
         <button id="close" label="Close" onPress={close} />
       </modal>
@@ -51,7 +62,7 @@ export default definePlugin({
         if (guild === undefined) return;
         const where = state.guild(guild)?.name ?? 'this server';
         const name = user.name || state.displayName(user.id) || 'This member';
-        show(`${name}'s permissions`, `In ${where}`, users.memberPermissions(user.id, guild));
+        show(`${name}'s permissions`, `In ${where}`, users.memberPermissions(user.id, guild), String(user.id));
       }),
     );
     add('channel menu', () =>
