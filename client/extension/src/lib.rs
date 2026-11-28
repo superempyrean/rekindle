@@ -561,7 +561,9 @@ impl Driver {
     /// first set first, each already reduced to this platform. A custom
     /// shader arrives as the shader on desktop and as its fallback
     /// elsewhere.
-    pub fn theme_effects(&self) -> Vec<(String, Vec<rekindle_plugin_host::model::effects::Effect>)> {
+    pub fn theme_effects(
+        &self,
+    ) -> Vec<(String, Vec<rekindle_plugin_host::model::effects::Effect>)> {
         self.shared.surfaces.lock().unwrap().effects.clone()
     }
 
