@@ -42,7 +42,7 @@ doc = "A paragraph of text, from its `#text` and `span` children."
 variants = ["body", "muted", "heading", "subheading", "code", "danger"]
 children = "inline"
 events = []
-desktop = "The client's `Text`, seen in the element tree but not built yet."
+desktop = "A `Div` in the client's token for the variant, such as `text-muted`."
 phones = "The guest's text cell."
 [component.props]
 lines = { type = "number", doc = "At most this many lines, then an ellipsis." }
@@ -68,7 +68,7 @@ doc = "A button. Its label is `label`, or its `#text` children."
 variants = ["secondary", "primary", "danger", "ghost", "pill", "icon"]
 children = "text"
 events = ["press"]
-desktop = "The client's `Button`. Primary, Secondary and Critical are found; the rest fall back to Secondary."
+desktop = "The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens."
 phones = "The guest's button and chevron rows. `icon` copies the chat bar's button."
 [component.props]
 label = { type = "text", doc = "The text, and the tooltip of an `icon` button." }
@@ -113,7 +113,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "index"
-desktop = "To find. Drawn as a panel's drop-down for now."
+desktop = "A row of pills, the selected one filled."
 phones = "A value row and a sheet."
 [component.props]
 options = { type = "texts", doc = "The choices." }
@@ -127,7 +127,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "number"
-desktop = "To find. Drawn as a panel's slider for now."
+desktop = "Its value with a step down and a step up."
 phones = "To find. Drawn as a panel's slider for now."
 [component.props]
 min = { type = "number", doc = "The lowest value." }
@@ -157,7 +157,7 @@ variants = ["underline", "pill"]
 children = "nodes"
 events = ["change"]
 change = "text"
-desktop = "To find; drawn as a row of tabs for now."
+desktop = "A row of tabs in the client's tokens, underlined or as pills."
 phones = "Chips, as the iOS picker tab draws them."
 [component.props]
 value = { type = "text", doc = "The `value` of the selected tab." }
@@ -207,7 +207,7 @@ doc = "Scrolls its children when they are taller than `max-height`."
 variants = []
 children = "nodes"
 events = []
-desktop = "A `Div` with an id, for wheel scrolling."
+desktop = "A `Div` that scrolls past `max-height`, with its children in rows of `columns`."
 phones = "A scroll view. `columns` lets the host virtualize."
 [component.props]
 max-height = { type = "number", doc = "In logical pixels." }
@@ -219,7 +219,7 @@ doc = "A horizontal rule."
 variants = []
 children = "none"
 events = []
-desktop = "The client's `Divider`, seen but not built yet."
+desktop = "The client's `Divider`."
 phones = "The guest's divider row."
 
 [[component]]
@@ -228,7 +228,7 @@ doc = "A user's avatar, drawn the client's way."
 variants = ["md", "sm", "lg"]
 children = "none"
 events = ["press"]
-desktop = "The client's `Avatar`, seen but not built yet."
+desktop = "Not drawn yet. The client's `Avatar` is seen in its element tree."
 phones = "The guest's avatar."
 [component.props]
 user = { type = "text", doc = "The user's id." }
@@ -265,7 +265,7 @@ doc = "A small count or label, from its `#text` children."
 variants = ["mention", "new"]
 children = "text"
 events = []
-desktop = "The client's `MentionBadge`, seen but not built yet."
+desktop = "A `Div` in the client's badge tokens."
 phones = "To find."
 
 [[component]]
@@ -314,7 +314,7 @@ doc = "The root of a `popout` surface, beside one of the plugin's slot items."
 variants = []
 children = "nodes"
 events = ["dismiss"]
-desktop = "The client's popout layer, located by Sunbird; drawn as a modal for now."
+desktop = "A card beside the chat-bar button the user clicked, over a layer whose click dismisses it."
 phones = "A bottom sheet; drawn as a modal for now."
 [component.props]
 title = { type = "text", doc = "Its title." }
@@ -325,7 +325,7 @@ doc = "The root of a `modal` surface. A plugin has one modal open at a time."
 variants = []
 children = "nodes"
 events = ["dismiss"]
-desktop = "The client's `Modal`, located by Sunbird; drawn as a panel modal for now."
+desktop = "The client's `Modal` over a scrim."
 phones = "A layer over the navigator."
 [component.props]
 title = { type = "text", doc = "Its title." }

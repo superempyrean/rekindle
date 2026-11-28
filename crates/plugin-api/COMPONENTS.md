@@ -15,7 +15,7 @@ Children: `#text` and `span`.
 |---|---|---|
 | `lines` | number | At most this many lines, then an ellipsis. |
 
-Desktop: The client's `Text`, seen in the element tree but not built yet.
+Desktop: A `Div` in the client's token for the variant, such as `text-muted`.
 
 Phones: The guest's text cell.
 
@@ -54,7 +54,7 @@ Events: `press`.
 | `label` | text | The text, and the tooltip of an `icon` button. |
 | `tooltip` | text | Shown on hover. |
 
-Desktop: The client's `Button`. Primary, Secondary and Critical are found; the rest fall back to Secondary.
+Desktop: The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens.
 
 Phones: The guest's button and chevron rows. `icon` copies the chat bar's button.
 
@@ -108,7 +108,7 @@ Events: `change`. `change` carries index.
 | `options` | texts | The choices. |
 | `selected` | number | The index of the chosen one. |
 
-Desktop: To find. Drawn as a panel's drop-down for now.
+Desktop: A row of pills, the selected one filled.
 
 Phones: A value row and a sheet.
 
@@ -128,7 +128,7 @@ Events: `change`. `change` carries number.
 | `step` | number | The step between values. |
 | `value` | number | The value. |
 
-Desktop: To find. Drawn as a panel's slider for now.
+Desktop: Its value with a step down and a step up.
 
 Phones: To find. Drawn as a panel's slider for now.
 
@@ -160,7 +160,7 @@ Events: `change`. `change` carries text.
 |---|---|---|
 | `value` | text | The `value` of the selected tab. |
 
-Desktop: To find; drawn as a row of tabs for now.
+Desktop: A row of tabs in the client's tokens, underlined or as pills.
 
 Phones: Chips, as the iOS picker tab draws them.
 
@@ -227,7 +227,7 @@ Children: any.
 | `columns` | number | Lays the children out in this many columns. |
 | `max-height` | number | In logical pixels. |
 
-Desktop: A `Div` with an id, for wheel scrolling.
+Desktop: A `Div` that scrolls past `max-height`, with its children in rows of `columns`.
 
 Phones: A scroll view. `columns` lets the host virtualize.
 
@@ -237,7 +237,7 @@ A horizontal rule.
 
 Children: none.
 
-Desktop: The client's `Divider`, seen but not built yet.
+Desktop: The client's `Divider`.
 
 Phones: The guest's divider row.
 
@@ -253,7 +253,7 @@ Events: `press`.
 |---|---|---|
 | `user` | text | The user's id. |
 
-Desktop: The client's `Avatar`, seen but not built yet.
+Desktop: Not drawn yet. The client's `Avatar` is seen in its element tree.
 
 Phones: The guest's avatar.
 
@@ -296,7 +296,7 @@ A small count or label, from its `#text` children.
 Variants: `mention` (the default), `new`.
 Children: `#text` only.
 
-Desktop: The client's `MentionBadge`, seen but not built yet.
+Desktop: A `Div` in the client's badge tokens.
 
 Phones: To find.
 
@@ -360,7 +360,7 @@ Events: `dismiss`.
 |---|---|---|
 | `title` | text | Its title. |
 
-Desktop: The client's popout layer, located by Sunbird; drawn as a modal for now.
+Desktop: A card beside the chat-bar button the user clicked, over a layer whose click dismisses it.
 
 Phones: A bottom sheet; drawn as a modal for now.
 
@@ -375,7 +375,7 @@ Events: `dismiss`.
 |---|---|---|
 | `title` | text | Its title. |
 
-Desktop: The client's `Modal`, located by Sunbird; drawn as a panel modal for now.
+Desktop: The client's `Modal` over a scrim.
 
 Phones: A layer over the navigator.
 
