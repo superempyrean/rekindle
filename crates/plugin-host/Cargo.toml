@@ -20,7 +20,7 @@ wasmtime = { workspace = true }
 wasmparser = { workspace = true }
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
-wasm-encoder = { workspace = true }
+wasm-encoder = { workspace = true, features = ["wasmparser"] }
 url = { workspace = true }
 ureq = { workspace = true }
 toml = { workspace = true }

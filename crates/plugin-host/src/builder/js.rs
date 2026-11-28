@@ -44,27 +44,28 @@ const JSX_PACKAGES: [(&str, &str); 4] = [
 /// jco's package file, relative to a `node_modules` parent.
 const JCO_PACKAGE: &str = "node_modules/@bytecodealliance/jco/package.json";
 
+/// The lockfile the shared toolchain is installed from, so every machine
+/// bundles with the same versions of jco's own dependencies (Rolldown in
+/// particular) and builds the same component.
+const TOOLCHAIN_LOCK: &str = include_str!("../../templates/js-toolchain/package-lock.json");
+
 /// The JavaScript toolchain (jco, TypeScript, Solid and Babel) shared by
 /// every project that has no `node_modules` of its own:
-/// `cache/js-toolchain/<jco version>-solid-<Solid version>` in the rekindle
-/// home.
+/// `cache/js-toolchain/<jco version>-solid-<Solid version>-<lockfile hash>`
+/// in the rekindle home.
 pub fn shared_toolchain_dir() -> Result<PathBuf> {
+    use sha2::Digest as _;
+    let lock = sha2::Sha256::digest(TOOLCHAIN_LOCK.as_bytes());
+    let lock = u32::from_be_bytes([lock[0], lock[1], lock[2], lock[3]]);
     Ok(crate::home::Home::from_env()?
         .root()
         .join("cache")
         .join("js-toolchain")
-        .join(format!("{JCO_VERSION}-solid-{SOLID_VERSION}")))
+        .join(format!("{JCO_VERSION}-solid-{SOLID_VERSION}-{lock:08x}")))
 }
 
-/// Install the shared toolchain with npm, unless it is already installed.
-/// Returns its directory.
-pub fn install_shared_toolchain() -> Result<PathBuf> {
-    let dir = shared_toolchain_dir()?;
-    let done = dir.join(".installed");
-    if done.is_file() {
-        return Ok(dir);
-    }
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+/// The shared toolchain's `package.json`.
+fn toolchain_package() -> serde_json::Value {
     let mut deps = serde_json::Map::new();
     for (name, version) in [
         ("@bytecodealliance/jco", JCO_VERSION),
@@ -76,8 +77,20 @@ pub fn install_shared_toolchain() -> Result<PathBuf> {
     {
         deps.insert(name.into(), version.into());
     }
-    let package = serde_json::json!({ "name": "rekindle-js-toolchain", "private": true, "dependencies": deps });
-    std::fs::write(dir.join("package.json"), package.to_string())?;
+    serde_json::json!({ "name": "rekindle-js-toolchain", "private": true, "dependencies": deps })
+}
+
+/// Install the shared toolchain with npm, unless it is already installed.
+/// Returns its directory.
+pub fn install_shared_toolchain() -> Result<PathBuf> {
+    let dir = shared_toolchain_dir()?;
+    let done = dir.join(".installed");
+    if done.is_file() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::write(dir.join("package.json"), toolchain_package().to_string())?;
+    std::fs::write(dir.join("package-lock.json"), TOOLCHAIN_LOCK)?;
     eprintln!(
         "note: installing jco {JCO_VERSION}, TypeScript {TYPESCRIPT_VERSION} and Solid {SOLID_VERSION} into {}, once for every plugin without its own node_modules",
         dir.display()
@@ -91,7 +104,7 @@ pub fn install_shared_toolchain() -> Result<PathBuf> {
     };
     let status = npm
         .current_dir(&dir)
-        .args(["install", "--no-audit", "--no-fund", "--loglevel", "error"])
+        .args(["ci", "--no-audit", "--no-fund", "--loglevel", "error"])
         .status()
         .context(
             "running npm (JavaScript and TypeScript plugins need Node.js, which includes npm)",
@@ -123,6 +136,17 @@ fn toolchain_file(dir: &Path, rel: &str, install: bool) -> Result<Option<PathBuf
 
 const PRELUDE: &str = include_str!("../../templates/js/prelude.mjs");
 const ENTRY: &str = include_str!("../../templates/js/entry.mjs");
+const QJS_BINDING: &str = include_str!("../../templates/js/qjs-binding.cjs");
+
+/// componentize-qjs's module, and the runtime a `quickjs` build passes it
+/// (see [`super::qjs_runtime`]), written to the build directory `b`.
+fn fixed_runtime(jco: &Path, b: &Path) -> Result<(PathBuf, PathBuf)> {
+    let (module, binding) = super::qjs_runtime::binding(jco)
+        .context("couldn't find componentize-qjs's native binding beside jco")?;
+    let runtime = b.join("qjs-runtime.wasm");
+    std::fs::write(&runtime, super::qjs_runtime::deterministic(&binding)?)?;
+    Ok((module, runtime))
+}
 
 /// The `rekindle` SDK modules (`rekindle`, `rekindle/ui`, ...), written to
 /// `<target>/rekindle/sdk` on each build: bundled from there, and found there
@@ -634,17 +658,12 @@ pub(super) fn build(
         .arg("--bundle-config")
         .arg(b.join("bundle.config.mjs"));
     match cfg.engine {
-        // Sync ABI (the host calls plugins synchronously); every WASI import
-        // replaced by a trap stub, so none survive into the component.
-        Engine::QuickJs => cmd.args([
-            "--backend",
-            "quickjs",
-            "--backend-qjs-disable-async",
-            "--backend-qjs-stub-wasi",
-        ]),
+        Engine::QuickJs => quickjs(&mut cmd, &jco, b, quiet)?,
         // `--disable all` builds a "pure" component with no WASI imports.
-        Engine::StarlingMonkey => cmd.args(["--backend", "starlingmonkey", "--disable", "all"]),
-    };
+        Engine::StarlingMonkey => {
+            cmd.args(["--backend", "starlingmonkey", "--disable", "all"]);
+        }
+    }
     cmd.arg("--out").arg(&out);
     if let Err(e) = guest::run(cmd, "jco componentize", m) {
         // The toolchain stops at the first interface the world lacks; the
@@ -670,6 +689,32 @@ pub(super) fn build(
     }
 
     Ok(component)
+}
+
+/// jco's arguments for the `quickjs` engine: the sync ABI (the host calls
+/// plugins synchronously), and every WASI import replaced by a trap stub, so
+/// none survive into the component. With the runtime from
+/// [`fixed_runtime`], loaded through `templates/js/qjs-binding.cjs`.
+fn quickjs(cmd: &mut Command, jco: &Path, b: &Path, quiet: bool) -> Result<()> {
+    cmd.args([
+        "--backend",
+        "quickjs",
+        "--backend-qjs-disable-async",
+        "--backend-qjs-stub-wasi",
+    ]);
+    match fixed_runtime(jco, b) {
+        Ok((module, runtime)) => {
+            std::fs::write(b.join("qjs-binding.cjs"), QJS_BINDING)?;
+            cmd.env("JCO_QJS_BINDING_PATH", b.join("qjs-binding.cjs"))
+                .env("REKINDLE_QJS_MODULE", module)
+                .env("REKINDLE_QJS_RUNTIME", runtime);
+        }
+        Err(e) if !quiet => eprintln!(
+            "warning: {e:#}, so building the same source again won't make the same component"
+        ),
+        Err(_) => {}
+    }
+    Ok(())
 }
 
 /// The entry module for `plugin` (an import path), exporting the world's
@@ -785,7 +830,11 @@ struct Bundle<'a> {
 /// It also saves the bundle's source map to `b.map` (with `sources` relative
 /// to `b.out_dir`) and its external imports to `b.imports`, and drops the map
 /// from the bundle's output, because jco refuses a bundle with any file
-/// besides the code.
+/// besides the code. The bundler puts a comment with each module's path from
+/// `b.out_dir` above its code, and the component keeps the bundle's text, so
+/// those lines are emptied: otherwise the component would change with where
+/// the project and the toolchain are. Emptied rather than removed, so the
+/// map still matches.
 fn bundle_config(b: &Bundle, solid: Option<&Solid>, babel: Option<&Babel>) -> String {
     let js_path = |p: &Path| {
         serde_json::to_string(&p.to_string_lossy().replace('\\', "/")).expect("a string serializes")
@@ -795,7 +844,9 @@ fn bundle_config(b: &Bundle, solid: Option<&Solid>, babel: Option<&Babel>) -> St
         .iter()
         .map(|g| format!("    {g}: [{prelude}, '{g}'],"))
         .collect();
-    let mut head = String::from("import { writeFileSync } from 'node:fs';\n");
+    let mut head = String::from(
+        "import { writeFileSync } from 'node:fs';\nimport { relative } from 'node:path';\n",
+    );
     let mut plugins = String::new();
     if let Some(s) = solid {
         let _ = write!(
@@ -830,12 +881,17 @@ fn bundle_config(b: &Bundle, solid: Option<&Solid>, babel: Option<&Babel>) -> St
          \x20 output: {{ dir: {}, sourcemap: true }},\n\
          \x20 plugins: [\n{plugins}  {{\n    name: 'rekindle-source-map',\n    generateBundle(_, bundle) {{\n\
          \x20     for (const [name, file] of Object.entries(bundle)) {{\n\
+         \x20       if (file.type === 'chunk') {{\n\
+         \x20         const ids = new Set(Object.keys(file.modules).map((id) => '// ' + relative({}, id).replaceAll('\\\\', '/')));\n\
+         \x20         file.code = file.code.split('\\n').map((line) => (ids.has(line) ? '' : line)).join('\\n');\n\
+         \x20       }}\n\
          \x20       if (file.type === 'chunk' && file.map) writeFileSync({}, JSON.stringify(file.map));\n\
          \x20       if (file.type === 'chunk') writeFileSync({}, JSON.stringify(file.imports));\n\
          \x20       if (file.type === 'asset' && name.endsWith('.map')) delete bundle[name];\n\
          \x20     }}\n    }},\n  }}],\n}};\n",
         js_path(b.sdk),
         inject.join("\n"),
+        js_path(b.out_dir),
         js_path(b.out_dir),
         js_path(b.map),
         js_path(b.imports),
@@ -1086,6 +1142,27 @@ mod tests {
         // `.ts` wins over `.js`.
         assert_eq!(cfg.entry, dir.join("src/index.ts"));
         assert_eq!(cfg.engine, Engine::QuickJs);
+    }
+
+    #[test]
+    fn the_toolchain_lockfile_locks_the_pinned_versions() {
+        let lock: serde_json::Value = serde_json::from_str(TOOLCHAIN_LOCK).unwrap();
+        let root = &lock["packages"][""];
+        assert_eq!(
+            root["dependencies"],
+            toolchain_package()["dependencies"],
+            "regenerate templates/js-toolchain/package-lock.json with `npm install --package-lock-only`"
+        );
+        for (name, version) in [
+            ("@bytecodealliance/jco", JCO_VERSION),
+            ("typescript", TYPESCRIPT_VERSION),
+            ("solid-js", SOLID_VERSION),
+        ] {
+            assert_eq!(
+                lock["packages"][format!("node_modules/{name}")]["version"],
+                version
+            );
+        }
     }
 
     #[test]

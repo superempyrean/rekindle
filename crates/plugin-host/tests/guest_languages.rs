@@ -1178,3 +1178,78 @@ mod compact_mode_ts {
         assert_eq!(density(&h), Some(ThemeValue::Choice("default".into())));
     }
 }
+
+/// The same source makes the same component, byte for byte, built again or
+/// from another directory: the community index binds an install to the
+/// wasm's sha256.
+mod reproducible {
+    use super::*;
+
+    fn build(dir: &Path) -> Vec<u8> {
+        builder::build(&BuildOptions {
+            path: dir.to_path_buf(),
+            release: true,
+            quiet: true,
+            typecheck: false,
+        })
+        .unwrap_or_else(|e| panic!("{}: {e:#}", dir.display()))
+        .bytes
+    }
+
+    /// A directory of its own for `rel`'s copy, under `plugins/` so the
+    /// copy still finds its `node_modules`.
+    fn scratch(rel: &str) -> PathBuf {
+        plugin_dir("fixtures/target").join(format!(
+            "reproducible-{}-{}",
+            std::process::id(),
+            rel.replace('/', "-")
+        ))
+    }
+
+    /// `rel` copied to a deeper directory in [`scratch`], skipping build
+    /// output.
+    fn copy_elsewhere(rel: &str) -> PathBuf {
+        let from = plugin_dir(rel);
+        let to = scratch(rel).join("a/b").join(rel);
+        let _ = std::fs::remove_dir_all(&to);
+        let mut stack = vec![PathBuf::new()];
+        while let Some(sub) = stack.pop() {
+            std::fs::create_dir_all(to.join(&sub)).unwrap();
+            for e in std::fs::read_dir(from.join(&sub)).unwrap().flatten() {
+                let name = e.file_name();
+                if matches!(name.to_str(), Some("target" | ".rekindle" | "node_modules")) {
+                    continue;
+                }
+                if e.path().is_dir() {
+                    stack.push(sub.join(&name));
+                } else {
+                    std::fs::copy(e.path(), to.join(&sub).join(&name)).unwrap();
+                }
+            }
+        }
+        to
+    }
+
+    fn same_component_every_time(rel: &str) {
+        let dir = needs!(plugin_dir(rel));
+        let first = build(&dir);
+        assert!(first == build(&dir), "{rel}: a second build differs");
+        let elsewhere = copy_elsewhere(rel);
+        let moved = build(&elsewhere);
+        let _ = std::fs::remove_dir_all(scratch(rel));
+        assert!(
+            first == moved,
+            "{rel}: a build from another directory differs"
+        );
+    }
+
+    #[test]
+    fn a_typescript_plugin() {
+        same_component_every_time("fixtures/ts-sdk");
+    }
+
+    #[test]
+    fn a_plugin_in_jsx() {
+        same_component_every_time("ts/kaomoji");
+    }
+}

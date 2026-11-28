@@ -29,6 +29,7 @@ use crate::runtime::{self, Inspection};
 
 pub mod guest;
 pub mod js;
+mod qjs_runtime;
 mod strip;
 
 /// The target Rust plugins compile to.
