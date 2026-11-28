@@ -105,18 +105,19 @@ fn the_platforms_name_real_components_and_root_kinds() {
 
 #[test]
 fn a_platforms_components_are_checked_against_the_table() {
-    let mut got = expected_components("desktop").unwrap();
-    assert!(component_problems("desktop", &got).is_empty());
-    let input = got.iter_mut().find(|(c, _)| c == "input").unwrap();
-    assert!(!input.1.contains(&"multiline".to_string()));
-    input.1.push("multiline".into());
-    let p = component_problems("desktop", &got);
+    let mut got = expected_components("phones").unwrap();
+    assert!(component_problems("phones", &got).is_empty());
+    assert!(!got.iter().any(|(c, _)| c == "page"));
+    got.push(("page".into(), Vec::new()));
+    let p = component_problems("phones", &got);
     assert_eq!(
         p,
-        ["`input/multiline` is reported, but components.toml lists it as missing"]
+        ["`page` is reported, but components.toml lists it as missing"]
     );
-    got.retain(|(c, _)| c != "slider");
-    assert_eq!(component_problems("desktop", &got).len(), 2);
+    got.retain(|(c, _)| c != "page" && c != "slider");
+    let input = got.iter_mut().find(|(c, _)| c == "input").unwrap();
+    input.1.push("bogus".into());
+    assert_eq!(component_problems("phones", &got).len(), 2);
 }
 
 fn opened(r: &Root) -> Line {

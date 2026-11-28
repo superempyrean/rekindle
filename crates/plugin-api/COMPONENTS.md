@@ -78,8 +78,6 @@ Desktop: The client's `TextInput` and `FieldState`.
 
 Phones: The guest's `input` kind: `changeText` is `input` and the return key `submit`. A `multiline` field grows to several lines, and its return key starts a new one.
 
-Not drawn on desktop yet: `multiline`.
-
 ## `switch`
 
 An on/off switch with a label.

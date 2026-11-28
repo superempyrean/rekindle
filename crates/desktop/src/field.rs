@@ -9,6 +9,8 @@
 //!   `mov r9, r8; mov r8, rdx; mov rsi, rcx; xor edx, edx; call inner`,
 //!   and `new_multiline` the same one with `mov dl, 1`. Both call the same
 //!   inner function.
+//! - `cx.new(|cx| FieldState::new_multiline(window, cx))` has copies of the
+//!   same shape, with the multi-line thunk as the fifth call.
 //! - `cx.new(|cx| FieldState::new(window, cx))` is generic over its
 //!   closure, and the client keeps many copies of it. Each one bumps the
 //!   `App`'s pending updates (`inc qword [rdx + disp32]`), keeps `window`
@@ -54,6 +56,9 @@ pub struct Field {
     /// `cx.new(|cx| FieldState::new(window, cx))`:
     /// `(out: *mut Entity, app, window) -> out`.
     pub cx_new: u64,
+    /// `cx.new(|cx| FieldState::new_multiline(window, cx))`, with the same
+    /// arguments.
+    pub cx_new_multiline: u64,
     /// `<AnyEntity as Drop>::drop(&mut Entity)`.
     pub entity_drop: u64,
     /// `EntityMap`'s lookup: `(map, index: u32, generation: u32) -> data`.
@@ -112,9 +117,9 @@ fn call_target(image: &Image<'_>, at: u64) -> Option<u64> {
     Some((at + 4).wrapping_add_signed(i64::from(rel)))
 }
 
-/// `FieldState::new`: the single-line thunk whose inner function the
-/// multi-line one calls too.
-fn field_state_new(image: &Image<'_>) -> Result<(u64, u64)> {
+/// `FieldState::new` and `new_multiline`: the two thunks that call one
+/// inner function, and that function.
+fn field_state_new(image: &Image<'_>) -> Result<(u64, u64, u64)> {
     let mut single = Vec::new();
     let mut multi = Vec::new();
     for at in image.find(THUNK) {
@@ -130,20 +135,24 @@ fn field_state_new(image: &Image<'_>) -> Result<(u64, u64)> {
         if next == SINGLE {
             single.push((start, inner));
         } else if next == MULTILINE {
-            multi.push(inner);
+            multi.push((start, inner));
         }
     }
-    let pairs: Vec<(u64, u64)> = single
+    let found: Vec<(u64, u64, u64)> = single
         .iter()
-        .filter(|(_, inner)| multi.contains(inner))
-        .copied()
+        .flat_map(|&(s, inner)| {
+            multi
+                .iter()
+                .filter(move |m| m.1 == inner)
+                .map(move |&(m, _)| (s, m, inner))
+        })
         .collect();
-    one_of("FieldState::new", &pairs)
+    one_of("FieldState::new", &found)
 }
 
 /// The `cx.new` copies that make `FieldState::new` their fifth call, and
 /// the `Entity::clone` they call second.
-fn cx_new(image: &Image<'_>, thunk: u64) -> Result<(u64, u64)> {
+fn cx_new_copy(image: &Image<'_>, thunk: u64) -> Result<(u64, u64)> {
     let mut found = Vec::new();
     for (site, _) in image.calls_into(&[thunk]) {
         let Some((start, _)) = image.function(site) else {
@@ -635,8 +644,12 @@ fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64)> {
 
 /// Find the text field's functions in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<Field> {
-    let (thunk, inner) = field_state_new(image)?;
-    let (cx_new, clone) = cx_new(image, thunk)?;
+    let (thunk, multiline, inner) = field_state_new(image)?;
+    let (cx_new, clone) = cx_new_copy(image, thunk)?;
+    let (cx_new_multiline, clone_multiline) = cx_new_copy(image, multiline)?;
+    if clone_multiline != clone {
+        bail!("the two cx.new copies call different clones");
+    }
     let entity_drop = entity_drop(image)?;
     let (text, entity_get, entities_at) = text(image)?;
     let (input_into_any, input_size) = input_into_any(image)?;
@@ -651,6 +664,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
     let (state_focus, state_check) = state_focus(image, focus_at)?;
     Ok(Field {
         cx_new,
+        cx_new_multiline,
         entity_drop,
         entity_get,
         entities_at,
@@ -684,6 +698,7 @@ mod tests {
         eprintln!("{f:#x?}");
         let rva = |va: u64| va - image.base();
         assert_eq!(rva(f.cx_new), 0x1905030);
+        assert_eq!(rva(f.cx_new_multiline), 0x19066b0);
         assert_eq!(rva(f.entity_drop), 0x878cdd0);
         assert_eq!(rva(f.entity_get), 0x876ffb0);
         assert_eq!(f.entities_at, 0x28);

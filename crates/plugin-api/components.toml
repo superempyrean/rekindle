@@ -43,7 +43,7 @@ icons = [
 ]
 
 [platforms.desktop]
-missing = ["input/multiline"]
+missing = []
 
 [platforms.phones]
 missing = ["page"]
