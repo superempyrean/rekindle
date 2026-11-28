@@ -24,6 +24,7 @@ mod picker;
 mod rekindle;
 pub mod slash;
 pub mod theme;
+pub mod trees;
 pub mod tweaks;
 
 use std::path::PathBuf;
@@ -262,6 +263,10 @@ impl Driver {
 
     /// Run the interactions the client routed back since the last call.
     pub fn pump(&mut self) {
+        let inputs = trees::drain();
+        if !inputs.is_empty() {
+            self.rekindle.tree_inputs(inputs);
+        }
         for click in rekindle_ui_hook::drain_clicks() {
             match click {
                 Click::Command { plugin, id } => self.rekindle.run_command(&plugin, &id),

@@ -13,13 +13,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rekindle_plugin_host::api;
-use rekindle_plugin_host::backend::ClientBackend;
 use rekindle_plugin_host::backend::cache::CacheStore;
+use rekindle_plugin_host::backend::{ClientBackend, lowered};
 use rekindle_plugin_host::model::{
     Action, ActionError, Element, Icon, OverlaySprite, Panel, SLOT_CHANNEL_MENU,
     SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
     SLOT_PROFILE_SECTION, SLOT_USER_MENU, SlotError, SlotItem, SurfaceStyle, ThemeValue, Tint,
-    ToastKind, Tweak, TweakError, UiError, UiOp,
+    ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
 };
 use rekindle_plugin_host::tokens::{self, ThemeError, TokenInfo};
 use rekindle_ui_hook::registry::Surfaces;
@@ -864,7 +864,32 @@ impl ClientBackend for DetourBackend {
         }
     }
 
+    /// A root of a kind the platform draws (`trees::draw`) is kept for the
+    /// platform; the others are drawn as panel elements.
+    fn show_tree(&mut self, plugin: &str, root: &TreeRoot) -> Result<(), UiError> {
+        if crate::trees::draws(root) {
+            crate::trees::show(plugin, root);
+            return Ok(());
+        }
+        lowered::show(self, plugin, root)
+    }
+
+    fn close_tree(&mut self, plugin: &str, root: &TreeRoot) {
+        if crate::trees::draws(root) {
+            crate::trees::close(plugin, root);
+            return;
+        }
+        lowered::close(self, plugin, root);
+    }
+
+    fn tree_components(&self) -> Vec<(String, Vec<String>)> {
+        crate::trees::drawing().map_or_else(rekindle_plugin_host::model::lowered_components, |d| {
+            d.components
+        })
+    }
+
     fn plugin_unloaded(&mut self, plugin: &str) {
+        crate::trees::unloaded(plugin);
         rekindle_ui_hook::decor::plugin_unloaded(plugin);
         self.shared.surfaces.lock().unwrap().plugin_unloaded(plugin);
         self.shared.elements.lock().unwrap().plugin_unloaded(plugin);

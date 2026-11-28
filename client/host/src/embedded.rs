@@ -40,6 +40,17 @@ pub use rekindle_extension::LiveSelection;
 pub use rekindle_extension::read_cache;
 use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
+
+/// Plugins' `ui-tree` roots, for a platform that draws them itself: the
+/// shared model ([`trees`](rekindle_extension::trees)) and the types of a
+/// tree.
+pub mod ui_tree {
+    pub use rekindle_extension::trees::*;
+    pub use rekindle_plugin_host::model::components::{drawn_variant, schema};
+    pub use rekindle_plugin_host::model::{
+        Color, Mods, NodeId, Placement, PropValue, RootKind, TreeRoot, TreeValue, TreeView,
+    };
+}
 use rekindle_extension::{Driver, ExtArgs, RecoveredProfile};
 pub use rekindle_plugin_host::backend::cache::{CacheStore, StoreReader};
 use rekindle_plugin_host::manager;

@@ -745,6 +745,44 @@ impl Rekindle {
         self.check_faults();
     }
 
+    /// Deliver what the user did to the trees the platform draws.
+    pub(crate) fn tree_inputs(&mut self, inputs: Vec<crate::trees::Input>) {
+        use crate::trees::Input;
+        use rekindle_plugin_host::model::TreeEvent;
+        for i in inputs {
+            let (plugin, result) = match i {
+                Input::Event {
+                    plugin,
+                    node,
+                    kind,
+                    value,
+                    mods,
+                } => {
+                    let ev = TreeEvent {
+                        node,
+                        kind: kind.to_string(),
+                        value,
+                        mods,
+                    };
+                    let r = self.runtime.tree_events(&plugin, vec![ev]);
+                    (plugin, r)
+                }
+                Input::Closed { plugin, surface } => {
+                    let r = self.runtime.close_root(&plugin, &surface).map(|_| ());
+                    (plugin, r)
+                }
+            };
+            if let Err(e) = result {
+                self.host_log(
+                    &plugin,
+                    LogLevel::Warn,
+                    &format!("tree event dropped: {e:#}"),
+                );
+            }
+        }
+        self.check_faults();
+    }
+
     // ---- gateway dispatches (`backend::gateway`) ----
 
     /// The event kinds some plugin's `event-filter` sees now. A dispatch of
