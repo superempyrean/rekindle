@@ -27,6 +27,13 @@
 //! one for the themes, and the developer-mode switch. Each row opens a
 //! [`List`] of installed plugins, whose cards open the plugin's page, and
 //! `back` goes from the page to its list and from the list to the menu.
+//!
+//! The platform reports what it found of the client build with
+//! [`Manager::set_health`]. The Client build page lists each integration
+//! point, found or not, and says when the release channel doesn't list the
+//! build as supported. A critical point not found opens a page offering to
+//! fetch a newer rekindle ([`Manager::wants_attention`]), which a platform
+//! shows as a dialog.
 
 pub mod console;
 
@@ -35,6 +42,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::capability::{Capability, Trust};
+use crate::health::Health;
 use crate::home::{DEVELOPER_MODE_WARNING, Home, InstallRecord, InstallState, Installed};
 use crate::manifest::{self, Manifest};
 use crate::model::{
@@ -86,6 +94,9 @@ pub enum Effect {
     /// Run a console action ([`console::run`]) against the client's runtime
     /// and pass the result to [`Manager::set_console_result`].
     Eval { command: String },
+    /// Check the release channel for a newer rekindle now, off the UI
+    /// thread, and pass the result to [`Manager::rekindle_checked`].
+    UpdateRekindle,
 }
 
 /// What [`sync`] did.
@@ -178,6 +189,10 @@ enum View {
     /// in the channel.
     Detail(String),
     DeveloperMode,
+    /// What the platform found of the client build.
+    Health,
+    /// A critical integration point wasn't found: fetch a newer rekindle?
+    Outdated,
     Review(Box<Pending>),
     Remove {
         id: String,
@@ -215,6 +230,8 @@ pub struct Manager {
     /// first time the Themes page shows.
     quick: Option<String>,
     console_result: Option<String>,
+    /// What the platform found of the client build ([`Manager::set_health`]).
+    health: Option<Health>,
 }
 
 /// What a slot is, as the user would say it.
@@ -275,6 +292,7 @@ impl Manager {
             console_input: String::new(),
             quick: None,
             console_result: None,
+            health: None,
         };
         m.refresh_reviews();
         m
@@ -321,6 +339,33 @@ impl Manager {
             .iter()
             .find(|(m, _)| m == id)
             .map_or(&[], |(_, lines)| lines.as_slice())
+    }
+
+    /// What the platform found of the client build it runs in. If a
+    /// critical integration point is missing and the panel shows its grid,
+    /// the page offering a newer rekindle opens.
+    pub fn set_health(&mut self, health: Health) {
+        let critical = !health.critical_missing().is_empty();
+        self.health = Some(health);
+        if critical && matches!(self.view, View::Grid) {
+            self.view = View::Outdated;
+        }
+    }
+
+    /// Whether the panel shows the page offering a newer rekindle, which a
+    /// platform shows over the client as a dialog.
+    pub fn wants_attention(&self) -> bool {
+        matches!(self.view, View::Outdated)
+    }
+
+    /// The result of an [`Effect::UpdateRekindle`]: the version downloaded,
+    /// or `None` when the channel has nothing newer.
+    pub fn rekindle_checked(&mut self, result: Result<Option<String>>) {
+        self.notice = Some(match result {
+            Ok(Some(v)) => format!("rekindle {v} is downloaded. Restart the client to use it."),
+            Ok(None) => "The release channel has no newer rekindle.".into(),
+            Err(e) => format!("Couldn't check for a newer rekindle: {e:#}"),
+        });
     }
 
     /// The client's recent plugin log records, oldest first, for the
@@ -409,6 +454,8 @@ impl Manager {
                 ));
                 el.push(button("cancel", "Cancel", false));
             }
+            View::Health => self.health_page(&mut el),
+            View::Outdated => self.outdated(&mut el),
             View::Review(p) => review_elements(&p.screen, &mut el),
             View::Remove { name, .. } => {
                 el.push(Element::Heading {
@@ -434,7 +481,7 @@ impl Manager {
     /// `developer-mode`. Pages opened from here are [`Manager::panel`]'s.
     pub fn menu(&self) -> Panel {
         let installed = self.home.installed().unwrap_or_default();
-        let cards = List::ALL
+        let mut cards: Vec<Card> = List::ALL
             .into_iter()
             .map(|list| {
                 let of: Vec<&Installed> =
@@ -450,6 +497,16 @@ impl Manager {
                 }
             })
             .collect();
+        if let Some(h) = &self.health {
+            cards.push(Card {
+                id: "health".into(),
+                title: "Client build".into(),
+                meta: self.health_summary(h),
+                text: String::new(),
+                state: String::new(),
+                action: None,
+            });
+        }
         Panel {
             id: PANEL.into(),
             title: "rekindle".into(),
@@ -794,6 +851,14 @@ impl Manager {
         }
         el.push(button("check-updates", "Check for updates now", false));
         el.push(Element::Separator);
+        if let Some(h) = &self.health {
+            el.push(Element::Heading {
+                text: "Client build".into(),
+            });
+            el.push(text(self.health_summary(h)));
+            el.push(button("health", "Show what rekindle found", false));
+            el.push(Element::Separator);
+        }
         el.push(Element::Heading {
             text: "Install from a file".into(),
         });
@@ -821,6 +886,109 @@ impl Manager {
                 false,
             ));
         }
+    }
+
+    // ---- the client build ----
+
+    /// One line about the build: whether it is supported, and how many
+    /// integration points were found.
+    fn health_summary(&self, h: &Health) -> String {
+        let missing = h.missing().count();
+        let points = if missing == 0 {
+            format!("All {} integration points found", h.integrations.len())
+        } else {
+            format!(
+                "{missing} of {} integration points not found",
+                h.integrations.len()
+            )
+        };
+        match self.supported(h) {
+            Some(false) => format!("Not on the list of supported builds. {points}"),
+            _ => points,
+        }
+    }
+
+    /// Whether the cached channel lists the build. `None` when there is no
+    /// channel or the build is unknown.
+    fn supported(&self, h: &Health) -> Option<bool> {
+        h.supported(&self.home.cached_channel()?.builds)
+    }
+
+    /// The Client build page.
+    fn health_page(&self, el: &mut Vec<Element>) {
+        let Some(h) = &self.health else {
+            el.push(header("Client build".into(), String::new(), None, None));
+            el.push(text("The client hasn't reported its build."));
+            return;
+        };
+        let build = h.build.as_deref().unwrap_or("unknown");
+        el.push(header(
+            "Client build".into(),
+            format!("{build} on {}", h.platform_name()),
+            None,
+            Some(("update-rekindle".into(), "Check for a newer rekindle")),
+        ));
+        match self.supported(h) {
+            Some(true) => el.push(text("rekindle has been checked against this build.")),
+            Some(false) => el.push(text(
+                "rekindle hasn't been checked against this build. Features that need an integration point that wasn't found won't work.",
+            )),
+            None if h.build.is_none() => el.push(text("rekindle couldn't read the client's build.")),
+            None => el.push(text(
+                "The supported builds are listed in the release channel, which hasn't been read yet.",
+            )),
+        }
+        let missing: Vec<_> = h.missing().collect();
+        if !missing.is_empty() {
+            el.push(Element::Heading {
+                text: format!("Not found ({})", missing.len()),
+            });
+            for i in missing {
+                let needed = if i.critical {
+                    ", needed by rekindle"
+                } else {
+                    ""
+                };
+                let why = i.error.as_deref().unwrap_or_default();
+                el.push(text(format!("{}{needed}: {why}", i.name)));
+            }
+        }
+        let found: Vec<&str> = h
+            .integrations
+            .iter()
+            .filter(|i| i.found())
+            .map(|i| i.name.as_str())
+            .collect();
+        if !found.is_empty() {
+            el.push(Element::Heading {
+                text: format!("Found ({})", found.len()),
+            });
+            el.push(text(found.join(", ")));
+        }
+    }
+
+    /// The page offering a newer rekindle.
+    fn outdated(&self, el: &mut Vec<Element>) {
+        el.push(Element::Heading {
+            text: "rekindle needs an update".into(),
+        });
+        let names: Vec<&str> = self
+            .health
+            .iter()
+            .flat_map(Health::critical_missing)
+            .map(|i| i.name.as_str())
+            .collect();
+        el.push(text(format!(
+            "This build of the client changed, and rekindle couldn't find {}. A newer rekindle from the release channel may support it.",
+            names.join(", ")
+        )));
+        el.push(button(
+            "update-rekindle",
+            "Check for a newer rekindle",
+            false,
+        ));
+        el.push(button("health", "Show what rekindle found", false));
+        el.push(button("cancel", "Not now", false));
     }
 
     // ---- a plugin's page ----
@@ -1084,6 +1252,7 @@ impl Manager {
                 self.notice = Some("Checking for updates…".into());
                 Ok(vec![Effect::CheckUpdates])
             }
+            "health" | "update-rekindle" => Ok(self.act_on_build(element)),
             "auto-updates" => {
                 self.home.set_manual_updates(!on)?;
                 Ok(Vec::new())
@@ -1157,6 +1326,19 @@ impl Manager {
             }
             other => bail!("unknown control `{other}`"),
         }
+    }
+
+    /// The Client build page's controls and the offer of a newer rekindle.
+    fn act_on_build(&mut self, element: &str) -> Vec<Effect> {
+        if element == "health" {
+            self.view = View::Health;
+            return Vec::new();
+        }
+        self.notice = Some("Checking for a newer rekindle…".into());
+        if matches!(self.view, View::Outdated) {
+            self.view = View::Health;
+        }
+        vec![Effect::UpdateRekindle]
     }
 
     /// From a plugin's page to the list it was opened from, else to the

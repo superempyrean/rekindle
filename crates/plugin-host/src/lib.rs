@@ -18,7 +18,8 @@
 //!   [`storage`]: each plugin's key-value storage.
 //! - [`net`]: HTTP for `network`, limited to the declared hosts.
 //! - [`home`]: installed plugins and developer mode; [`review`]: the install
-//!   screen; [`manager`]: rekindle's own settings panel.
+//!   screen; [`manager`]: rekindle's own settings panel, with
+//!   [`health`], what the platform found of the client build.
 //! - [`channel`] and [`updates`]: the signed release channel and updating
 //!   from it; [`store`]: the community index as the user browses it;
 //!   [`index`]: checking and building plugins for the index.
@@ -33,6 +34,7 @@ mod bindings;
 pub mod builder;
 pub mod capability;
 pub mod channel;
+pub mod health;
 pub mod home;
 pub mod index;
 pub mod manager;

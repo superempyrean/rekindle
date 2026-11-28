@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use rekindle_plugin_host::capability::Capability;
 use rekindle_plugin_host::channel::{self, Location};
+use rekindle_plugin_host::health::{Health, Integration};
 use rekindle_plugin_host::home::{Home, InstallState, TrustContext};
 use rekindle_plugin_host::manager::{self, Effect, Manager, PANEL, Synced};
 use rekindle_plugin_host::manifest::{self, UpdateSource};
@@ -727,4 +728,103 @@ fn the_menu_opens_a_list_of_plugins_or_themes_and_back_returns() {
         vec![Effect::SyncAll]
     );
     assert!(!home.developer_mode().unwrap());
+}
+
+/// What a platform reports of a client build: two points, `settings`
+/// found or not.
+fn health(build: &str, settings: bool) -> Health {
+    Health {
+        platform: "windows".into(),
+        build: Some(build.into()),
+        integrations: vec![
+            Integration {
+                name: "the settings page".into(),
+                critical: true,
+                error: (!settings).then(|| "no call to Page::title".into()),
+            },
+            Integration {
+                name: "the image fetch".into(),
+                critical: false,
+                error: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn the_client_build_page_lists_what_was_found_and_warns_off_the_supported_list() {
+    let dir = scratch("health");
+    let project = Keypair::generate("Project").unwrap();
+    let home =
+        Home::new(dir.join("home")).with_trust(TrustContext::with_keys(vec![project.public()]));
+    let mut c = channel::Channel::new("test", 1, updates::now() + DAY);
+    c.builds = vec![channel::SupportedBuild::new("windows", "2208")];
+    let (bytes, sig) = c.sign(&project);
+    home.accept_channel(&bytes, &sig, updates::now()).unwrap();
+    let mut m = Manager::new(home);
+    assert!(
+        !m.menu()
+            .elements
+            .iter()
+            .any(|e| format!("{e:?}").contains("health")),
+        "no card before the platform reports"
+    );
+
+    m.set_health(health("2208", true));
+    assert!(!m.wants_attention());
+    let menu = format!("{:?}", m.menu().elements);
+    assert!(menu.contains("All 2 integration points found"), "{menu}");
+    click(&mut m, "health");
+    assert!(has(&m, "2208 on Windows"), "{:?}", shown(&m));
+    assert!(has(&m, "rekindle has been checked against this build."));
+    assert!(has(&m, "Found (2)"));
+
+    m.set_health(health("2209", true));
+    assert!(has(&m, "rekindle hasn't been checked against this build."));
+    let menu = format!("{:?}", m.menu().elements);
+    assert!(
+        menu.contains("Not on the list of supported builds."),
+        "{menu}"
+    );
+    click(&mut m, "back");
+    assert!(m.detail_of().is_none() && !m.wants_attention());
+}
+
+#[test]
+fn a_critical_point_not_found_offers_a_newer_rekindle() {
+    let dir = scratch("outdated");
+    let mut m = Manager::new(Home::new(dir.join("home")));
+    m.set_health(health("2209", false));
+    assert!(m.wants_attention());
+    assert!(
+        has(&m, "rekindle couldn't find the settings page."),
+        "{:?}",
+        shown(&m)
+    );
+
+    assert_eq!(
+        click(&mut m, "update-rekindle"),
+        vec![Effect::UpdateRekindle]
+    );
+    assert!(!m.wants_attention());
+    assert!(has(&m, "Not found (1)"));
+    assert!(has(
+        &m,
+        "the settings page, needed by rekindle: no call to Page::title"
+    ));
+    m.rekindle_checked(Ok(Some("0.14.0".into())));
+    assert!(has(&m, "rekindle 0.14.0 is downloaded."));
+
+    // Not now: the dialog closes and doesn't come back on its own.
+    let mut m = Manager::new(Home::new(dir.join("home2")));
+    m.set_health(health("2209", false));
+    click(&mut m, "cancel");
+    assert!(!m.wants_attention());
+    click(&mut m, "health");
+    click(&mut m, "back");
+    m.set_health(health("2209", false));
+    assert!(
+        m.wants_attention(),
+        "reported again with the panel on its grid"
+    );
 }

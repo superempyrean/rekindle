@@ -22,6 +22,7 @@ mod convert;
 mod overlay;
 mod picker;
 mod rekindle;
+pub mod self_update;
 pub mod slash;
 pub mod theme;
 pub mod trees;

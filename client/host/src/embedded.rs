@@ -22,6 +22,11 @@
 //! A tweak named in `Options::tweaks` is one the platform carries out
 //! itself. Its hooks read the value with [`tweaks::on`].
 //!
+//! `Options::health` is what the platform found of the client build,
+//! shown in rekindle's settings. When a critical integration point is
+//! missing, [`Snapshot::attention`] is set while the Manager's panel shows
+//! the page offering a newer rekindle, for the platform to show as a dialog.
+//!
 //! [`stop`] ends the runtime: its thread returns, the plugins are dropped
 //! and the process's wasmtime engine with them. A platform that unloads the
 //! library holding the runtime calls [`unloadable`] before [`start`], and
@@ -40,6 +45,8 @@ pub use rekindle_extension::LiveSelection;
 pub use rekindle_extension::read_cache;
 use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
+/// What a platform reports of the client build (`Options::health`).
+pub use rekindle_plugin_host::health;
 
 /// Plugins' `ui-tree` roots, for a platform that draws them itself: the
 /// shared model ([`trees`](rekindle_extension::trees)) and the types of a
@@ -98,6 +105,8 @@ pub struct Options {
     /// aren't drawn.
     pub surfaces: Vec<String>,
     pub style_platform: Option<rekindle_plugin_host::model::Platform>,
+    /// What the platform found of the client build.
+    pub health: Option<health::Health>,
 }
 
 /// What the runtime last made of its plugins.
@@ -127,6 +136,9 @@ pub struct Snapshot {
     pub slash_commands: Vec<String>,
     /// Log lines the plugins wrote, the last [`LOG_LINES`].
     pub log: Vec<String>,
+    /// The Manager's panel shows the page offering a newer rekindle
+    /// (`Manager::wants_attention`).
+    pub attention: bool,
 }
 
 /// How many of the plugins' log lines a snapshot keeps.
@@ -310,6 +322,7 @@ fn run_with(o: &Options, requests: &std::sync::mpsc::Receiver<net::Request>) {
             started_ms,
             developer_mode: home.developer_mode().unwrap_or(false),
             log: lines.clone(),
+            attention: driver.rekindle().wants_attention(),
             ..take(&mut driver)
         };
         let ids: Vec<String> = now.plugins.iter().map(|p| p.id.clone()).collect();
@@ -412,6 +425,9 @@ fn up(o: &Options) -> anyhow::Result<Driver> {
     driver.use_framework_theme(o.palettes.clone());
     if let Some(p) = o.style_platform {
         driver.set_style_platform(p);
+    }
+    if let Some(h) = &o.health {
+        driver.rekindle().set_health(h.clone());
     }
     driver.rekindle().start_plugins();
     Ok(driver)
@@ -536,6 +552,15 @@ mod tests {
             network: false,
             surfaces: Vec::new(),
             style_platform: None,
+            health: Some(health::Health {
+                platform: "windows".into(),
+                build: Some("2209".into()),
+                integrations: vec![health::Integration {
+                    name: "the settings page".into(),
+                    critical: true,
+                    error: Some("not found".into()),
+                }],
+            }),
         }));
         let deadline = Instant::now() + Duration::from_secs(30);
         let shot = loop {
@@ -549,6 +574,7 @@ mod tests {
         assert!(shot.plugins.is_empty());
         assert!(!shot.developer_mode);
         assert!(shot.theme.is_empty());
+        assert!(shot.attention, "a critical point is missing");
         // The menu is read before the first snapshot is published.
         let lists: Vec<(String, String)> = match menu().first() {
             Some(Widget::Cards(cards)) => cards
@@ -562,6 +588,10 @@ mod tests {
             [
                 ("list:plugins".to_string(), "0 installed, 0 on".to_string()),
                 ("list:themes".to_string(), "0 installed, 0 on".to_string()),
+                (
+                    "health".to_string(),
+                    "1 of 1 integration points not found".to_string()
+                ),
             ]
         );
         assert!(matches!(

@@ -97,20 +97,11 @@ fn update_install() -> String {
         Ok(root) => rekindle_install::Install::new(root),
         Err(e) => return format!("error: {e:#}"),
     };
-    let location = rekindle_plugin_host::home::Home::from_env().and_then(|h| h.channel_location());
-    let did = match location {
-        Ok(Some(location)) => rekindle_release::update::run(
-            &install,
-            &location,
-            &rekindle_release::signing::first_party_keys(),
-            rekindle_plugin_host::updates::now(),
-        )
-        .map(|r| format!("{r:?}")),
-        Ok(None) => Ok("no release channel".into()),
-        Err(e) => Err(e),
-    };
-    did.unwrap_or_else(|e| {
-        install.log(&format!("{e:#}"));
-        format!("error: {e:#}")
-    })
+    rekindle_extension::self_update::run().map_or_else(
+        |e| {
+            install.log(&format!("{e:#}"));
+            format!("error: {e:#}")
+        },
+        |r| format!("{r:?}"),
+    )
 }

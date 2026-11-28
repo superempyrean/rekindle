@@ -82,6 +82,8 @@ pub struct Rekindle {
     picker: Option<Picker>,
     /// A download running off the UI thread: (plugin id, result).
     download: Option<(String, mpsc::Receiver<Result<Download>>)>,
+    /// A check for a newer rekindle running off the UI thread.
+    self_update: Option<mpsc::Receiver<Result<Option<String>>>>,
     /// Third-party updates already announced in a toast: (id, version).
     announced: BTreeSet<(String, String)>,
     /// The user pressed "Check for updates now".
@@ -176,6 +178,7 @@ impl Rekindle {
             manager,
             picker: None,
             download: None,
+            self_update: None,
             announced: BTreeSet::new(),
             check_asked: false,
             settings_shown: None,
@@ -337,6 +340,7 @@ impl Rekindle {
         }
         self.take_pick();
         self.take_download();
+        self.take_self_update();
         self.apply_updates();
         self.check_faults();
         if self.manager.console_open() {
@@ -495,13 +499,22 @@ impl Rekindle {
                         self.synced(&id, &r);
                     }
                 }
+                Effect::UpdateRekindle if self.self_update.is_none() => {
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        // The receiver is gone only when rekindle is.
+                        let _ = tx.send(crate::self_update::check());
+                    });
+                    self.self_update = Some(rx);
+                }
                 Effect::PickFile if self.picker.is_none() => match Picker::open() {
                     Ok(p) => self.picker = Some(p),
                     Err(e) => self
                         .manager
                         .set_notice(format!("Couldn't open the file dialog: {e}")),
                 },
-                Effect::PickFile => {}
+                // Already open, or already checking.
+                Effect::PickFile | Effect::UpdateRekindle => {}
                 Effect::Dev { id, on } => {
                     let idx = self.sources.iter().position(|s| {
                         s.origin == Origin::Dev && s.id.as_deref() == Some(id.as_str())
@@ -617,6 +630,32 @@ impl Rekindle {
         let effects = self.manager.downloaded(&id, result);
         self.run_effects(effects);
         self.show_manager();
+    }
+
+    /// The check for a newer rekindle finished: show what it found.
+    fn take_self_update(&mut self) {
+        let Some(rx) = &self.self_update else { return };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("the check stopped")),
+        };
+        self.self_update = None;
+        self.manager.rekindle_checked(result);
+        self.show_manager();
+    }
+
+    /// What the platform found of the client build, for rekindle's
+    /// settings (`Manager::set_health`).
+    pub fn set_health(&mut self, health: rekindle_plugin_host::health::Health) {
+        self.manager.set_health(health);
+        self.show_manager();
+    }
+
+    /// Whether rekindle's panel shows the page offering a newer rekindle,
+    /// which the platform shows as a dialog.
+    pub fn wants_attention(&self) -> bool {
+        self.manager.wants_attention()
     }
 
     /// The file picker closed: review or install the choice.

@@ -12,6 +12,9 @@ crate-type = ["rlib"]
 
 [dependencies]
 rekindle-plugin-host = { workspace = true }
+# Fetching a newer rekindle from the release channel (`self_update`).
+rekindle-install = { workspace = true }
+rekindle-release = { workspace = true }
 # The reversible x64 detour, for the theme function.
 rekindle-hook = { workspace = true }
 # Type-free UI contributions from recovered layout.
