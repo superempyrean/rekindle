@@ -1,22 +1,44 @@
 use rekindle_plugin_host::MockBackend;
-use rekindle_plugin_host::api::{CommandReply, OptionValue};
+use rekindle_plugin_host::api::{CommandReply, OptionValue, Target};
 use rekindle_plugin_host::model::{
-    Element, PropValue, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, Selector, SlotItem,
+    Mods, PropValue, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, Selector, SlotItem,
+    TreeValue, TreeView,
 };
 use rekindle_plugin_host::testing::Harness;
 
 const PLUGIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins/rust/kaomoji");
+const FACE: &str = "row[variant=tile] button[variant=ghost]";
+const STAR: &str = "row[variant=tile] button[icon=star]";
 
-/// The faces on the modal's buttons, in order.
+fn picker(h: &Harness) -> TreeView {
+    h.tree("kaomoji").expect("the picker is open")
+}
+
+fn all<'a>(v: &'a TreeView, selector: &str) -> Vec<&'a TreeView> {
+    v.select_all(&Selector::parse(selector).unwrap())
+}
+
+/// The faces in the grid, in order.
 fn faces(h: &Harness) -> Vec<String> {
-    let modal = h.modal().expect("modal shown");
-    modal
-        .elements
+    all(&picker(h), FACE)
         .iter()
-        .filter_map(|e| match e {
-            Element::Button { id, label, .. } if id.starts_with("face-") => Some(label.clone()),
-            _ => None,
-        })
+        .map(|b| b.text_content())
+        .collect()
+}
+
+/// The tab picked.
+fn tab(h: &Harness) -> Option<String> {
+    let p = picker(h);
+    let tabs = p.select(&Selector::parse("tabs#category").unwrap())?;
+    tabs.prop("value")
+        .and_then(PropValue::as_text)
+        .map(String::from)
+}
+
+fn texts(h: &Harness) -> Vec<String> {
+    all(&picker(h), "text")
+        .iter()
+        .map(|t| t.text_content())
         .collect()
 }
 
@@ -40,25 +62,33 @@ fn registers_a_button_a_keybind_and_a_command() {
 }
 
 #[test]
+fn the_button_opens_a_popout_with_a_search_field() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    let p = picker(&h);
+    assert_eq!(p.component, "popout");
+    let search = p.select(&Selector::parse("input#search").unwrap()).unwrap();
+    assert!(search.listens.iter().any(|l| l == "input"));
+    assert_eq!(search.prop("autofocus"), Some(&PropValue::Flag(true)));
+    // Backends without popouts draw it as a modal.
+    assert_eq!(h.modal().unwrap().title, "Kaomoji");
+}
+
+#[test]
 fn picking_a_face_inserts_it_and_closes_the_picker() {
     let mut h = Harness::for_crate(PLUGIN).unwrap();
     open(&mut h);
     // Nothing used yet: the first category, not the empty recent list.
-    assert!(matches!(
-        &h.modal().unwrap().elements[1],
-        Element::Select { selected: 1, .. }
-    ));
+    assert_eq!(tab(&h).as_deref(), Some("Happy"));
     let first = faces(&h)[0].clone();
-    h.click("kaomoji", "face-0");
+    h.press(FACE);
     assert_eq!(composer(&h), first);
+    assert!(h.tree("kaomoji").is_none());
     assert!(h.modal().is_none());
 
     // Next time it opens on the recently used faces.
     open(&mut h);
-    assert!(matches!(
-        &h.modal().unwrap().elements[1],
-        Element::Select { selected: 0, .. }
-    ));
+    assert_eq!(tab(&h).as_deref(), Some("Recently used"));
     assert_eq!(faces(&h), vec![first.clone()]);
 
     // And they survive a restart.
@@ -68,81 +98,92 @@ fn picking_a_face_inserts_it_and_closes_the_picker() {
 }
 
 #[test]
+fn shift_click_keeps_the_picker_open() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    let first = faces(&h)[0].clone();
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    h.press_with(FACE, shift);
+    h.press_with(FACE, shift);
+    assert_eq!(composer(&h), format!("{first}{first}"));
+    assert!(h.tree("kaomoji").is_some());
+}
+
+#[test]
 fn categories_and_search() {
     let mut h = Harness::for_crate(PLUGIN).unwrap();
     open(&mut h);
-    let options = match &h.modal().unwrap().elements[1] {
-        Element::Select { options, .. } => options.clone(),
-        e => panic!("not the category list: {e:?}"),
-    };
-    let shrug = options.iter().position(|o| o == "Shrug").unwrap() as u32;
-    h.select("kaomoji", "category", shrug);
+    h.change("#category", TreeValue::Text("Shrug".into()));
     assert!(faces(&h).contains(&r"¯\_(ツ)_/¯".to_string()));
 
     // Searching hides the categories and searches all of them.
-    h.type_text("kaomoji", "search", "table flip");
-    assert!(
-        !h.modal()
-            .unwrap()
-            .elements
-            .iter()
-            .any(|e| matches!(e, Element::Select { .. }))
-    );
+    h.type_into("#search", "table flip");
+    assert!(tab(&h).is_none());
     let found = faces(&h);
     assert!(
         !found.is_empty() && found.iter().all(|f| f.contains('┻')),
         "{found:?}"
     );
     // A category name matches too.
-    h.type_text("kaomoji", "search", "anim");
+    h.type_into("#search", "anim");
     assert!(faces(&h).contains(&"ʕ •ᴥ•ʔ".to_string()));
 
-    h.type_text("kaomoji", "search", "zzzzzz");
+    h.type_into("#search", "zzzzzz");
     assert!(faces(&h).is_empty());
-    assert!(
-        h.modal()
-            .unwrap()
-            .elements
-            .iter()
-            .any(|e| matches!(e, Element::Text { text } if text.contains("No kaomoji")))
-    );
+    assert!(texts(&h).iter().any(|t| t.contains("No kaomoji")));
 }
 
 #[test]
-fn the_picker_is_a_tree_the_host_keeps() {
+fn a_star_pins_a_face() {
     let mut h = Harness::for_crate(PLUGIN).unwrap();
     open(&mut h);
-    let tree = h.tree("kaomoji").expect("the modal is a ui-tree root");
-    assert_eq!(tree.component, "modal");
-    let search = tree
-        .select(&Selector::parse("input#search").unwrap())
-        .expect("a search field");
-    assert!(search.listens.iter().any(|l| l == "input"));
+    let first = faces(&h)[0].clone();
+    h.press(STAR);
+    let star = picker(&h);
+    let star = all(&star, STAR)[0];
+    assert_eq!(star.prop("active"), Some(&PropValue::Flag(true)));
+    assert_eq!(star.prop("label"), Some(&PropValue::Text("Unpin".into())));
+    h.change("#category", TreeValue::Text("Pinned".into()));
+    assert_eq!(faces(&h), vec![first.clone()]);
+    assert_eq!(h.stored("pinned").as_deref(), Some(first.as_str()));
 
-    h.type_into("#search", "table flip");
-    let found: Vec<String> = h
-        .tree("kaomoji")
-        .unwrap()
-        .select_all(&Selector::parse("button").unwrap())
-        .iter()
-        .filter(|b| b.handle().is_some_and(|id| id.starts_with("face-")))
-        .map(|b| match b.prop("label") {
-            Some(PropValue::Text(t)) => t.clone(),
-            _ => String::new(),
-        })
-        .collect();
-    assert!(
-        !found.is_empty() && found.iter().all(|f| f.contains('┻')),
-        "{found:?}"
-    );
+    // Unpinned, the tab is empty again.
+    h.press(STAR);
+    assert!(faces(&h).is_empty());
+    assert!(texts(&h).iter().any(|t| t.contains("star")));
+}
 
-    let first = found[0].clone();
-    h.press("#face-0");
-    assert_eq!(composer(&h), first);
-    assert!(
-        h.tree("kaomoji").is_none(),
-        "picking a face closes the modal"
-    );
+#[test]
+fn the_users_own_faces_are_added_and_found() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    // Enter adds it.
+    h.type_into("#draft", "(=^･ω･^=)\n");
+    assert!(texts(&h).iter().any(|t| t == "Added (=^･ω･^=)"));
+    let draft = picker(&h);
+    let draft = draft.select(&Selector::parse("#draft").unwrap()).unwrap();
+    assert_eq!(draft.prop("value"), Some(&PropValue::Text(String::new())));
+    // So does the button, with what was typed before it.
+    h.type_into("#draft", "(o_O)");
+    h.press("#add");
+    assert_eq!(h.stored("custom").as_deref(), Some("(=^･ω･^=)\n(o_O)"));
+    h.type_into("#search", "=^");
+    assert_eq!(faces(&h)[0], "(=^･ω･^=)");
+}
+
+#[test]
+fn only_what_changed_is_sent() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    open(&mut h);
+    let before = picker(&h);
+    h.change("#category", TreeValue::Text("Shrug".into()));
+    let after = picker(&h);
+    // The search field is the same node, so it keeps its focus and caret.
+    let node = |v: &TreeView| v.select(&Selector::parse("#search").unwrap()).unwrap().node;
+    assert_eq!(node(&before), node(&after));
 }
 
 #[test]
@@ -195,38 +236,28 @@ fn with_picker() -> Harness {
     Harness::builder(PLUGIN).backend(b).start().unwrap()
 }
 
-/// The faces in the picker tab's panel, in order.
-fn tab_faces(h: &Harness) -> Vec<String> {
-    h.panel("kaomoji")
-        .expect("the tab's panel is shown")
-        .elements
-        .iter()
-        .filter_map(|e| match e {
-            Element::Button { id, label, .. } if id.starts_with("face-") => Some(label.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn a_tab_in_the_emoji_picker_replaces_the_chat_bar_button() {
     let mut h = with_picker();
+    eprintln!("LOG: {}", h.log_text());
     assert!(
         matches!(&h.slot_items(SLOT_EXPRESSION_PICKER_TAB)[..], [SlotItem::ListItem { id, title }] if id == "kaomoji" && title == "Kaomoji")
     );
     assert!(h.slot_items(SLOT_CHAT_BAR_BUTTON).is_empty());
     // The body is there before the tab is first picked.
-    let first = tab_faces(&h)[0].clone();
-    h.click_slot("kaomoji", rekindle_plugin_host::api::Target::None);
-    assert_eq!(tab_faces(&h)[0], first);
+    assert_eq!(picker(&h).component, "column");
+    assert!(h.panel("kaomoji").is_some());
+    let first = faces(&h)[0].clone();
+    h.click_slot("kaomoji", Target::None);
+    assert_eq!(faces(&h)[0], first);
 
     // A face goes in the composer, and the tab stays, with the face under
     // Recently used.
-    h.click("kaomoji", "face-0");
+    h.press(FACE);
     assert_eq!(composer(&h), first);
     assert!(h.modal().is_none());
-    h.select("kaomoji", "category", 0);
-    assert_eq!(tab_faces(&h), vec![first]);
+    h.change("#category", TreeValue::Text("Recently used".into()));
+    assert_eq!(faces(&h), vec![first]);
 }
 
 #[test]
@@ -237,5 +268,5 @@ fn works_without_the_chat_bar_button() {
     h.assert_active();
     assert!(h.log_text().contains("no chat-bar button"));
     h.keybind("open");
-    assert!(h.modal().is_some());
+    assert_eq!(picker(&h).component, "modal");
 }

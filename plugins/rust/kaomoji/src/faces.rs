@@ -190,14 +190,19 @@ pub(crate) fn all() -> impl Iterator<Item = (usize, &'static str, &'static str)>
         .flat_map(|(c, cat)| cat.faces.iter().map(move |(f, w)| (c, *f, *w)))
 }
 
-/// Faces matching `query`: every query word starts a word of the entry or
-/// its category name.
-pub(crate) fn search(query: &str) -> Vec<&'static str> {
+/// Faces matching `query`: the user's own faces that contain every query
+/// word, then the faces where every query word starts a word of the entry
+/// or its category name.
+pub(crate) fn search(query: &str, custom: &[String]) -> Vec<String> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Vec::new();
     }
-    all()
+    let own = custom
+        .iter()
+        .filter(|f| words.iter().all(|q| f.to_lowercase().contains(q.as_str())))
+        .cloned();
+    let found = all()
         .filter(|(c, _, tags)| {
             let cat = CATEGORIES[*c].name.to_lowercase();
             words.iter().all(|q| {
@@ -206,6 +211,6 @@ pub(crate) fn search(query: &str) -> Vec<&'static str> {
                     .any(|t| t.starts_with(q.as_str()))
             })
         })
-        .map(|(_, f, _)| f)
-        .collect()
+        .map(|(_, f, _)| f.to_string());
+    own.chain(found).collect()
 }
