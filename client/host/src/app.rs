@@ -329,6 +329,41 @@ pub fn poll() {
     poll_tree_dump();
     poll_test_compose();
     poll_pick();
+    poll_test_http();
+}
+
+/// A test run hands the plugins a REST request the client would send by
+/// writing it to this file in the config dir, one `METHOD URL` a line with
+/// its body after a tab. The host runs it past the plugins' `http-filter`s
+/// and logs what they made of it. Nothing is sent: a run can check a
+/// plugin that rewrites a message without sending one.
+const TEST_HTTP: &str = "http.txt";
+
+fn poll_test_http() {
+    let path = config_file(TEST_HTTP);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    // Written in place, as the app can't create files in the config dir.
+    let _ = std::fs::write(&path, "");
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (head, body) = match line.split_once('\t') {
+            Some((h, b)) => (h, Some(b)),
+            None => (line, None),
+        };
+        let Some((method, url)) = head.trim().split_once(' ') else {
+            log(&format!("test http {head:?}: want METHOD URL"));
+            continue;
+        };
+        let (decision, _) = crate::embedded::net::http_request(method, url.trim(), body);
+        log(&format!(
+            "test http {method} {} -> {decision:?}",
+            url.trim()
+        ));
+    }
 }
 
 /// A picker asks for the next press by leaving `press` in this file in the
