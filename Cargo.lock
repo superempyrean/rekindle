@@ -1246,6 +1246,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-activity-toggle"
+version = "0.1.0"
+dependencies = [
+ "rekindle-sdk",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3255,6 +3262,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "show-timeout-duration"
+version = "0.1.0"
+dependencies = [
+ "rekindle-sdk",
+]
+
+[[package]]
 name = "signature"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3628,6 +3642,14 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "translate"
+version = "0.1.0"
+dependencies = [
+ "rekindle-sdk",
+ "serde_json",
 ]
 
 [[package]]

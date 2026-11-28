@@ -1,0 +1,42 @@
+[package]
+name = "translate"
+version = "0.1.0"
+edition = "2024"
+description = "Translate a message from its menu, with the translation under it, and translate what you're about to write from a chat-bar button."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.translate"
+name = "Translate"
+capabilities = ["read-messages", "ui", "network", "act-local", "clipboard"]
+network = ["translate.googleapis.com"]
+
+[[package.metadata.rekindle.settings]]
+key = "target"
+type = "select"
+label = "Translate into"
+options = [
+    "English", "Spanish", "French", "German", "Italian", "Portuguese", "Dutch",
+    "Polish", "Russian", "Ukrainian", "Turkish", "Arabic", "Hebrew", "Hindi",
+    "Indonesian", "Vietnamese", "Thai", "Japanese", "Korean", "Chinese (Simplified)",
+    "Chinese (Traditional)", "Swedish", "Norwegian", "Danish", "Finnish", "Czech",
+    "Greek", "Hungarian", "Romanian",
+]
+default = "English"
+
+[[package.metadata.rekindle.settings]]
+key = "show-source"
+type = "toggle"
+label = "Say which language a message was in"
+default = true
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
