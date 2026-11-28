@@ -128,10 +128,9 @@ pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &
     match (platform, kind) {
         (Some(Platform::Preview), _)
         | (Some(Platform::Desktop), AssetKind::Icons | AssetKind::Sounds | AssetKind::Fonts)
-        | (
-            Some(Platform::Android | Platform::Ios),
-            AssetKind::Background | AssetKind::Icons | AssetKind::Sounds,
-        ) => (Support::Full, ""),
+        | (Some(Platform::Android | Platform::Ios), AssetKind::Background | AssetKind::Icons) => {
+            (Support::Full, "")
+        }
         (_, AssetKind::Background) => (
             Support::None,
             "The background image isn't drawn on this device yet.",

@@ -37,6 +37,17 @@ pub(crate) fn set_pack(pack: BTreeMap<String, PathBuf>) -> bool {
     true
 }
 
+/// The pack's entry a string names: the sound's name itself, or a path or
+/// file name ending in it (`sounds/message1.mp3`).
+fn sound_name<'a>(s: &str, pack: &'a BTreeMap<String, PathBuf>) -> Option<(&'a str, &'a PathBuf)> {
+    let file = s
+        .rsplit(|c| c == '/' || c == char::from(92))
+        .next()
+        .unwrap_or(s);
+    let stem = file.split('.').next().unwrap_or(file);
+    pack.get_key_value(stem).map(|(k, v)| (k.as_str(), v))
+}
+
 /// The record's whole string fields, at the top level.
 fn strings(record: &Value) -> Vec<&str> {
     match record {
@@ -72,7 +83,7 @@ pub(crate) fn drops(buf: &[u8], play: Option<fn(&std::path::Path) -> bool>) -> b
         }
         strings(&record)
             .into_iter()
-            .find_map(|s| pack.get(s).map(|f| (s.to_string(), f.clone())))
+            .find_map(|s| sound_name(s, &pack).map(|(n, f)| (n.to_string(), f.clone())))
     };
     let Some((name, file)) = file else {
         return false;
@@ -102,8 +113,15 @@ fn census(frame: &Frame, record: &Value) {
     // How many strings, never what they are: a record can carry the
     // user's details.
     let n = strings(record).len();
+    let packed = {
+        let pack = lock(&PACK);
+        strings(record)
+            .into_iter()
+            .filter_map(|s| sound_name(s, &pack).map(|(k, _)| k.to_string()))
+            .collect::<Vec<_>>()
+    };
     super::log(&format!(
-        "census: call {}.{} strings={n}",
+        "census: call {}.{} strings={n} packed={packed:?}",
         frame.module, frame.method
     ));
 }

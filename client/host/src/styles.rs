@@ -277,13 +277,14 @@ pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
     RowRule {
         select: Selector::Cell {
             prop,
-            value: rekindle_wire::Value::Str(from.clone()),
+            value: rekindle_wire::Value::Str(from),
         },
-        action: rekindle_wire_inject::RowAction::Replace {
+        // Cells, not a replace in the guest's op: the guest drew most
+        // icons before the theme loaded.
+        action: rekindle_wire_inject::RowAction::Cells(vec![rekindle_wire_inject::Cell::new(
             prop,
-            from,
-            to: uri.to_string(),
-        },
+            rekindle_wire::Value::Str(uri.to_string()),
+        )]),
     }
 }
 
@@ -337,10 +338,10 @@ pub(crate) fn assets(
     drawn.rows.clear();
     let mut icons = BTreeMap::new();
     let mut sounds = BTreeMap::new();
-    let mut background = None;
+    let mut shown = None;
     for (plugin, a) in assets {
         if a.background.as_ref().is_some_and(|b| b.image.is_some()) {
-            background = a.background.clone();
+            shown = a.background.clone();
         }
         icons.extend(a.icons.iter().map(|(k, v)| (k.clone(), v.clone())));
         for (name, bytes) in &a.sounds {
@@ -362,7 +363,7 @@ pub(crate) fn assets(
     for (name, svg) in &icons {
         drawn.rows.push(icon_rule(name, &data_uri(svg)));
     }
-    if let Some(b) = background {
+    if let Some(b) = shown {
         let place = match b.under {
             Under::App => "app",
             Under::Chat => "chat",
