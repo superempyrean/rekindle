@@ -112,6 +112,9 @@ pub use work::{
 /// The first of the node ids rekindle takes for its own nodes.
 pub const RESERVED: NodeId = 0xF000_0000;
 
+/// A field's second submit within this long of its first is dropped.
+const SUBMIT_AGAIN: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The cells a [`Recolor`] or [`PropRecolor`] reads and writes: every
 /// recolour id that holds one colour.
 pub const COLOR_PROPS: &[PropId] = &[
@@ -188,6 +191,12 @@ pub struct Engine {
     typed_in: BTreeMap<NodeId, String>,
     /// The field of rekindle's that has the keyboard focus.
     own_focus: Option<NodeId>,
+    /// The field of rekindle's last submitted, when, and its text.
+    submitted: Option<(NodeId, std::time::Instant, String)>,
+    /// The keyboard's height and the top inset in dp, from the last
+    /// `insets` event.
+    keyboard: f32,
+    top: f32,
     /// Presses on nodes with a [`Handler::Plugin`], for the host.
     presses: Vec<PluginPress>,
     /// Text typed in rekindle's own fields since the last [`Engine::take_texts`].
@@ -230,6 +239,9 @@ impl Engine {
             reshape: BTreeSet::new(),
             typed_in: BTreeMap::new(),
             own_focus: None,
+            submitted: None,
+            keyboard: 0.0,
+            top: 0.0,
             presses: Vec::new(),
             texts: Vec::new(),
             dropped: BTreeSet::new(),
@@ -383,8 +395,20 @@ impl Engine {
         self.pending.push(NodeOp::Focus { node: Some(node) });
     }
 
+    /// The keyboard's height in dp, as the last `insets` event the platform
+    /// raised gave it: 0 while it is down.
+    pub fn keyboard(&self) -> f32 {
+        self.keyboard
+    }
+
+    /// The window's top inset in dp, the status bar's, as the last `insets`
+    /// event gave it.
+    pub fn top_inset(&self) -> f32 {
+        self.top
+    }
+
     /// The field of rekindle's the user is typing in: the last one the
-    /// platform reported a ocus on, until its lur, while it is still one
+    /// platform reported a focus on, until its blur, while it is still one
     /// of the work's.
     pub fn own_focus(&self) -> Option<NodeId> {
         self.own_focus.filter(|n| {
@@ -644,15 +668,37 @@ impl Engine {
                 self.show_count(ev.node);
                 return Verdict::Consume(Some(Value::I32(i32::try_from(n).unwrap_or(i32::MAX))));
             }
+            // A sheet's `dismiss` (the user dragged it down or tapped its
+            // scrim) is its press.
             Some(Handler::Plugin {
                 plugin,
                 surface,
                 element,
-            }) if ev.is_press() => self.presses.push(PluginPress {
+            }) if ev.is_press() || ev.name == event::names::DISMISS => {
+                self.presses.push(PluginPress {
+                    plugin,
+                    surface,
+                    element,
+                });
+            }
+            // A slider's new value, as text.
+            Some(Handler::Plugin {
                 plugin,
                 surface,
                 element,
-            }),
+            }) if ev.name == event::names::CHANGE => {
+                if let Some(text) = value_text(&ev.value) {
+                    self.texts.push(PluginText {
+                        press: PluginPress {
+                            plugin,
+                            surface,
+                            element,
+                        },
+                        text,
+                        submit: false,
+                    });
+                }
+            }
             Some(Handler::Plugin {
                 plugin,
                 surface,
@@ -676,7 +722,21 @@ impl Engine {
                 surface,
                 element,
             }) if ev.name == event::names::SUBMIT => {
+                // Android raises a hardware Enter's submit on the key's
+                // press and again on its release, by when the plugin may
+                // have emptied the field. A second submit that soon, of the
+                // same text or of nothing, is that one.
+                let now = std::time::Instant::now();
                 let text = self.field_text(ev.node);
+                let again = self.submitted.as_ref().is_some_and(|(node, at, last)| {
+                    *node == ev.node
+                        && now.duration_since(*at) < SUBMIT_AGAIN
+                        && (text.is_empty() || text == *last)
+                });
+                self.submitted = Some((ev.node, now, text.clone()));
+                if again {
+                    return Verdict::Consume(None);
+                }
                 self.texts.push(PluginText {
                     press: PluginPress {
                         plugin,
@@ -705,6 +765,11 @@ impl Engine {
         let ev = match UiEvent::from_bytes(bytes)? {
             UiEvent::Node(ev) => ev,
             UiEvent::Back => return Ok(self.back()),
+            UiEvent::Insets(i) => {
+                self.keyboard = i.keyboard.max(0.0);
+                self.top = i.top.max(0.0);
+                return Ok(Verdict::Pass);
+            }
             _ => return Ok(Verdict::Pass),
         };
         if ev.node >= RESERVED {
@@ -1419,12 +1484,28 @@ fn on_cell(n: &MountNode) -> Option<Value> {
     n.on_press.as_ref()?;
     let on: &[&str] = if n.kind == ElementKind::INPUT {
         &["changeText", "submit", "focus", "blur"]
+    } else if n.kind == ElementKind::SHEET {
+        &["dismiss"]
+    } else if n.kind == ElementKind::SLIDER {
+        &["change"]
     } else {
         &["press"]
     };
     Some(Value::Array(
         on.iter().map(|e| Value::Str((*e).into())).collect(),
     ))
+}
+
+/// The value a `change` event carries, as the text a [`PluginText`]
+/// reports: a number in decimal, a string as it is.
+fn value_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Str(s) => Some(s.clone()),
+        Value::F64(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Object(fields) => fields.iter().find_map(|(_, v)| value_text(v)),
+        v => v.as_int().map(|n| n.to_string()),
+    }
 }
 
 /// [`Recolor`]s by the colour they replace and their role.

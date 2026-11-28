@@ -1731,6 +1731,90 @@ fn a_mounted_field_reports_its_submit_with_its_text() {
 }
 
 #[test]
+fn a_hardware_enters_second_submit_is_dropped() {
+    let (mut e, mut host) = engine(with_mounts(vec![search_column(1, &ElementKind::TEXT)]));
+    send(&mut e, &mut host, &first());
+    let submit = Event {
+        node: PLUGIN + 1,
+        name: rekindle_wire::event::names::SUBMIT,
+        value: Value::Null,
+    }
+    .to_bytes();
+    e.event(&change_text(PLUGIN + 1, "shrug", 5)).unwrap();
+    e.event(&submit).unwrap();
+    // The key's release, after the plugin emptied the field.
+    let mut cleared = search_column(1, &ElementKind::TEXT);
+    cleared.nodes[1].cells = vec![Cell::new(VALUE, str(""))];
+    e.set_work(with_mounts(vec![cleared])).unwrap();
+    assert_eq!(e.event(&submit).unwrap(), Verdict::Consume(None));
+    let submits: Vec<String> = e
+        .take_texts()
+        .into_iter()
+        .filter(|t| t.submit)
+        .map(|t| t.text)
+        .collect();
+    assert_eq!(submits, ["shrug"]);
+}
+
+#[test]
+fn a_sheets_dismiss_is_its_press_and_a_sliders_change_its_text() {
+    let mut m = search_column(1, &ElementKind::TEXT);
+    m.nodes[0].kind = ElementKind::SHEET;
+    m.nodes[0].on_press = Some(Handler::Plugin {
+        plugin: "dev.example.p".into(),
+        surface: "ui-tree".into(),
+        element: "close".into(),
+    });
+    m.nodes[2].kind = ElementKind::SLIDER;
+    m.nodes[2].on_press = Some(Handler::Plugin {
+        plugin: "dev.example.p".into(),
+        surface: "ui-tree".into(),
+        element: "volume".into(),
+    });
+    let (mut e, mut host) = engine(with_mounts(vec![m]));
+    send(&mut e, &mut host, &first());
+    let on = |n| host.props().get(n, rekindle_wire::turn::ON).cloned();
+    assert_eq!(on(PLUGIN), Some(Value::Array(vec![str("dismiss")])));
+    assert_eq!(on(PLUGIN + 2), Some(Value::Array(vec![str("change")])));
+    let dismiss = Event {
+        node: PLUGIN,
+        name: rekindle_wire::event::names::DISMISS,
+        value: Value::Null,
+    };
+    assert_eq!(
+        e.event(&dismiss.to_bytes()).unwrap(),
+        Verdict::Consume(None)
+    );
+    assert_eq!(e.take_presses()[0].element, "close");
+    let change = Event {
+        node: PLUGIN + 2,
+        name: rekindle_wire::event::names::CHANGE,
+        value: Value::F64(0.25),
+    };
+    e.event(&change.to_bytes()).unwrap();
+    assert_eq!(e.take_texts()[0].text, "0.25");
+}
+
+#[test]
+fn the_keyboards_height_is_the_last_insets_events() {
+    let (mut e, _) = engine(Work::default());
+    let insets = |keyboard| {
+        rekindle_wire::event::UiEvent::Insets(rekindle_wire::event::Insets {
+            top: 24.0,
+            bottom: 16.0,
+            left: 0.0,
+            right: 0.0,
+            keyboard,
+        })
+        .to_bytes()
+    };
+    assert_eq!(e.event(&insets(300.0)).unwrap(), Verdict::Pass);
+    assert_eq!((e.keyboard(), e.top_inset()), (300.0, 24.0));
+    e.event(&insets(0.0)).unwrap();
+    assert!(e.keyboard() <= 0.0, "the keyboard is down");
+}
+
+#[test]
 fn a_focus_goes_out_in_the_next_turn() {
     let (mut e, mut host) = engine(with_mounts(vec![search_column(1, &ElementKind::TEXT)]));
     send(&mut e, &mut host, &first());

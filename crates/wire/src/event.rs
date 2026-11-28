@@ -75,6 +75,8 @@ pub mod names {
     pub const FOCUS: PropId = PropId(584);
     pub const BLUR: PropId = PropId(102);
     pub const LAYOUT: PropId = PropId(595);
+    /// A `sheet` the user dragged down or closed from its scrim.
+    pub const DISMISS: PropId = PropId(149);
 }
 
 /// An event on a node: UI event op 1.
