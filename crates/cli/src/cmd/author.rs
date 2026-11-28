@@ -99,7 +99,7 @@ impl Template {
             (Lang::Rust, Template::Picker) => include_str!("../../templates/picker.rs"),
             (Lang::Rust, Template::Menu) => include_str!("../../templates/menu.rs"),
             (Lang::TypeScript, Template::Picker) => {
-                include_str!("../../templates/new/ts/picker.ts")
+                include_str!("../../templates/new/ts/picker.tsx")
             }
             (Lang::TypeScript, Template::Menu) => include_str!("../../templates/new/ts/menu.ts"),
             (Lang::TypeScript, Template::Blank) => include_str!("../../templates/new/ts/blank.ts"),
@@ -111,6 +111,14 @@ impl Template {
             (Lang::TypeScript, Template::Network) => {
                 include_str!("../../templates/new/ts/network.ts")
             }
+        }
+    }
+
+    /// The TypeScript entry file: `.tsx` for a template written in JSX.
+    fn ts_entry(self) -> &'static str {
+        match self {
+            Template::Picker => "src/index.tsx",
+            _ => "src/index.ts",
         }
     }
 
@@ -530,7 +538,7 @@ fn new_typescript(
                 include_str!("../../templates/new/tsconfig.json").into(),
             ),
             (
-                "src/index.ts",
+                template.ts_entry(),
                 template
                     .source(Lang::TypeScript)
                     .replace("{{TITLE}}", title),

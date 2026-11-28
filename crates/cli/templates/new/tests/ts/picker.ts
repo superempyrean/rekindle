@@ -5,8 +5,8 @@ import { test, assert, preview } from '#rekindle/test';
 async function pick(i: number): Promise<void> {
   const slot = 'chat-bar.button';
   const target = JSON.parse((await preview.state()).slots.targets[slot].target);
-  await preview.click('open', { slot, target });
-  assert.equal((await preview.tree('picker'))?.component, 'modal');
+  await preview.click('picker', { slot, target });
+  assert.equal((await preview.tree('picker'))?.component, 'popout');
   await preview.press(`#face-${i}`);
 }
 
