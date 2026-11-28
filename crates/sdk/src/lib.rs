@@ -223,8 +223,9 @@ pub trait Plugin: Sized + 'static {
     fn on_ui(&mut self, _event: UiEvent) {}
 
     /// The user pressed, typed into or changed a node of a root the plugin
-    /// opened with [`tree::show`]. Events on a [`Panel`](ui::Panel)'s
-    /// elements go to [`Plugin::on_ui`] instead.
+    /// opened with [`tree::open`] or [`tree::show`], and the node has no
+    /// closure for the event ([`Node::on`](tree::Node::on)). Events on a
+    /// [`Panel`](ui::Panel)'s elements go to [`Plugin::on_ui`] instead.
     fn on_tree_event(&mut self, _event: tree::TreeEvent) {}
 
     /// The user closed one of the plugin's roots: Escape, a click outside,
@@ -391,34 +392,43 @@ macro_rules! plugin {
             }
             fn on_settings_changed(key: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_settings_changed(p, &key));
+                $crate::__private::flush::<$ty>();
             }
             fn on_features_changed() {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_features_changed(p));
+                $crate::__private::flush::<$ty>();
             }
         }
 
         impl $crate::__private::EventHandler for __RekindleExport {
             fn on_events(batch: ::std::vec::Vec<$crate::Event>) {
                 $crate::__private::on_events::<$ty>(batch);
+                $crate::__private::flush::<$ty>();
             }
         }
 
         impl $crate::__private::UiHandler for __RekindleExport {
             fn on_ui(ev: $crate::UiEvent) {
                 $crate::__private::on_ui::<$ty>(ev);
+                $crate::__private::flush::<$ty>();
             }
             fn on_command(id: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_command(p, &id));
+                $crate::__private::flush::<$ty>();
             }
             fn on_slot(ev: $crate::SlotEvent) {
                 $crate::__private::on_slot::<$ty>(ev);
+                $crate::__private::flush::<$ty>();
             }
             fn on_keybind(id: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_keybind(p, &id));
+                $crate::__private::flush::<$ty>();
             }
             fn on_slash_command(inv: $crate::commands::Invocation) -> $crate::commands::CommandReply {
-                $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_slash_command(p, inv))
-                    .unwrap_or($crate::commands::CommandReply::None)
+                let r = $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_slash_command(p, inv))
+                    .unwrap_or($crate::commands::CommandReply::None);
+                $crate::__private::flush::<$ty>();
+                r
             }
             fn on_autocomplete(
                 command: ::std::string::String,
@@ -433,22 +443,27 @@ macro_rules! plugin {
         impl $crate::__private::UiTreeHandler for __RekindleExport {
             fn on_tree_events(batch: ::std::vec::Vec<$crate::tree::TreeEvent>) {
                 $crate::__private::on_tree_events::<$ty>(batch);
+                $crate::__private::flush::<$ty>();
             }
             fn on_closed(root: $crate::tree::NodeId) {
                 $crate::__private::on_closed::<$ty>(root);
+                $crate::__private::flush::<$ty>();
             }
         }
 
         impl $crate::__private::TimerHandler for __RekindleExport {
             fn on_timer(id: ::std::string::String) {
                 $crate::__private::with::<$ty>(|p| $crate::Plugin::on_timer(p, &id));
+                $crate::__private::flush::<$ty>();
             }
         }
 
         impl $crate::__private::ComposeHandler for __RekindleExport {
             fn on_compose(d: $crate::compose::Draft) -> $crate::compose::ComposeResult {
-                $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_compose(p, &d))
-                    .unwrap_or($crate::compose::ComposeResult::Keep)
+                let r = $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_compose(p, &d))
+                    .unwrap_or($crate::compose::ComposeResult::Keep);
+                $crate::__private::flush::<$ty>();
+                r
             }
             fn on_upload(u: $crate::compose::Upload) -> $crate::compose::UploadResult {
                 $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_upload(p, u))

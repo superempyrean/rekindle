@@ -93,11 +93,15 @@ pub fn on_ui<P: Plugin>(ev: UiEvent) {
     }
 }
 
-/// Tree events: one on a node a [`Panel`](crate::ui::Panel) or an element
-/// list drew becomes the [`UiEvent`] it stands for, and goes the way
-/// [`on_ui`] sends it. The others go to [`Plugin::on_tree_event`].
+/// Tree events: one on a node with a closure for it runs the closure. One
+/// on a node a [`Panel`](crate::ui::Panel) or an element list drew becomes
+/// the [`UiEvent`] it stands for, and goes the way [`on_ui`] sends it. The
+/// others go to [`Plugin::on_tree_event`].
 pub fn on_tree_events<P: Plugin>(batch: Vec<crate::tree::TreeEvent>) {
     for ev in batch {
+        if with_ret::<P, _>(|p| crate::tree::dispatch(&ev, p as &mut dyn Any)).unwrap_or(false) {
+            continue;
+        }
         match crate::ui::ui_event_of(&ev) {
             crate::ui::ElementEvent::Ui(ui) => on_ui::<P>(ui),
             crate::ui::ElementEvent::Ignored => {}
@@ -144,6 +148,7 @@ pub fn activate<P: Plugin>(granted: Vec<Capability>) -> Result<(), String> {
     install_panic_hook();
     let plugin = P::activate(&Granted(granted))?;
     STATE.with(|s| *s.borrow_mut() = Some(Box::new(plugin)));
+    flush::<P>();
     Ok(())
 }
 
@@ -153,6 +158,12 @@ pub fn deactivate<P: Plugin>() {
     UI.with(|m| m.borrow_mut().clear());
     SLOTS.with(|m| m.borrow_mut().clear());
     crate::tree::reset();
+}
+
+/// Runs the open views on the plugin's state and sends what changed. The
+/// `plugin!` exports call it after every call that had `&mut self`.
+pub fn flush<P: Plugin>() {
+    with::<P>(|p| crate::tree::render(p as &dyn Any));
 }
 
 /// Runs `f` on the active plugin; does nothing before `activate`.

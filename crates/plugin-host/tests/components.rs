@@ -66,19 +66,48 @@ fn choices(s: &Schema) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// For the `on_<event>` method of a component: what the closure receives,
+/// its type, and the closure `Node::on` gets.
+fn rust_event(c: &Component, e: &str) -> (String, String, String) {
+    let (doc, ty) = match e {
+        "press" => ("with the modifier keys held", "Press"),
+        "input" | "submit" => ("with the field's text", "String"),
+        "change" => match c.change.expect("change type") {
+            ValueType::Flag => ("with the new state", "bool"),
+            ValueType::Number => ("with the new value", "f64"),
+            ValueType::Index => ("with the index picked", "u32"),
+            ValueType::Text => ("with the value picked", "String"),
+            ValueType::Color => ("with the colour picked", "Color"),
+            ValueType::Texts => ("with the new list", "Vec<String>"),
+        },
+        _ => {
+            return (
+                String::new(),
+                "impl Fn(&mut P) + 'static".into(),
+                "move |p, ()| f(p)".into(),
+            );
+        }
+    };
+    (
+        doc.into(),
+        format!("impl Fn(&mut P, {ty}) + 'static"),
+        "f".into(),
+    )
+}
+
 /// The builder type of one component, unindented.
 fn rust_builder(c: &Component) -> String {
     let mut b = String::new();
     let ty = pascal(&c.name);
     writeln!(b, "\n/// {}", c.doc).unwrap();
     b.push_str("#[derive(Debug, Clone, PartialEq)]\n");
-    writeln!(b, "pub struct {ty}(pub Node);\n").unwrap();
+    writeln!(b, "pub struct {ty}<P = ()>(pub Node<P>);\n").unwrap();
     writeln!(
         b,
-        "impl From<{ty}> for Node {{\n    fn from(b: {ty}) -> Node {{\n        b.0\n    }}\n}}\n"
+        "impl<P> From<{ty}<P>> for Node<P> {{\n    fn from(b: {ty}<P>) -> Node<P> {{\n        b.0\n    }}\n}}\n"
     )
     .unwrap();
-    writeln!(b, "impl {ty} {{").unwrap();
+    writeln!(b, "impl<P: 'static> {ty}<P> {{").unwrap();
     b.push_str(
         "    /// The node's `id`: a handle for tests and for hosts that draw it as a panel.\n\
          \x20   pub fn id(self, id: &str) -> Self {\n        Self(self.0.id(id))\n    }\n\n\
@@ -125,18 +154,26 @@ fn rust_builder(c: &Component) -> String {
         ),
         Children::Inline => b.push_str(
             "\n    /// Adds a `#text` child.\n    pub fn content(self, text: &str) -> Self {\n        Self(self.0.child(Node::text(text)))\n    }\n\n\
-             \x20   /// Adds a `span` child.\n    pub fn span(self, span: Span) -> Self {\n        Self(self.0.child(span))\n    }\n",
+             \x20   /// Adds a `span` child.\n    pub fn span(self, span: Span<P>) -> Self {\n        Self(self.0.child(span))\n    }\n",
         ),
         Children::Nodes => b.push_str(
-            "\n    /// Adds a child.\n    pub fn child(self, child: impl Into<Node>) -> Self {\n        Self(self.0.child(child))\n    }\n\n\
-             \x20   /// Adds children.\n    pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Node>>) -> Self {\n        for c in children {\n            self = self.child(c);\n        }\n        self\n    }\n",
+            "\n    /// Adds a child.\n    pub fn child(self, child: impl Into<Node<P>>) -> Self {\n        Self(self.0.child(child))\n    }\n\n\
+             \x20   /// Adds a child if there is one.\n    pub fn child_opt(self, child: Option<impl Into<Node<P>>>) -> Self {\n        match child {\n            Some(c) => self.child(c),\n            None => self,\n        }\n    }\n\n\
+             \x20   /// Adds children.\n    pub fn children(mut self, children: impl IntoIterator<Item = impl Into<Node<P>>>) -> Self {\n        for c in children {\n            self = self.child(c);\n        }\n        self\n    }\n",
         ),
     }
     for e in &c.events {
+        let (doc, arg, call) = rust_event(c, e);
+        let doc = if doc.is_empty() {
+            format!("Runs `f` on `{e}`.")
+        } else {
+            format!("Runs `f` on `{e}`, {doc}.")
+        };
         writeln!(
             b,
-            "\n    /// Listens for `{e}`.\n    pub fn listen_{}(self) -> Self {{\n        Self(self.0.listen({e:?}))\n    }}",
-            snake(e)
+            "\n    /// Listens for `{e}`, for [`Plugin::on_tree_event`](crate::Plugin::on_tree_event).\n    pub fn listen_{m}(self) -> Self {{\n        Self(self.0.listen({e:?}))\n    }}\n\n\
+             \x20   /// {doc}\n    pub fn on_{m}(self, f: {arg}) -> Self {{\n        Self(self.0.on({e:?}, {call}))\n    }}",
+            m = snake(e)
         )
         .unwrap();
     }
@@ -150,11 +187,13 @@ fn rust(s: &Schema) -> String {
     o.push_str(
         "\n//! Builders for every `ui-tree` component, one function per component\n\
          //! and one method per prop, variant and event. A misspelt variant\n\
-         //! doesn't compile. Each builder turns into a [`Node`] for\n\
-         //! [`tree::show`](crate::tree::show).\n\n\
+         //! doesn't compile. Each builder turns into a [`Node`] for a view\n\
+         //! ([`tree::open`](crate::tree::open)) or [`tree::show`](crate::tree::show).\n\
+         //! `on_*` methods take a closure on the plugin's state, `P`.\n\n\
          #![allow(\n    clippy::return_self_not_must_use,\n    reason = \"builders are chained into a node, never called for their side effects\"\n)]\n\n\
 \
-         use crate::tree::{Node, PropValue};\n\n",
+         use crate::tree::PropValue;\n\
+         pub use crate::tree::{Node, Press};\n\n",
     );
     o.push_str("/// The icon names in the schema.\npub const ICONS: &[&str] = &[\n");
     for i in &s.icons {
@@ -184,7 +223,7 @@ fn rust(s: &Schema) -> String {
         writeln!(o, "\n/// {}", c.doc).unwrap();
         writeln!(
             o,
-            "pub fn {f}() -> builders::{ty} {{\n    builders::{ty}(Node::new({:?}))\n}}",
+            "pub fn {f}<P>() -> builders::{ty}<P> {{\n    builders::{ty}(Node::new({:?}))\n}}",
             c.name
         )
         .unwrap();
@@ -193,7 +232,7 @@ fn rust(s: &Schema) -> String {
     writeln!(
         o,
         "\n/// The builder of each component, one type per component.\npub mod builders {{\n    \
-         use super::{{{}, Node, PropValue}};\n    use crate::Color;",
+         use super::{{{}, Node, Press, PropValue}};\n    use crate::Color;",
         enums.join(", ")
     )
     .unwrap();
