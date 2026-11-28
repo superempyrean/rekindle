@@ -146,6 +146,12 @@ pub(crate) fn is_token(name: &str) -> bool {
 pub struct Layer {
     /// Canonical token name -> value.
     pub tokens: BTreeMap<String, ThemeValue>,
+    /// A colour for a token this host has no mapping for, by the exact name
+    /// the theme gave. The client draws its own token of that name with the
+    /// colour; a client without the token ignores it. This passes a
+    /// Discord token an imported theme names (`control-connect-background`,
+    /// a `badge-*`) straight through instead of dropping it.
+    pub client_tokens: BTreeMap<String, Color>,
     pub tint: Option<Tint>,
     pub surfaces: BTreeMap<String, SurfaceStyle>,
     /// In order: a later rule for the same selector wins.
@@ -216,6 +222,8 @@ impl Layer {
         let mut out = self.clone();
         out.tokens
             .extend(over.tokens.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.client_tokens
+            .extend(over.client_tokens.iter().map(|(k, v)| (k.clone(), *v)));
         if over.tint.is_some() {
             out.tint = over.tint;
         }
@@ -1131,9 +1139,17 @@ fn layer(
     for (name, raw) in raw_tokens {
         let canonical = tokens::canonical(name);
         let Some(info) = catalog.get(canonical) else {
-            warnings.push(format!(
-                "{at}tokens: rekindle has no token `{name}`; it is skipped"
-            ));
+            // A token this host has no mapping for. A colour passes through
+            // as a client token, recoloured by its name on a client that
+            // has it; anything else is skipped.
+            match raw.as_str().map(color) {
+                Some(Ok(c)) => {
+                    out.client_tokens.insert(name.clone(), c);
+                }
+                _ => warnings.push(format!(
+                    "{at}tokens: rekindle has no token `{name}`; it is skipped"
+                )),
+            }
             continue;
         };
         let value = token_value(info, raw).with_context(|| format!("{at}tokens.{name}"))?;
@@ -1290,6 +1306,9 @@ impl Theme {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applied {
     pub tokens: BTreeSet<String>,
+    /// Client tokens set by name (the pass-through), to reset the ones a
+    /// later theme no longer sets.
+    pub client_tokens: BTreeSet<String>,
     pub tint: bool,
     pub surfaces: BTreeSet<String>,
     pub styles: bool,
@@ -1330,6 +1349,28 @@ pub fn apply(
         match backend.set_value(plugin, t, v.clone()) {
             Ok(()) => {
                 now.tokens.insert(t.clone());
+            }
+            Err(ThemeError::UnknownToken) => {
+                missing.push(format!("this client has no token `{t}`"));
+            }
+            Err(e) => missing.push(format!("this client refused `{t}`: {e}")),
+        }
+    }
+
+    // Client tokens the theme named directly, recoloured by name. A client
+    // without a token of that name reports it unknown, which the theme's
+    // page lists, rather than failing the theme.
+    for t in prev
+        .client_tokens
+        .iter()
+        .filter(|t| !want.client_tokens.contains_key(*t))
+    {
+        backend.reset_value(plugin, t);
+    }
+    for (t, c) in &want.client_tokens {
+        match backend.set_value(plugin, t, ThemeValue::Color(*c)) {
+            Ok(()) => {
+                now.client_tokens.insert(t.clone());
             }
             Err(ThemeError::UnknownToken) => {
                 missing.push(format!("this client has no token `{t}`"));
@@ -1522,11 +1563,21 @@ mod tests {
     }
 
     #[test]
-    fn unknown_names_are_warnings() {
-        let t = parse(&file(r##", "tokens": {"background-sparkle": "#ffffff"}, "surfaces": {"sidebar-of-doom": {"hidden": true}}"##)).unwrap();
+    fn unknown_colour_tokens_pass_through_unknown_surfaces_warn() {
+        let t = parse(&file(r##", "tokens": {"control-connect-background": "#ff00ff", "radius-ish": "wat"}, "surfaces": {"sidebar-of-doom": {"hidden": true}}"##)).unwrap();
+        // A token this host has no mapping for isn't a contract token, but
+        // its colour passes through under its own name to recolour a client
+        // token of that name.
         assert!(t.base.tokens.is_empty() && t.base.surfaces.is_empty());
+        assert_eq!(
+            t.base.client_tokens.get("control-connect-background"),
+            Color::parse("#ff00ff").as_ref()
+        );
+        assert!(!t.base.client_tokens.contains_key("radius-ish"));
+        // A non-colour unknown token and an unknown surface still warn.
         assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
-        assert!(t.warnings[0].contains("background-sparkle"));
+        assert!(t.warnings.iter().any(|w| w.contains("radius-ish")));
+        assert!(t.warnings.iter().any(|w| w.contains("sidebar-of-doom")));
     }
 
     #[test]

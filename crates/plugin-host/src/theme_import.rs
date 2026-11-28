@@ -118,6 +118,10 @@ pub const LOCAL_NAMESPACE: &str = "local";
 /// How many of Discord's tokens the report names before it counts the rest.
 const LISTED: usize = 10;
 
+/// The most tokens one mode keeps, the mapped ones and the pass-through
+/// together, below the theme format's per-layer limit.
+const PASS_THROUGH_CAP: usize = 480;
+
 /// Most files [`fetch_imports`] fetches for one theme.
 pub const MAX_IMPORTS: usize = 12;
 /// Largest file it fetches.
@@ -791,6 +795,31 @@ fn map_mode(
             set(name, name, &mut out);
         }
     }
+    // Pass through Discord's own tokens that no contract token or surface
+    // took, after every mapping: the client draws a token of that name with
+    // the imported colour (the theme format's client-token pass-through).
+    // Capped so a theme that defines hundreds of colours still fits one
+    // layer.
+    for &source in &names {
+        if out.read.contains(source) || out.tokens.len() >= PASS_THROUGH_CAP {
+            continue;
+        }
+        if source.len() < 3 {
+            continue;
+        }
+        let Some(raw) = v.raw(mode, source) else {
+            continue;
+        };
+        let Some(value) = v.resolve(mode, raw, 0) else {
+            continue;
+        };
+        if let Some((c, _)) = color::parse(&value) {
+            out.tokens
+                .insert(source.to_string(), json!(c.to_color().to_hex()));
+            out.from.insert(source.to_string(), source.to_string());
+            out.read.insert(source.to_string());
+        }
+    }
     for (source, targets) in vars::CURRENT {
         if names.contains(source) {
             for t in *targets {
@@ -1200,6 +1229,23 @@ mod tests {
         assert_eq!(s(".theme-dark .container_abc"), None);
         assert_eq!(s(".app_de4237"), None);
         assert_eq!(s("[class^=sidebar]"), None);
+    }
+
+    #[test]
+    fn an_unmapped_discord_token_passes_through() {
+        let css = ":root { --background-primary: #000000; --control-connect-background: #ff00ff; }";
+        let out = import(css, &[]).unwrap();
+        let tokens = out.json.get("tokens").and_then(|t| t.as_object()).unwrap();
+        // The mapped Discord variable became a contract token.
+        assert!(tokens.contains_key("background-base-low"), "{tokens:?}");
+        // The one no contract token took passes through under its own name,
+        // for the theme format's client-token recolour.
+        assert_eq!(
+            tokens
+                .get("control-connect-background")
+                .and_then(|v| v.as_str()),
+            Some("#ff00ff")
+        );
     }
 
     #[test]
