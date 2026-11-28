@@ -2,7 +2,12 @@
 
 # Components
 
-The components of `ui-tree`, version 1. Every component also takes `id`, a handle for tests and for hosts that draw the tree as a panel. A variant a platform doesn't draw yet is drawn as the component's first variant, and `ui-tree.components` lists what the host draws.
+The components of `ui-tree`, version 1. Every component also takes `id`. On a `popout`, `modal` or `page` root it names the surface, and opening another root with the same `id` closes the first. On any node it is a handle for tests and for the `rekindle dev` preview.
+
+`ui-tree.components` returns what the host draws. A variant it doesn't draw is drawn as the nearest one it does, such as an `icon` button as `ghost` and then `secondary`, else as the component's first variant.
+
+On desktop, trees are drawn for roots of every kind.
+On phones, trees are drawn for `popout`, `modal`, `picker-tab`, `page`, `settings-extra` and `settings-field` roots. A root of another kind is lowered to a list of rows, which is how the `rekindle dev` preview draws every root.
 
 ## `text`
 
@@ -108,7 +113,7 @@ Events: `change`. `change` carries index.
 | `options` | texts | The choices. |
 | `selected` | number | The index of the chosen one. |
 
-Desktop: A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. The client's own `SelectView` is an entity it makes per select, which isn't built yet.
+Desktop: A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. Drawing it as the client's own `SelectView`, an entity the client makes per select, isn't built yet.
 
 Phones: A row of chips, as `tabs` draws them.
 
@@ -128,7 +133,7 @@ Events: `change`. `change` carries number.
 | `step` | number | The step between values. |
 | `value` | number | The value. |
 
-Desktop: A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet.
+Desktop: A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. Drawing it as the client's own slider, which keeps a `SliderState` entity, isn't built yet.
 
 Phones: The guest's `slider`, in the brand colour, its label and value above it and its markers under it.
 
@@ -243,7 +248,7 @@ Phones: The guest's divider row.
 
 ## `avatar`
 
-A user's avatar, drawn the client's way.
+A user's avatar, by the user's id.
 
 Variants: `md` (the default), `sm`, `lg`.
 Children: none.
@@ -392,7 +397,7 @@ Events: `dismiss`.
 
 Desktop: Under the plugin's settings on its page in rekindle's settings page, below the client's divider, with its title as the client's `Heading`.
 
-Phones: A plugin panel in rekindle's page.
+Phones: On the plugin's page in rekindle's settings, after its generated settings and settings extras, under its title.
 
 ## Icons
 

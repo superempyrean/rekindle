@@ -338,16 +338,42 @@ fn ts(s: &Schema) -> String {
     o
 }
 
+/// `a`, `a and b`, `a, b and c`, each in backticks.
+fn listed(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("`{i}`")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn markdown(s: &Schema) -> String {
     let mut o = String::new();
     writeln!(o, "<!-- {HEADER} -->\n").unwrap();
     o.push_str("# Components\n\n");
     o.push_str(
-        "The components of `ui-tree`, version 1. Every component also takes `id`, \
-         a handle for tests and for hosts that draw the tree as a panel. A variant \
-         a platform doesn't draw yet is drawn as the component's first variant, \
-         and `ui-tree.components` lists what the host draws.\n",
+        "The components of `ui-tree`, version 1. Every component also takes `id`. \
+         On a `popout`, `modal` or `page` root it names the surface, and opening \
+         another root with the same `id` closes the first. On any node it is a \
+         handle for tests and for the `rekindle dev` preview.\n\n\
+         `ui-tree.components` returns what the host draws. A variant it doesn't \
+         draw is drawn as the nearest one it does, such as an `icon` button as \
+         `ghost` and then `secondary`, else as the component's first variant.\n\n",
     );
+    for (platform, p) in &s.platforms {
+        match &p.roots {
+            None => writeln!(o, "On {platform}, trees are drawn for roots of every kind.").unwrap(),
+            Some(roots) => writeln!(
+                o,
+                "On {platform}, trees are drawn for {} roots. A root of another kind \
+                 is lowered to a list of rows, which is how the `rekindle dev` preview \
+                 draws every root.",
+                listed(roots)
+            )
+            .unwrap(),
+        }
+    }
     for c in &s.components {
         writeln!(o, "\n## `{}`\n\n{}\n", c.name, c.doc).unwrap();
         if !c.variants.is_empty() {

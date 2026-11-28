@@ -237,7 +237,7 @@ export interface ScrollProps extends CommonProps {
 export interface SeparatorProps extends CommonProps {
 }
 
-/** A user's avatar, drawn the client's way. */
+/** A user's avatar, by the user's id. */
 export interface AvatarProps extends CommonProps {
   variant?: 'md' | 'sm' | 'lg';
   /** The user's id. */

@@ -21,9 +21,10 @@
 #             `values`).
 #   desktop, phones   how each platform draws it, for the reference page
 #
-# Every component also takes `id` (text): a handle for tests and for the
-# events of hosts that draw the tree as a panel. `variant` is a prop like
-# the others.
+# Every component also takes `id` (text). On a `popout`, `modal` or `page`
+# root it names the surface. On any node it is a handle for tests and for
+# the `rekindle dev` preview, which lowers a tree to rows. `variant` is a
+# prop like the others.
 #
 # `platforms` says what each platform doesn't draw yet: `missing` lists
 # components and `component/variant`s, and `roots` the root kinds it draws
@@ -126,7 +127,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "index"
-desktop = "A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. The client's own `SelectView` is an entity it makes per select, which isn't built yet."
+desktop = "A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. Drawing it as the client's own `SelectView`, an entity the client makes per select, isn't built yet."
 phones = "A row of chips, as `tabs` draws them."
 [component.props]
 options = { type = "texts", doc = "The choices." }
@@ -140,7 +141,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "number"
-desktop = "A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet."
+desktop = "A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. Drawing it as the client's own slider, which keeps a `SliderState` entity, isn't built yet."
 phones = "The guest's `slider`, in the brand colour, its label and value above it and its markers under it."
 [component.props]
 min = { type = "number", doc = "The lowest value." }
@@ -237,7 +238,7 @@ phones = "The guest's divider row."
 
 [[component]]
 name = "avatar"
-doc = "A user's avatar, drawn the client's way."
+doc = "A user's avatar, by the user's id."
 variants = ["md", "sm", "lg"]
 children = "none"
 events = ["press"]
@@ -350,6 +351,6 @@ variants = []
 children = "nodes"
 events = ["dismiss"]
 desktop = "Under the plugin's settings on its page in rekindle's settings page, below the client's divider, with its title as the client's `Heading`."
-phones = "A plugin panel in rekindle's page."
+phones = "On the plugin's page in rekindle's settings, after its generated settings and settings extras, under its title."
 [component.props]
 title = { type = "text", doc = "Its title." }

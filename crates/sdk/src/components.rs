@@ -214,7 +214,7 @@ pub fn separator<P>() -> builders::Separator<P> {
     builders::Separator(Node::new("separator"))
 }
 
-/// A user's avatar, drawn the client's way.
+/// A user's avatar, by the user's id.
 pub fn avatar<P>() -> builders::Avatar<P> {
     builders::Avatar(Node::new("avatar"))
 }
@@ -1127,7 +1127,7 @@ pub mod builders {
         }
     }
 
-    /// A user's avatar, drawn the client's way.
+    /// A user's avatar, by the user's id.
     #[derive(Debug, Clone, PartialEq)]
     pub struct Avatar<P = ()>(pub Node<P>);
 
