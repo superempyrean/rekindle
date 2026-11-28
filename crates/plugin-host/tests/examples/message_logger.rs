@@ -1,5 +1,5 @@
 use rekindle_plugin_host::backend::fixtures::{ALICE, BOT, GENERAL};
-use rekindle_plugin_host::model::{Element, Span};
+use rekindle_plugin_host::model::{Element, Span, SpanColor};
 use rekindle_plugin_host::settings::SettingValue;
 use rekindle_plugin_host::testing::Harness;
 
@@ -51,6 +51,12 @@ fn edits_keep_a_history_under_the_message() {
         })
         .collect();
     assert_eq!(texts, ["the plan", "teh plan"], "newest first");
+    // Each old version keeps its style.
+    assert!(matches!(
+        &acc[1],
+        Element::RichText { spans } if spans[0].italic
+            && spans[0].color == Some(SpanColor::Token("text-muted".into()))
+    ));
 }
 
 #[test]

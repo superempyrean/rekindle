@@ -579,19 +579,13 @@ fn element_node(e: &Element) -> Node {
     match e {
         Element::Heading(t) => c::text().heading().content(t).into(),
         Element::Text(t) => c::text().content(t).into(),
-        Element::RichText(spans) => {
-            let text: String = spans.iter().map(|s| s.text.as_str()).collect();
-            let all = |f: fn(&Span) -> bool| !spans.is_empty() && spans.iter().all(f);
-            let b = c::text().content(&text);
-            if all(|s| s.code) {
-                b.code().into()
-            } else if all(|s| matches!(&s.color, Some(t::SpanColor::Token(t)) if t == "text-muted"))
-            {
-                b.muted().into()
-            } else {
-                b.into()
-            }
-        }
+        Element::RichText(spans) => spans
+            .iter()
+            .fold(c::text(), |b, s| match span_node(s) {
+                Some(n) => b.span(n),
+                None => b.content(&s.text),
+            })
+            .into(),
         Element::Separator => c::separator().into(),
         Element::Toggle(x) => key(
             c::switch().label(&x.label).on(x.value).listen_change().0,
@@ -670,6 +664,32 @@ fn element_node(e: &Element) -> Node {
         Element::User(id) => c::avatar().user(&id.to_string()).into(),
         Element::Field((k, v)) => c::field().label(k).value(v).into(),
     }
+}
+
+/// The `span` node a styled or clickable span is drawn as; `None` for plain
+/// text. A press on a span with a target goes there.
+fn span_node(s: &Span) -> Option<components::builders::Span> {
+    if !s.bold && !s.italic && !s.code && s.color.is_none() && s.target.is_none() {
+        return None;
+    }
+    let mut n = components::span()
+        .content(&s.text)
+        .bold(s.bold)
+        .italic(s.italic)
+        .code(s.code);
+    match &s.color {
+        Some(t::SpanColor::Token(token)) => n = n.token(token),
+        Some(t::SpanColor::Rgba(c)) => n = n.color(*c),
+        None => {}
+    }
+    if let Some(target) = s.target.clone() {
+        n = components::builders::Span(n.0.on_event("press", move |_| {
+            if let Err(e) = navigate(&target) {
+                crate::warn!("a span's target didn't open: {e:?}");
+            }
+        }));
+    }
+    Some(n)
 }
 
 /// The schema's name of one of the contract's icons.

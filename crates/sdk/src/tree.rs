@@ -273,6 +273,17 @@ impl<P> Node<P> {
         self.listen(event)
     }
 
+    /// Listens for `event` and runs `f` on it, whatever the plugin's state.
+    pub(crate) fn on_event(
+        mut self,
+        event: &'static str,
+        f: impl Fn(&TreeEvent) + 'static,
+    ) -> Self {
+        self.handlers.retain(|(e, _)| *e != event);
+        self.handlers.push((event, Rc::new(move |_, ev| f(ev))));
+        self.listen(event)
+    }
+
     fn prop(&self, name: &str) -> Option<&PropValue> {
         self.props.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
@@ -326,10 +337,16 @@ fn alloc(st: &mut State) -> NodeId {
     id
 }
 
-/// The ops that create `node` and everything under it.
-fn mount(st: &mut State, node: Node, ops: &mut Vec<Op>) -> Mounted {
+/// The ops that create `node` and everything under it, last under
+/// `parent`. Each node goes under its parent right after it is created, so
+/// the ops can be sent in parts ([`apply`]) without leaving a node that
+/// nothing holds.
+fn mount(st: &mut State, node: Node, parent: Option<NodeId>, ops: &mut Vec<Op>) -> Mounted {
     let id = alloc(st);
     ops.push(Op::Create((id, node.component.to_string())));
+    if let Some(p) = parent {
+        ops.push(Op::Insert((p, id, None)));
+    }
     if node.component == TEXT {
         ops.push(Op::Text((id, node.text.clone())));
     }
@@ -346,11 +363,7 @@ fn mount(st: &mut State, node: Node, ops: &mut Vec<Op>) -> Mounted {
     let children = std::mem::take(&mut node.children);
     let children: Vec<Mounted> = children
         .into_iter()
-        .map(|c| {
-            let m = mount(st, c, ops);
-            ops.push(Op::Insert((id, m.id, None)));
-            m
-        })
+        .map(|c| mount(st, c, Some(id), ops))
         .collect();
     Mounted { id, node, children }
 }
@@ -419,7 +432,7 @@ fn patch_children(
         if let Some(m) = at.and_then(|at| old[at].take()) {
             out.push(patch(st, m, n, ops));
         } else {
-            let m = mount(st, n, ops);
+            let m = mount(st, n, Some(parent), ops);
             fresh.push(m.id);
             out.push(m);
         }
@@ -440,22 +453,49 @@ fn patch_children(
         .iter()
         .skip_while(|m| !fresh.contains(&m.id))
         .all(|m| fresh.contains(&m.id));
-    if in_order && fresh_last {
-        ops.extend(fresh.iter().map(|id| Op::Insert((parent, *id, None))));
-    } else {
+    // The fresh nodes went in last, in order, as they were mounted.
+    if !(in_order && fresh_last) {
         ops.extend(out.iter().map(|m| Op::Insert((parent, m.id, None))));
     }
     out
 }
 
-fn apply(ops: &[Op]) -> Result<(), TreeError> {
-    if ops.is_empty() {
-        return Ok(());
+/// Ops in one `apply`: the host refuses more outside a user gesture.
+const MAX_OPS: usize = 256;
+
+/// `ops` in parts of at most [`MAX_OPS`], never splitting a node's
+/// `create` from the `insert` that puts it under its parent.
+fn parts(ops: &[Op]) -> Vec<&[Op]> {
+    let mut out = Vec::new();
+    let mut rest = ops;
+    while rest.len() > MAX_OPS {
+        let mut at = MAX_OPS;
+        if let (Op::Create((id, _)), Op::Insert((_, child, _))) = (&rest[at - 1], &rest[at])
+            && id == child
+        {
+            at -= 1;
+        }
+        let (part, tail) = rest.split_at(at);
+        out.push(part);
+        rest = tail;
     }
-    raw::apply(ops).map_err(|(i, e)| {
-        crate::warn!("ui-tree refused op {i} ({e:?}): {:?}", ops.get(i as usize));
-        e
-    })
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+fn apply(ops: &[Op]) -> Result<(), TreeError> {
+    let mut sent = 0;
+    for part in parts(ops) {
+        raw::apply(part).map_err(|(i, e)| {
+            let i = sent + i as usize;
+            crate::warn!("ui-tree refused op {i} ({e:?}): {:?}", ops.get(i));
+            e
+        })?;
+        sent += part.len();
+    }
+    Ok(())
 }
 
 /// Opens `root` as a surface of `kind`, keyed by `surface`, or brings the
@@ -472,14 +512,20 @@ pub fn show<P>(
     let reopen = match shown {
         Some(s) if s.kind == kind && s.root.node.component == root.component => {
             let m = STATE.with(|st| patch(&mut st.borrow_mut(), s.root, root, &mut ops));
-            let r = apply(&ops);
             let id = m.id;
+            if let Err(e) = apply(&ops) {
+                // Part of the change may have gone through: start again
+                // next time.
+                raw::close(id);
+                let _ = apply(&[Op::Remove(id)]);
+                return Err(e);
+            }
             STATE.with(|st| {
                 st.borrow_mut()
                     .shown
                     .insert(surface.into(), Shown { kind, root: m })
             });
-            return r.map(|()| id);
+            return Ok(id);
         }
         Some(s) => Some(s.root.id),
         None => None,
@@ -488,9 +534,12 @@ pub fn show<P>(
         raw::close(old);
         ops.push(Op::Remove(old));
     }
-    let m = STATE.with(|st| mount(&mut st.borrow_mut(), root, &mut ops));
+    let m = STATE.with(|st| mount(&mut st.borrow_mut(), root, None, &mut ops));
     let id = m.id;
-    apply(&ops)?;
+    if let Err(e) = apply(&ops) {
+        let _ = apply(&[Op::Remove(id)]);
+        return Err(e);
+    }
     if let Err(e) = raw::open(id, &kind) {
         let _ = apply(&[Op::Remove(id)]);
         return Err(e);
@@ -510,8 +559,22 @@ pub fn show<P>(
 /// A popout or modal opens only during a user gesture; a refusal is logged.
 ///
 /// `view` is usually a method: `tree::open("picker", RootKind::Modal, Self::picker)`.
+/// A root without an [`id`](Node::id) gets `surface` as its id, which is
+/// the surface the host reports for a popout, modal or page.
 pub fn open<P: 'static>(surface: &str, kind: RootKind, view: impl Fn(&P) -> Node<P> + 'static) {
-    let view: View = Rc::new(move |p| p.downcast_ref::<P>().map(|p| view(p).forget()));
+    let handle = (!surface.is_empty()
+        && surface.len() <= 64
+        && surface
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')))
+    .then(|| surface.to_string());
+    let view: View = Rc::new(move |p| {
+        let root = view(p.downcast_ref::<P>()?).forget();
+        Some(match &handle {
+            Some(id) if root.prop("id").is_none() => root.id(id),
+            _ => root,
+        })
+    });
     STATE.with(|st| {
         let mut st = st.borrow_mut();
         st.views.retain(|(s, _, _)| s != surface);
@@ -725,8 +788,32 @@ mod tests {
             ..State::default()
         };
         let mut ops = Vec::new();
-        let m = mount(&mut st, node, &mut ops);
+        let m = mount(&mut st, node, None, &mut ops);
         (m, ops)
+    }
+
+    #[test]
+    fn a_long_list_goes_in_parts_that_keep_each_node_under_its_parent() {
+        let faces: Vec<String> = (0..200).map(|i| format!("face {i}")).collect();
+        let faces: Vec<&str> = faces.iter().map(String::as_str).collect();
+        let (_, ops) = first_mount(view(&faces, ""));
+        assert!(ops.len() > 3 * MAX_OPS);
+        let parts = parts(&ops);
+        assert_eq!(parts.concat(), ops);
+        for p in &parts {
+            assert!(p.len() <= MAX_OPS);
+            // Every node a part creates is under a parent by its end.
+            for (i, op) in p.iter().enumerate() {
+                if let Op::Create((id, _)) = op
+                    && *id != 1
+                {
+                    assert!(
+                        matches!(p.get(i + 1), Some(Op::Insert((_, c, _))) if c == id),
+                        "{op:?} at the end of a part"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
