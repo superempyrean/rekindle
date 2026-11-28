@@ -16,6 +16,7 @@ pub mod cursor;
 pub mod debug;
 pub mod div;
 pub mod field;
+pub mod gate;
 pub mod image;
 pub mod media;
 pub mod menu;
