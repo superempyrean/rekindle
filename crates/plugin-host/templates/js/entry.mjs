@@ -17,7 +17,7 @@
 // with the error's message instead.
 
 import { emit, fireTimer, goLive, isolateLive, TIMER_PREFIX } from './prelude.mjs';
-import { __registry as registry } from 'rekindle';
+import { __registry as registry, noNull } from 'rekindle';
 import * as plugin from '{{PLUGIN}}';
 
 const all = { ...plugin };
@@ -293,13 +293,14 @@ const httpFilter = {
   },
 };
 
+// Every hook's arguments have an option's none as `undefined` (`noNull`).
 // After every call into the plugin, the SDK sends what the call queued (the
 // ops `rekindle/jsx` collected) in one go.
 function flushing(hooks) {
   for (const [name, f] of Object.entries(hooks)) {
     hooks[name] = (...args) => {
       try {
-        return f(...args);
+        return f(...args.map(noNull));
       } finally {
         for (const after of registry.afterCall) safely('the SDK after a call', after);
       }
@@ -307,5 +308,8 @@ function flushing(hooks) {
   }
 }
 [lifecycle, eventHandler, uiHandler, uiTreeHandler, timerHandler, composeHandler, eventFilter, httpFilter].forEach(flushing);
+for (const hooks of [renderer, notificationFilter]) {
+  for (const [name, f] of Object.entries(hooks)) hooks[name] = (...args) => f(...args.map(noNull));
+}
 
 // {{EXPORTS}}

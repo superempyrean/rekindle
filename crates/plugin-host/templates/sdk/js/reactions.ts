@@ -4,9 +4,11 @@
 //
 // `emoji` is Unicode (`'👍'`) or `name:id` for a custom one.
 
-import * as raw from 'rekindle:plugin/reactions@0.14.0';
+import * as rawImport from 'rekindle:plugin/reactions@0.14.0';
 import type { MessageRef } from 'rekindle:plugin/types@0.14.0';
-import { call } from 'rekindle';
+import { call, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export function react(message: MessageRef, emoji: string): void {
   call('reactions.react', () => raw.react(message, emoji, false));

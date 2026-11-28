@@ -20,15 +20,17 @@
 // `target`, `modifiers`). Message click bindings (`bindClick`) are gestures
 // on messages themselves: double-click to edit, and so on.
 
-import * as raw from 'rekindle:plugin/ui@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui@0.14.0';
 import type { ChannelRef, Icon, MessageRef, Modifiers, Target, UserRef } from 'rekindle:plugin/types@0.14.0';
 import type { SlotClick, SlotEvent } from 'rekindle:plugin/ui-handler@0.14.0';
-import { __registry, call, log, optU64, RekindleError, views, type Id, type Root, type View } from 'rekindle';
+import { __registry, call, log, optU64, RekindleError, views, type Id, type Root, type View, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export { toast } from 'rekindle/ui';
 export type { Icon, SlotClick, SlotEvent };
-export type MenuPredicate = raw.MenuPredicate;
-export type ClickArea = raw.ClickArea;
+export type MenuPredicate = rawImport.MenuPredicate;
+export type ClickArea = rawImport.ClickArea;
 
 // Menus (item: MenuItem; target in brackets).
 /** [message] Right-click a message. */
@@ -84,7 +86,7 @@ export function isAvailable(slot: string): boolean {
 
 /** A menu item, built up: `new MenuItem('id', 'Label').icon('copy').group('copy')`. */
 export class MenuItem {
-  private readonly item: raw.MenuItem;
+  private readonly item: rawImport.MenuItem;
 
   constructor(id: string, label: string) {
     this.item = { id, label, icon: undefined, danger: false, group: undefined, checked: undefined, when: [] };
@@ -116,7 +118,7 @@ export class MenuItem {
     this.item.when.push(...predicates);
     return this;
   }
-  toRaw(): raw.MenuItem {
+  toRaw(): rawImport.MenuItem {
     return { ...this.item, when: [...this.item.when] };
   }
 }
@@ -322,7 +324,7 @@ __registry.featuresChanged.push(() => {
 function track<T extends { id: string }>(
   slot: string,
   item: T,
-  toRaw: (item: T) => raw.SlotItem,
+  toRaw: (item: T) => rawImport.SlotItem,
   click: (item: T) => Click | undefined,
   added?: (item: T) => void,
   removed?: () => void,

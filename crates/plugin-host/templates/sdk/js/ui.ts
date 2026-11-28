@@ -16,17 +16,19 @@
 // Slots (menus, buttons) are `rekindle/slots`; badges and accessories
 // `rekindle/decorations`; slash commands `rekindle/commands`.
 
-import * as raw from 'rekindle:plugin/ui@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui@0.14.0';
 import type { Target } from 'rekindle:plugin/types@0.14.0';
-import { __registry, call, u64, views, type Id, type Root, type View } from 'rekindle';
+import { __registry, call, u64, views, type Id, type Root, type View, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 import { on } from 'rekindle/elements';
 
 export { on, uiValue } from 'rekindle/elements';
 export { span, token, rgba } from 'rekindle';
 export type { Root, View } from 'rekindle';
 export * as slots from 'rekindle/slots';
-export type ToastKind = raw.ToastKind;
-export type UiError = raw.UiError;
+export type ToastKind = rawImport.ToastKind;
+export type UiError = rawImport.UiError;
 
 /** The `onUi` surface of your notice's button (element `button`). */
 export const NOTICE = 'notice';

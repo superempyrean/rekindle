@@ -16,10 +16,12 @@
 // composer), `send` (as your message; needs `compose`, and still passes every
 // compose hook), or nothing.
 
-import * as raw from 'rekindle:plugin/ui@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui@0.14.0';
 import type { CommandOption, CommandReply, Invocation, OptionKind, OptionValue } from 'rekindle:plugin/command-types@0.14.0';
 import type { Span } from 'rekindle:plugin/types@0.14.0';
-import { __registry, call, span } from 'rekindle';
+import { __registry, call, span, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export type { CommandReply, Invocation, OptionKind, OptionValue };
 

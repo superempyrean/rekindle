@@ -3,8 +3,10 @@
 // (`'message1'`, `'deafen'`, ...), and read text aloud with the client's
 // local text-to-speech. Nothing is ever recorded.
 
-import * as raw from 'rekindle:plugin/audio@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/audio@0.14.0';
+import { call, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export function register(id: string, data: Uint8Array): void {
   call('audio.register', () => raw.registerSound(id, data));

@@ -5,10 +5,12 @@
 //   time.format(time.snowflakeMs(user.id), 'relative');   // "3 years ago"
 //   time.duration(62_000);                                // "1:02"
 
-import * as host from 'rekindle:plugin/host@0.14.0';
-import { u64, type Id } from 'rekindle';
+import * as hostImport from 'rekindle:plugin/host@0.14.0';
+import { u64, type Id, wit } from 'rekindle';
 
-export type TimeStyle = host.TimeStyle;
+const host = wit(hostImport);
+
+export type TimeStyle = hostImport.TimeStyle;
 
 /** When a snowflake (user, message, guild id, ...) was created, epoch ms. */
 export function snowflakeMs(id: Id): number {

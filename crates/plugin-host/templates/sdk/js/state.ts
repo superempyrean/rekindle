@@ -9,8 +9,8 @@
 //   const ch = sel.channel !== undefined ? state.channel(sel.channel) : undefined;
 //   if (ch) log.info(`you're in #${ch.name}`);
 
-import * as raw from 'rekindle:plugin/client-state@0.14.0';
-import * as inspect from 'rekindle:plugin/inspect@0.14.0';
+import * as rawImport from 'rekindle:plugin/client-state@0.14.0';
+import * as inspectImport from 'rekindle:plugin/inspect@0.14.0';
 import type { Member, Target } from 'rekindle:plugin/types@0.14.0';
 import type {
   Channel,
@@ -27,7 +27,10 @@ import type {
   Sticker,
   User,
 } from 'rekindle:plugin/records@0.14.0';
-import { u64, type Id } from 'rekindle';
+import { u64, type Id, wit } from 'rekindle';
+
+const raw = wit(rawImport);
+const inspect = wit(inspectImport);
 
 export type {
   Channel,

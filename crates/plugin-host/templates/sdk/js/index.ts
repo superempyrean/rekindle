@@ -32,7 +32,7 @@
 //     },
 //   });
 
-import * as host from 'rekindle:plugin/host@0.14.0';
+import * as hostImport from 'rekindle:plugin/host@0.14.0';
 import type { ClientInfo } from 'rekindle:plugin/host@0.14.0';
 import type {
   Capability,
@@ -398,6 +398,43 @@ export type { TreeEventInfo, TreeEventInfo as PressEvent } from './components';
 export function u64(n: Id): bigint {
   return typeof n === 'bigint' ? n : BigInt(Math.trunc(n));
 }
+
+/**
+ * @internal `v` with every `null` in it as `undefined`, through its arrays
+ * and plain objects. The QuickJS build lifts a WIT `option`'s none as
+ * `null`, and the SDK and its types say `undefined`, as the StarlingMonkey
+ * build does.
+ */
+export function noNull<T>(v: T): T {
+  if (v === null) return undefined as T;
+  if (typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    let out: unknown[] | undefined;
+    for (let i = 0; i < v.length; i++) {
+      const x = noNull(v[i]);
+      if (x !== v[i]) (out ??= [...v])[i] = x;
+    }
+    return (out ?? v) as T;
+  }
+  if (Object.getPrototypeOf(v) !== Object.prototype) return v;
+  let out: Record<string, unknown> | undefined;
+  for (const [k, x] of Object.entries(v)) {
+    const y = noNull(x);
+    if (y !== x) (out ??= { ...(v as Record<string, unknown>) })[k] = y;
+  }
+  return (out ?? v) as T;
+}
+
+/** @internal A contract interface's functions, with their results through `noNull`. */
+export function wit<T extends object>(m: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, f] of Object.entries(m)) {
+    out[k] = typeof f === 'function' ? (...a: unknown[]) => noNull(f(...a)) : f;
+  }
+  return out as T;
+}
+
+const host = wit(hostImport);
 
 /** @internal An optional u64. */
 export function optU64(n: Id | undefined | null): bigint | undefined {

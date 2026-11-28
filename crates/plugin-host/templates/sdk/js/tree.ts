@@ -14,13 +14,15 @@
 // which node it was. A view that changes as the plugin's state does is JSX
 // (`rekindle/jsx`).
 
-import * as raw from 'rekindle:plugin/ui-tree@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui-tree@0.14.0';
 import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.14.0';
-import { __registry, log } from 'rekindle';
+import { __registry, log, wit } from 'rekindle';
 
-export type RootKind = raw.RootKind;
-export type PropValue = raw.PropValue;
-export type Op = raw.Op;
+const raw = wit(rawImport);
+
+export type RootKind = rawImport.RootKind;
+export type PropValue = rawImport.PropValue;
+export type Op = rawImport.Op;
 export type { TreeEvent };
 
 /** A prop as the SDK takes it: a plain value, or `undefined` to unset it. */

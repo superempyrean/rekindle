@@ -2,10 +2,12 @@
 // only during a user gesture). You never see a path: the user picks, the
 // client reads or writes.
 
-import * as raw from 'rekindle:plugin/files@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/files@0.14.0';
+import { call, wit } from 'rekindle';
 
-export type Picked = raw.Picked;
+const raw = wit(rawImport);
+
+export type Picked = rawImport.Picked;
 
 /** Show a Save dialog suggesting `name`; write `data` (a string is UTF-8) where the user chose (at most 64 MiB). */
 export function save(name: string, contentType: string, data: Uint8Array | string): void {

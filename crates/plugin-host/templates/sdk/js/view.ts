@@ -8,12 +8,14 @@
 //     { tag: 'nameplate', val: undefined },
 //   ]);
 
-import * as raw from 'rekindle:plugin/view@0.14.0';
-import { call, optU64, type Id } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/view@0.14.0';
+import { call, optU64, type Id, wit } from 'rekindle';
 
-export type Users = raw.Users;
-export type UserField = raw.UserField;
-export type MemberField = raw.MemberField;
+const raw = wit(rawImport);
+
+export type Users = rawImport.Users;
+export type UserField = rawImport.UserField;
+export type MemberField = rawImport.MemberField;
 
 export function setUsers(who: Users, fields: UserField[]): void {
   call('view.setUsers', () => raw.setUsers(who, fields));

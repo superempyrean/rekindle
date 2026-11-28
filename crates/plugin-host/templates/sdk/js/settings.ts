@@ -26,11 +26,13 @@
 // draws (needs `ui`). Changes arrive in `onSettingsChanged(key)`
 // (and `onChange` callbacks); renders re-run by themselves.
 
-import * as raw from 'rekindle:plugin/settings@0.14.0';
+import * as rawImport from 'rekindle:plugin/settings@0.14.0';
 import type { Color } from 'rekindle:plugin/types@0.14.0';
-import { __registry, call, RekindleError, views, type Root, type View } from 'rekindle';
+import { __registry, call, RekindleError, views, type Root, type View, wit } from 'rekindle';
 
-export type SettingValue = raw.SettingValue;
+const raw = wit(rawImport);
+
+export type SettingValue = rawImport.SettingValue;
 
 /**
  * The plugin's settings by key. Empty here: the build's

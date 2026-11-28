@@ -10,14 +10,16 @@
 //   theme.tint(hex('#eb459e'), 0.12);
 //   theme.hideSurface('chat.gift-button');
 
-import * as raw from 'rekindle:plugin/theming@0.14.0';
+import * as rawImport from 'rekindle:plugin/theming@0.14.0';
 import type { Color } from 'rekindle:plugin/types@0.14.0';
-import { call } from 'rekindle';
+import { call, wit } from 'rekindle';
 
-export type TokenInfo = raw.TokenInfo;
-export type ThemeValue = raw.ThemeValue;
-export type SurfaceStyle = raw.SurfaceStyle;
-export type PropertySupport = raw.PropertySupport;
+const raw = wit(rawImport);
+
+export type TokenInfo = rawImport.TokenInfo;
+export type ThemeValue = rawImport.ThemeValue;
+export type SurfaceStyle = rawImport.SurfaceStyle;
+export type PropertySupport = rawImport.PropertySupport;
 
 /** Every token the client exposes (canonical names with kind, group and aliases). */
 export function tokens(): TokenInfo[] {

@@ -8,13 +8,15 @@
 // refused or failed request throws a RekindleError ('host-not-allowed',
 // 'insecure-scheme', 'invalid-url', 'timeout', 'too-large', 'transport').
 
-import * as raw from 'rekindle:plugin/http@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/http@0.14.0';
+import { call, wit } from 'rekindle';
 
-export type Method = raw.Method;
+const raw = wit(rawImport);
+
+export type Method = rawImport.Method;
 
 export class Response {
-  constructor(private readonly r: raw.Response) {}
+  constructor(private readonly r: rawImport.Response) {}
 
   get status(): number {
     return this.r.status;

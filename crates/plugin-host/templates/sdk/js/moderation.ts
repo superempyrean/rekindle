@@ -5,8 +5,10 @@
 //
 //   moderation.timeout(guild, user, Date.now() + 600_000, 'spam');
 
-import * as raw from 'rekindle:plugin/moderation@0.14.0';
-import { call, optU64, u64, type Id } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/moderation@0.14.0';
+import { call, optU64, u64, type Id, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export function kick(guild: Id, user: Id, reason?: string): void {
   call('moderation.kick', () => raw.kick(u64(guild), u64(user), reason));

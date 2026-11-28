@@ -12,9 +12,11 @@
 //
 // Reactions are `rekindle/reactions`; visible actions `rekindle/actions`.
 
-import * as raw from 'rekindle:plugin/local-actions@0.14.0';
+import * as rawImport from 'rekindle:plugin/local-actions@0.14.0';
 import type { MessageRef } from 'rekindle:plugin/types@0.14.0';
-import { call, u64, type Id } from 'rekindle';
+import { call, u64, type Id, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export type ActionError = import('rekindle:plugin/action-types@0.14.0').ActionError;
 

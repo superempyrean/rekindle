@@ -4,8 +4,10 @@
 // caps you at 16 active timers, 50 ms minimum, and clears them on unload. A
 // timer is never a user gesture: actions from one fail with 'no-gesture'.
 
-import * as host from 'rekindle:plugin/host@0.14.0';
-import { __registry, call, u64, type Id } from 'rekindle';
+import * as hostImport from 'rekindle:plugin/host@0.14.0';
+import { __registry, call, u64, type Id, wit } from 'rekindle';
+
+const host = wit(hostImport);
 
 /**
  * Fire once, `ms` from now: calls `callback` if given, then `onTimer(id)`.

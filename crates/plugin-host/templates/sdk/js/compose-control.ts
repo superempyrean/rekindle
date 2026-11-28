@@ -11,10 +11,12 @@
 // from the same call is ignored. If a plugin after yours changes the text,
 // the split is dropped and that text goes as one message.
 
-import * as raw from 'rekindle:plugin/compose-control@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/compose-control@0.14.0';
+import { call, wit } from 'rekindle';
 
-export type SplitError = raw.SplitError;
+const raw = wit(rawImport);
+
+export type SplitError = rawImport.SplitError;
 
 /** Send the message as `parts` (2 to 10, each one sendable message), in order. Throws a RekindleError (`not-sending`, `part-count`, `bad-part`). */
 export function split(parts: string[]): void {

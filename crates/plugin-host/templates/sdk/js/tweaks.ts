@@ -2,10 +2,12 @@
 // (silent typing, always animate, no mosaic, ...; needs `tweaks`). A plugin
 // can bundle a preset; a value the user set by hand wins ('user-locked').
 
-import * as raw from 'rekindle:plugin/tweaks@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/tweaks@0.14.0';
+import { call, wit } from 'rekindle';
 
-export type TweakInfo = raw.TweakInfo;
+const raw = wit(rawImport);
+
+export type TweakInfo = rawImport.TweakInfo;
 
 export function all(): TweakInfo[] {
   return raw.all();

@@ -25,13 +25,15 @@
 // control flow (`createSignal`, `For`, `Show`, ...), at the Solid version the
 // SDK is built with.
 
-import * as raw from 'rekindle:plugin/ui-tree@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui-tree@0.14.0';
 import type { TreeEvent } from 'rekindle:plugin/ui-tree-handler@0.14.0';
 // @ts-ignore: the build bundles Solid's client modules; the API is typed below.
 import * as solid from 'solid-js';
 // @ts-ignore: as above.
 import { createRenderer } from 'solid-js/universal';
-import { __registry, call, log, type Root, type View } from 'rekindle';
+import { __registry, call, log, type Root, type View, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 import { allocNode, apply, closeKind, toProp, type Op, type Prop, type PropValue, type RootKind } from 'rekindle/tree';
 import type { JSX } from './jsx-runtime';
 

@@ -6,13 +6,15 @@
 // runs in the render isolate (like `render`): it sees the notification's text,
 // and its only output is the decision built here.
 
-import * as raw from 'rekindle:plugin/notify@0.14.0';
+import * as rawImport from 'rekindle:plugin/notify@0.14.0';
 import type { Target } from 'rekindle:plugin/types@0.14.0';
 import type { ClientNotification, NotificationDecision, NotificationKind } from 'rekindle:plugin/notification-types@0.14.0';
-import { call } from 'rekindle';
+import { call, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export type { ClientNotification, NotificationDecision, NotificationKind };
-export type DesktopNotification = raw.DesktopNotification;
+export type DesktopNotification = rawImport.DesktopNotification;
 
 /** Post a desktop notification; clicking it goes to `onClick`, if given. */
 export function post(title: string, body: string, onClick?: Target): void {

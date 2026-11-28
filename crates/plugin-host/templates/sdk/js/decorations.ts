@@ -12,9 +12,11 @@
 // [guild]; MESSAGE_TRAILING [message]. Up to 5000 per plugin. Clicks on a
 // `clickable` one arrive as `onSlot` `decoration-clicked` (or `onClick`).
 
-import * as raw from 'rekindle:plugin/ui@0.14.0';
+import * as rawImport from 'rekindle:plugin/ui@0.14.0';
 import type { Color, Icon, MessageRef, Span, UserRef } from 'rekindle:plugin/types@0.14.0';
-import { __registry, call, span, u64, views, type Id, type Root, type View } from 'rekindle';
+import { __registry, call, span, u64, views, type Id, type Root, type View, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export const NAME_BADGE = 'user.name-badge';
 export const PROFILE_BADGE = 'user.profile-badge';
@@ -37,7 +39,7 @@ export interface Decoration {
   clickable?: boolean;
 }
 
-function toRaw(d: Decoration): raw.Decoration {
+function toRaw(d: Decoration): rawImport.Decoration {
   return { icon: d.icon, image: d.image, text: d.text, tooltip: d.tooltip, color: d.color, clickable: d.clickable ?? false };
 }
 
@@ -53,7 +55,7 @@ export function set(kind: string, key: Id, d: Decoration | undefined): void {
 
 /** Replace all of your decorations of a kind at once. */
 export function setAll(kind: string, items: Array<[Id, Decoration]>): void {
-  call('decorations.setAll', () => raw.setDecorations(kind, items.map(([k, d]): [bigint, raw.Decoration] => [u64(k), toRaw(d)])));
+  call('decorations.setAll', () => raw.setDecorations(kind, items.map(([k, d]): [bigint, rawImport.Decoration] => [u64(k), toRaw(d)])));
 }
 
 export function clear(kind: string): void {

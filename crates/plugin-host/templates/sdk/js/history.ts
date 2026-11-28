@@ -5,10 +5,12 @@
 //   let page = history.before(channel, undefined, 500);
 //   while (page.cursor !== undefined) page = history.before(channel, page.cursor, 500);
 
-import * as raw from 'rekindle:plugin/history@0.14.0';
-import { call, optU64, u64, type Id } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/history@0.14.0';
+import { call, optU64, u64, type Id, wit } from 'rekindle';
 
-export type Page = raw.Page;
+const raw = wit(rawImport);
+
+export type Page = rawImport.Page;
 
 /** Newest first, older than `before`, or the newest page. */
 export function before(channel: Id, before: Id | undefined, limit = 100): Page {

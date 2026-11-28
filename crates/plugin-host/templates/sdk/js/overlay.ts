@@ -4,10 +4,12 @@
 //   overlay.registerImage('cat', pngBytes);
 //   overlay.draw({ instance: 'cat-1', image: 'cat', src: [0, 0, 32, 32], dst: [x, y, 32, 32] });
 
-import * as raw from 'rekindle:plugin/overlay@0.14.0';
-import { call } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/overlay@0.14.0';
+import { call, wit } from 'rekindle';
 
-export type Sprite = raw.Sprite;
+const raw = wit(rawImport);
+
+export type Sprite = rawImport.Sprite;
 
 /** Register a PNG to draw sprites from. */
 export function registerImage(id: string, png: Uint8Array): void {

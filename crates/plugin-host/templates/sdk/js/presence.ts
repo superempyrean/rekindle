@@ -4,10 +4,12 @@
 // your own activity and work any time (a timer, an event), at most 5 changes
 // per 20 s.
 
-import * as raw from 'rekindle:plugin/presence@0.14.0';
-import { call, optU64, u64, type Id } from 'rekindle';
+import * as rawImport from 'rekindle:plugin/presence@0.14.0';
+import { call, optU64, u64, type Id, wit } from 'rekindle';
 
-export type RichPresence = raw.RichPresence;
+const raw = wit(rawImport);
+
+export type RichPresence = rawImport.RichPresence;
 
 /** `'online'`, `'idle'`, `'dnd'` or `'invisible'`. */
 export function setStatus(status: string): void {

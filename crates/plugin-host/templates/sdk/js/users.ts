@@ -3,10 +3,12 @@
 // activities, members, typing, voice, your relationships and notes. Nothing
 // here fetches.
 
-import * as raw from 'rekindle:plugin/users@0.14.0';
+import * as rawImport from 'rekindle:plugin/users@0.14.0';
 import type { Color, Member } from 'rekindle:plugin/types@0.14.0';
 import type { Presence, Relationship, RelationshipKind, VoiceState } from 'rekindle:plugin/records@0.14.0';
-import { optU64, u64, type Id } from 'rekindle';
+import { optU64, u64, type Id, wit } from 'rekindle';
+
+const raw = wit(rawImport);
 
 export type { Activity, ClientStatus, Presence, Relationship, RelationshipKind, VoiceState } from 'rekindle:plugin/records@0.14.0';
 export type { Member };
