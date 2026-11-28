@@ -51,14 +51,16 @@ impl Plugin for NoProfileThemes {
         if !refused.is_empty() {
             return Err(format!("can't see profiles and messages: {refused:?}"));
         }
+        // Only these two routes reach the plugin; the other member and
+        // message routes pass without calling it.
+        events::intercept_http_routes(&["GET /users/:id/profile", "GET /channels/:id/messages"])
+            .map_err(|i| format!("route pattern {i} refused"))?;
         Ok(NoProfileThemes)
     }
 
     fn on_response(&mut self, res: &HttpResponse) -> ResponseVerdict {
-        let path = res.path.split('?').next().unwrap_or_default();
-        let wanted = path.ends_with("/profile") || path.ends_with("/messages");
         match &res.body {
-            Some(body) if res.method == "GET" && wanted && (200..300).contains(&res.status) => {
+            Some(body) if (200..300).contains(&res.status) => {
                 stripped(body).map_or(ResponseVerdict::Pass, ResponseVerdict::Replace)
             }
             _ => ResponseVerdict::Pass,

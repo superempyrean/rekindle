@@ -45,6 +45,18 @@ pub fn intercept_http(kinds: &[EventKind]) -> Vec<(EventKind, SubscribeError)> {
     refused(raw::intercept_http(kinds))
 }
 
+/// Narrows [`Plugin::on_request`](crate::Plugin::on_request) and
+/// [`Plugin::on_response`](crate::Plugin::on_response) to requests on these
+/// routes, of the kinds [`intercept_http`] registered: `"GET /users/:id/profile"`.
+/// A `:name` segment matches any one segment and a trailing `*` the rest;
+/// the query is ignored. The host matches them before it calls the plugin.
+/// An empty list takes every route of the kinds again. The error is the
+/// index of the first pattern the host refused.
+pub fn intercept_http_routes(patterns: &[&str]) -> Result<(), u32> {
+    let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_string()).collect();
+    raw::intercept_http_routes(&patterns)
+}
+
 fn refused(
     results: Vec<(EventKind, Result<(), SubscribeError>)>,
 ) -> Vec<(EventKind, SubscribeError)> {

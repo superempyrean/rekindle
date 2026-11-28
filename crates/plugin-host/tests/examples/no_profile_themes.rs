@@ -60,9 +60,20 @@ fn other_routes_and_plain_bodies_pass() {
         .runtime()
         .filter_response(&get("/channels/7/messages"), 200, Some(plain.clone()));
     assert_eq!(read.as_deref(), Some(plain.as_str()));
+    // A member route is of a kind the plugin registered, but not one of its
+    // routes, so the host never calls it.
     let themed = r#"{"theme_colors":[1]}"#.to_string();
     let read = h
         .runtime()
         .filter_response(&get("/guilds/3/members/42"), 200, Some(themed.clone()));
+    assert_eq!(read.as_deref(), Some(themed.as_str()));
+    let read = h.runtime().filter_response(
+        &RestRequest {
+            method: "PATCH".into(),
+            ..get("/users/42/profile")
+        },
+        200,
+        Some(themed.clone()),
+    );
     assert_eq!(read.as_deref(), Some(themed.as_str()));
 }

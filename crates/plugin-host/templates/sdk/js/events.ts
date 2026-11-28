@@ -16,7 +16,7 @@
 
 import * as raw from 'rekindle:plugin/host-events@0.12.0';
 import type { Event, EventKind } from 'rekindle:plugin/events@0.12.0';
-import { __registry, log } from 'rekindle';
+import { __registry, call, log } from 'rekindle';
 
 export type { Event, EventKind };
 export type {
@@ -164,4 +164,16 @@ export function interceptHttp(kinds: EventKind[]): Array<[EventKind, SubscribeEr
   const refused: Array<[EventKind, SubscribeError]> = [];
   for (const [kind, r] of raw.interceptHttp(kinds)) if (r.tag === 'err') refused.push([kind, r.val]);
   return refused;
+}
+
+/**
+ * Narrow `onRequest`/`onResponse` to these routes, of the kinds
+ * `interceptHttp` registered: `'GET /users/:id/profile'`. A `:name` segment
+ * matches any one segment and a trailing `*` the rest; the query is
+ * ignored. The host matches them before it calls the plugin. An empty list
+ * takes every route of the kinds again. Throws with the index of the first
+ * pattern the host refused.
+ */
+export function interceptHttpRoutes(patterns: string[]): void {
+  call('events.interceptHttpRoutes', () => raw.interceptHttpRoutes(patterns));
 }
