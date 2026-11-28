@@ -25,7 +25,9 @@
 
 use rekindle_wire::{PropId, Value};
 
-use crate::{Cell, RowAction, RowRule, Selector};
+use rekindle_wire::{ElementKind, NodeId};
+
+use crate::{Cell, Mount, MountNode, RowAction, RowRule, Selector};
 
 /// A fill: `0xAARRGGBB` colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,6 +157,62 @@ pub fn rule(select: Selector, style: &Style) -> Option<RowRule> {
     Some(RowRule { select, action })
 }
 
+/// A picture behind the client's own nodes: a layer the size of `under`'s
+/// node, put before its first child, holding an image from `uri` (any URI
+/// the platform's image loader takes, a `data:` URI too) and a black
+/// layer over it at `dim` (0 to 1). The ids are `root` and the two after
+/// it. The guest's surfaces over it need translucent fills for it to show.
+pub fn backdrop(under: Selector, root: NodeId, uri: &str, fit: &str, dim: f32) -> Mount {
+    let layer = |id: NodeId, kind: ElementKind, mut extra: Vec<Cell>, children: Vec<NodeId>| {
+        let mut cells = vec![
+            Cell::new(prop("absolute"), Value::Bool(true)),
+            Cell::new(prop("width"), Value::Str("fill".into())),
+            Cell::new(prop("height"), Value::Str("fill".into())),
+        ];
+        cells.append(&mut extra);
+        MountNode {
+            id,
+            kind,
+            cells,
+            children,
+            on_press: None,
+        }
+    };
+    let dim = (dim.clamp(0.0, 1.0) * 255.0).round() as u32;
+    Mount {
+        under,
+        after: None,
+        // Any child: the first one.
+        before: Some(Selector::Not(Box::new(Selector::Kind(ElementKind::new(
+            "-",
+        ))))),
+        root,
+        nodes: vec![
+            layer(
+                root,
+                ElementKind::VIEW,
+                Vec::new(),
+                vec![root + 1, root + 2],
+            ),
+            layer(
+                root + 1,
+                ElementKind::IMAGE,
+                vec![
+                    Cell::new(prop("uri"), Value::Str(uri.into())),
+                    Cell::new(prop("scale"), Value::Str(fit.into())),
+                ],
+                Vec::new(),
+            ),
+            layer(
+                root + 2,
+                ElementKind::VIEW,
+                vec![Cell::new(prop("background"), Value::color(dim << 24))],
+                Vec::new(),
+            ),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +278,28 @@ mod tests {
         }
         .cells();
         assert_eq!(names(&cells), ["background", "backgroundGradient"]);
+    }
+
+    #[test]
+    fn a_backdrop_is_a_checked_mount_before_the_first_child() {
+        let m = backdrop(
+            Selector::Label("x".into()),
+            crate::RESERVED + 0x10,
+            "data:image/png;base64,AA",
+            "cover",
+            0.35,
+        );
+        let work = crate::Work {
+            mounts: vec![m.clone()],
+            ..crate::Work::default()
+        };
+        work.check().unwrap();
+        assert_eq!(m.nodes.len(), 3);
+        assert_eq!(m.nodes[1].kind, ElementKind::IMAGE);
+        assert_eq!(
+            m.nodes[2].cells.last().unwrap().value,
+            Value::color(0x5900_0000)
+        );
     }
 
     #[test]
