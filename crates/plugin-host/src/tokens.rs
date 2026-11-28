@@ -221,6 +221,19 @@ pub const OWN: &[&str] = &["toast-background"];
 
 const DENSITY_CHOICES: &[&str] = &["compact", "cozy", "default"];
 
+/// The contract token a client token of the same name, or of a name in
+/// [`DRAWN_AS`], is set by: what a theme sets to change a colour the client
+/// drew with its token `client`.
+pub fn of_client(client: &str) -> Option<String> {
+    if default_tokens().iter().any(|(i, _)| i.name == client) {
+        return Some(client.to_string());
+    }
+    DRAWN_AS
+        .iter()
+        .find(|(_, drawn)| drawn.contains(&client))
+        .map(|(contract, _)| (*contract).to_string())
+}
+
 /// Resolve an alias to its canonical name (canonical names pass through).
 pub fn canonical(name: &str) -> &str {
     ALIASES
@@ -365,6 +378,16 @@ mod tests {
         assert_eq!(canonical("background-primary"), "background-base-low");
         assert_eq!(canonical("text-default"), "text-default");
         assert!(t.len() >= 80, "{} tokens", t.len());
+    }
+
+    #[test]
+    fn a_client_token_is_set_by_its_contract_token() {
+        assert_eq!(of_client("text-default").as_deref(), Some("text-default"));
+        assert_eq!(
+            of_client("chat-background-default").as_deref(),
+            Some("channeltextarea-background")
+        );
+        assert_eq!(of_client("control-connect-background-default"), None);
     }
 
     #[test]

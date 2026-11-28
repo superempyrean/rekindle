@@ -2177,7 +2177,7 @@ fn trim_number(n: f64) -> String {
 
 /// The `data:` URI of the image `plugin` registered as `asset`, a PNG made
 /// once for each image it registers.
-fn data_uri(plugin: &str, asset: &str) -> Option<String> {
+pub(crate) fn data_uri(plugin: &str, asset: &str) -> Option<String> {
     type Made = BTreeMap<(String, String), (usize, String)>;
     static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new(BTreeMap::new());
     let image = trees::image(plugin, asset)?;

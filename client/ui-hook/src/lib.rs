@@ -34,6 +34,7 @@ mod inspect_link;
 pub mod inspector;
 mod overlay;
 pub mod panel;
+pub mod pick;
 mod picker;
 pub mod presence;
 mod provenance;

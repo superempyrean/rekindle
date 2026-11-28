@@ -350,8 +350,9 @@ impl Channel {
         items
             .filter(|t| {
                 let p = plugin(t);
+                // A theme file imports nothing, so any host loads it.
                 p.id == id
-                    && wit_compatible(&p.wit, host_wit)
+                    && (p.url.ends_with(".theme.json") || wit_compatible(&p.wit, host_wit))
                     && self.blocked_reason(&p.sha256).is_none()
             })
             .filter_map(|t| {

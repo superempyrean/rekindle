@@ -25,6 +25,13 @@ pub enum Item {
     /// A line of text in a row of its own.
     Text(String),
     Row(Row),
+    /// An image of the panel's owner's, in a row of its own: its id among
+    /// the owner's images, and the size to show it at.
+    Image {
+        image: String,
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,6 +167,10 @@ fn card_row(c: &CardItem) -> Item {
 /// A panel's widgets as rows. A select is a row that steps to the next
 /// option on a press. Sliders and colours show their value and can't be
 /// changed here yet.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per kind of widget, each the row it becomes"
+)]
 pub fn widget_items(widgets: &[Widget]) -> Vec<Item> {
     let mut items = Vec::new();
     for w in widgets {
@@ -254,6 +265,15 @@ pub fn widget_items(widgets: &[Widget]) -> Vec<Item> {
                 row.subtitle = Some(hex.clone());
                 items.push(Item::Row(row));
             }
+            Widget::Image {
+                image,
+                width,
+                height,
+            } => items.push(Item::Image {
+                image: image.clone(),
+                width: *width,
+                height: *height,
+            }),
             Widget::Tabs { .. } => {}
         }
     }

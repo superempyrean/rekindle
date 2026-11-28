@@ -36,6 +36,9 @@
 //! shows as a dialog.
 
 pub mod console;
+pub mod themes;
+
+pub use themes::{Inspected, import_link};
 
 use std::path::Path;
 
@@ -97,6 +100,17 @@ pub enum Effect {
     /// Check the release channel for a newer rekindle now, off the UI
     /// thread, and pass the result to [`Manager::rekindle_checked`].
     UpdateRekindle,
+    /// Import a Discord theme: fetch `text` first if it is a link
+    /// ([`import_link`]), then the stylesheets it imports
+    /// ([`crate::theme_import::fetch_imports`]), off the UI thread, and
+    /// pass the CSS and what was fetched to [`Manager::imported`].
+    Import { text: String },
+    /// The user's own themes in the home's `themes` folder changed: load
+    /// them again now.
+    ThemesChanged,
+    /// Find what drew the element the user clicks next, and pass it to
+    /// [`Manager::inspected`]. `on: false` stops looking.
+    Inspect { on: bool },
 }
 
 /// What [`sync`] did.
@@ -198,6 +212,12 @@ enum View {
         id: String,
         name: String,
     },
+    /// The themes the release channel lists.
+    Catalog,
+    /// Importing a BetterDiscord or Vencord theme.
+    Import,
+    /// The theme editor.
+    Editor,
 }
 
 /// The panel's state.
@@ -232,6 +252,18 @@ pub struct Manager {
     console_result: Option<String>,
     /// What the platform found of the client build ([`Manager::set_health`]).
     health: Option<Health>,
+    /// What is typed in the import field.
+    import_text: String,
+    /// The last import's report, by the theme it made.
+    import_report: Option<(String, Vec<String>)>,
+    /// The theme being edited.
+    editor: Option<themes::Editor>,
+    /// Whether the client finds what drew an element the user clicks.
+    inspect_supported: bool,
+    /// The client's value of each token, for the editor's placeholders.
+    client_tokens: std::collections::BTreeMap<String, String>,
+    /// The page open was opened from the catalog, which `back` returns to.
+    from_catalog: bool,
 }
 
 /// What a slot is, as the user would say it.
@@ -293,6 +325,12 @@ impl Manager {
             quick: None,
             console_result: None,
             health: None,
+            import_text: String::new(),
+            import_report: None,
+            editor: None,
+            inspect_supported: false,
+            client_tokens: std::collections::BTreeMap::new(),
+            from_catalog: false,
         };
         m.refresh_reviews();
         m
@@ -457,6 +495,9 @@ impl Manager {
             View::Health => self.health_page(&mut el),
             View::Outdated => self.outdated(&mut el),
             View::Review(p) => review_elements(&p.screen, &mut el),
+            View::Catalog => self.catalog_view(&mut el),
+            View::Import => self.import_view(&mut el),
+            View::Editor => self.editor_view(&mut el),
             View::Remove { name, .. } => {
                 el.push(Element::Heading {
                     text: format!("Remove {name}?"),
@@ -548,6 +589,24 @@ impl Manager {
             }
             ("quick-theme", UiValue::Text(t)) => {
                 self.quick = Some(t.clone());
+                return Vec::new();
+            }
+            ("import-css", UiValue::Text(t)) => {
+                self.import_text.clone_from(t);
+                return Vec::new();
+            }
+            ("export-text", _) => return Vec::new(),
+            (e, UiValue::Text(t))
+                if e == "editor-name"
+                    || ["tok:", "pal:", "sbg:", "srad:"]
+                        .iter()
+                        .any(|p| e.starts_with(p)) =>
+            {
+                let r = self.editor_input(e, t);
+                return self.or_notice(r);
+            }
+            (e @ ("editor-mode" | "editor-group"), UiValue::Selected(i)) => {
+                self.editor_select(e, *i);
                 return Vec::new();
             }
             ("console-filter", UiValue::Selected(i)) => {
@@ -727,6 +786,7 @@ impl Manager {
             el.push(Element::Cards { cards });
         }
         if list == List::Themes {
+            self.themes_page(el);
             self.quick_theme(el);
         }
     }
@@ -1009,12 +1069,19 @@ impl Manager {
             }
             return;
         }
+        if let Some(t) = self.local_themes().into_iter().find(|t| t.id == id) {
+            self.local_detail(&t, el);
+            return;
+        }
         let channel = self.home.cached_channel();
         let wit = manifest::rekindle_wit_version();
         let community = channel.as_ref().and_then(|c| c.latest_community(id, wit));
         if let Ok(Some(inst)) = self.home.get(id) {
             let author = community.map(|c| c.author.as_str());
             self.detail_installed(&inst, author, el);
+            if inst.manifest.as_ref().is_some_and(|m| m.theme) {
+                self.theme_extras(id, true, el);
+            }
         } else if let Some(p) = channel.as_ref().and_then(|c| c.latest(id, wit)) {
             el.push(header(
                 format!("{} {}", p.name, p.version),
@@ -1025,6 +1092,7 @@ impl Manager {
             if !p.description.is_empty() {
                 el.push(text(p.description.clone()));
             }
+            self.theme_extras(id, false, el);
         } else if let Some(c) = community {
             let p = &c.plugin;
             el.push(header(
@@ -1037,6 +1105,7 @@ impl Manager {
                 el.push(text(p.description.clone()));
             }
             el.push(text("You see what it can do before it's installed."));
+            self.theme_extras(id, false, el);
         } else {
             el.push(header(
                 "Not found".into(),
@@ -1221,6 +1290,10 @@ impl Manager {
 
     // ---- interactions ----
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per control of the panel that names no plugin"
+    )]
     fn act(&mut self, element: &str, value: &UiValue) -> Result<Vec<Effect>> {
         let on = matches!(value, UiValue::Toggled(true));
         // The menu's switch does what the Settings tab's buttons do.
@@ -1236,12 +1309,48 @@ impl Manager {
             self.list = None;
             return Ok(Vec::new());
         }
+        if let Some(surface) = element.strip_prefix("shide:") {
+            return self.editor_toggle(surface, on);
+        }
         // Plugin ids have no colon.
         if let Some((action, id)) = element.split_once(':') {
             return self.act_on(action, id, on);
         }
         match element {
             "install" => Ok(vec![Effect::PickFile]),
+            "themes-browse" => {
+                self.view = View::Catalog;
+                Ok(Vec::new())
+            }
+            "themes-import" => {
+                self.view = View::Import;
+                Ok(Vec::new())
+            }
+            "themes-new" => self.new_theme(),
+            "import-run" => {
+                if self.import_text.trim().is_empty() {
+                    bail!("Paste a theme's CSS or a link to it first.");
+                }
+                self.notice = Some("Importing…".into());
+                Ok(vec![Effect::Import {
+                    text: self.import_text.clone(),
+                }])
+            }
+            "editor-inspect" => {
+                self.notice = Some(
+                    "Close settings if they are open, then click the part of the client you want to change."
+                        .into(),
+                );
+                Ok(vec![Effect::Inspect { on: true }])
+            }
+            "editor-export-json" | "editor-export-css" => {
+                let id = self
+                    .editor
+                    .as_ref()
+                    .map(|e| e.id.clone())
+                    .context("nothing is being edited")?;
+                self.export(&id, element == "editor-export-css")
+            }
             "quick-theme-save" => self.save_quick_theme(),
             "console-run" | "console-clear" => self.console_control(element),
             "back" => {
@@ -1344,7 +1453,13 @@ impl Manager {
     /// From a plugin's page to the list it was opened from, else to the
     /// grid.
     fn back(&mut self) {
-        if let (View::Detail(_), Some(list)) = (&self.view, self.list) {
+        if matches!(self.view, View::Detail(_)) && self.from_catalog {
+            self.from_catalog = false;
+            self.view = View::Catalog;
+        } else if matches!(self.view, View::Catalog | View::Import | View::Editor) {
+            self.list = Some(List::Themes);
+            self.view = View::List(List::Themes);
+        } else if let (View::Detail(_), Some(list)) = (&self.view, self.list) {
             self.view = View::List(list);
         } else {
             self.list = None;
@@ -1358,8 +1473,32 @@ impl Manager {
         let dev = |on: bool| Ok(vec![Effect::Dev { id: id.into(), on }]);
         match action {
             "open" => {
+                self.from_catalog = matches!(self.view, View::Catalog);
                 self.view = View::Detail(id.into());
                 Ok(Vec::new())
+            }
+            "use" => {
+                let fx = self.use_theme(id)?;
+                self.notice = Some("Theme in use.".into());
+                Ok(fx)
+            }
+            "edit" => self.edit(id),
+            "export-json" => self.export(id, false),
+            "export-css" => self.export(id, true),
+            "delete-local" => self.delete_local(id),
+            // A theme of the user's is turned on and off by its file; any
+            // theme turned on puts the others out of use.
+            "on" | "enable" | "disable" if self.is_theme(id) => {
+                let on = match action {
+                    "enable" => true,
+                    "disable" => false,
+                    _ => on,
+                };
+                if on {
+                    self.use_theme(id)
+                } else {
+                    self.stop_theme(id)
+                }
             }
             "list" => {
                 let list = List::parse(id).with_context(|| format!("no list `{id}`"))?;

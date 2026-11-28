@@ -482,7 +482,7 @@ impl<'l> Builder<'l> {
                 Item::Break => {
                     self.close(&mut header, &mut group, &mut out, plugin, surface, press);
                 }
-                Item::Text(_) | Item::Row(_) => group.push(item),
+                Item::Text(_) | Item::Row(_) | Item::Image { .. } => group.push(item),
             }
         }
         self.close(&mut header, &mut group, &mut out, plugin, surface, press);
@@ -524,6 +524,10 @@ impl<'l> Builder<'l> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of row, each built from the look's cells"
+    )]
     fn row(
         &mut self,
         item: &Item,
@@ -629,6 +633,24 @@ impl<'l> Builder<'l> {
                     on_press = Some(handler(plugin, surface, &r.key));
                     self.presses
                         .insert((surface.into(), r.key.clone()), press(p.clone()));
+                }
+            }
+            Item::Image {
+                image,
+                width,
+                height,
+            } => {
+                // A thumbnail the owner registered, as the guest's image
+                // with its bytes as a `data:` URI.
+                if let Some(u) = crate::tree::data_uri(plugin, image) {
+                    let prop = |n: &str| PropId::from_name(n).expect("the PropId table has it");
+                    let cells = vec![
+                        Cell::new(uri(), Value::Str(u)),
+                        Cell::new(prop("width"), Value::F64(f64::from(*width))),
+                        Cell::new(prop("height"), Value::F64(f64::from(*height))),
+                        Cell::new(prop("scale"), Value::Str("fit".into())),
+                    ];
+                    inner.push(self.node(ElementKind::IMAGE, cells, Vec::new(), None));
                 }
             }
             Item::Header(_) | Item::Break => {}

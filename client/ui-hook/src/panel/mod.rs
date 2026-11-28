@@ -75,6 +75,13 @@ pub enum Widget {
         label: String,
         hex: String,
     },
+    /// An image the panel's owner registered (`ui.register-image`, or a
+    /// theme's thumbnail for rekindle's own panel), shown at a size.
+    Image {
+        image: String,
+        width: u32,
+        height: u32,
+    },
     /// A row of tabs, one selected. A press reports `Selected(index)`.
     Tabs {
         id: String,
@@ -366,6 +373,8 @@ fn widget_nodes(p: &PanelItem, ctx: &mut Ctx) -> Vec<Node> {
             } => slider_row(&plugin, &panel, id, label, (*min, *max, *step), *value),
             Widget::Color { id, label, hex } => color_picker(&plugin, &panel, id, label, hex, ctx),
             Widget::Tabs { id, tabs, selected } => tabs_row(&plugin, &panel, id, tabs, *selected),
+            // The mock draws no plugin images in its panels.
+            Widget::Image { image, .. } => muted(format!("[{image}]")),
             Widget::Cards(cards) => card_grid(&plugin, &panel, cards),
             Widget::TextInput {
                 id,

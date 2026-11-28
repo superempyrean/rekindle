@@ -108,12 +108,20 @@ fn widget(e: &Element) -> Widget {
                 })
                 .collect(),
         ),
-        // No table, list or image widget yet: these show what they hold.
+        // No table or list widget yet: these show what they hold.
         Element::Table { label, rows, .. } => Widget::Text(format!("{label}: {} rows", rows.len())),
         Element::StringList { label, items, .. } => {
             Widget::Text(format!("{label}: {}", items.join(", ")))
         }
-        Element::Image { image, .. } => Widget::Text(format!("[{image}]")),
+        Element::Image {
+            image,
+            width,
+            height,
+        } => Widget::Image {
+            image,
+            width,
+            height,
+        },
         other => Widget::Text(text_of(&other).unwrap_or_default()),
     }
 }

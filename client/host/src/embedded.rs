@@ -45,11 +45,11 @@ pub use rekindle_extension::LiveSelection;
 pub use rekindle_extension::read_cache;
 use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
-/// What a platform reports of the client build (`Options::health`).
-pub use rekindle_plugin_host::health;
 /// Plugins' keybinds and channel-header buttons, for a platform that
 /// offers them.
 pub use rekindle_extension::{keybinds, toolbar};
+/// What a platform reports of the client build (`Options::health`).
+pub use rekindle_plugin_host::health;
 
 /// Plugins' `ui-tree` roots, for a platform that draws them itself: the
 /// shared model ([`trees`](rekindle_extension::trees)) and the types of a
@@ -60,6 +60,10 @@ pub mod ui_tree {
     pub use rekindle_plugin_host::model::{
         Color, Mods, NodeId, Placement, PropValue, RootKind, TreeRoot, TreeValue, TreeView,
     };
+}
+/// The theme tokens of rekindle's contract.
+pub mod tokens {
+    pub use rekindle_plugin_host::tokens::*;
 }
 /// The types of the plugins' style rules, for a platform that draws them.
 pub mod styles {

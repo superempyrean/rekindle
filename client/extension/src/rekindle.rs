@@ -22,9 +22,9 @@ use rekindle_plugin_host::net::{
 };
 use rekindle_plugin_host::runtime::{LoadTimes, PluginInfo, Status, StorageLocation};
 use rekindle_plugin_host::store::Download;
-use rekindle_plugin_host::theme;
 use rekindle_plugin_host::updates::{self, Outcome, Updater};
 use rekindle_plugin_host::{ClientBackend as _, Runtime, SharedBackend, Trust};
+use rekindle_plugin_host::{theme, theme_import};
 
 use crate::ExtArgs;
 use crate::backend::DetourBackend;
@@ -103,7 +103,24 @@ pub struct Rekindle {
     theme_files: std::collections::BTreeMap<PathBuf, (std::time::SystemTime, Option<String>)>,
     /// When the folder was last read.
     themes_read: Option<std::time::Instant>,
+    /// The network an import fetches a theme's stylesheets over.
+    import_net: Arc<dyn NetClient>,
+    /// An import running off the UI thread: the CSS and what it imports.
+    import: Option<mpsc::Receiver<Fetching>>,
+    /// The images rekindle's panel registered, by id, with a hash of each.
+    images: HashMap<String, u64>,
+    /// Themes of the catalog fetched for their thumbnails, as they arrive,
+    /// and the ones asked for.
+    previews: (mpsc::Sender<Fetched>, mpsc::Receiver<Fetched>),
+    previews_asked: BTreeSet<String>,
 }
+
+/// What fetching a theme to import gives: its CSS and the stylesheets it
+/// imports.
+type Fetching = Result<(String, Vec<theme_import::Fetched>)>;
+
+/// A theme of the catalog's, fetched for its thumbnail.
+type Fetched = (String, Result<Download>);
 
 impl Rekindle {
     /// Start the runtime on `backend` and load the plugins `opts` names.
@@ -132,6 +149,11 @@ impl Rekindle {
             StorageLocation::Dir(dir)
         };
         config.net = if opts.allow_network {
+            Arc::new(GuardedNet(UreqClient))
+        } else {
+            Arc::new(OfflineNet)
+        };
+        let import_net: Arc<dyn NetClient> = if opts.allow_network {
             Arc::new(GuardedNet(UreqClient))
         } else {
             Arc::new(OfflineNet)
@@ -184,6 +206,11 @@ impl Rekindle {
             settings_shown: None,
             theme_files: std::collections::BTreeMap::new(),
             themes_read: None,
+            import_net,
+            import: None,
+            images: HashMap::new(),
+            previews: mpsc::channel(),
+            previews_asked: BTreeSet::new(),
             waiting: Some((opts.load_installed, opts.dev_paths)),
             echoes: Echoes::default(),
             pending: std::collections::VecDeque::new(),
@@ -344,6 +371,9 @@ impl Rekindle {
         self.take_pick();
         self.take_download();
         self.take_self_update();
+        self.take_import();
+        self.take_inspected();
+        self.take_previews();
         self.apply_updates();
         self.check_faults();
         if self.manager.console_open() {
@@ -352,8 +382,9 @@ impl Rekindle {
     }
     /// Load the theme files of the home's `themes` folder that are new or
     /// changed, and unload the ones that are gone, every half second. The
-    /// quick theme always loads; the others are the user's files as they
-    /// are, which load only while developer mode is on.
+    /// quick theme and the user's own themes (`local.*.theme.json`, which
+    /// an import or the theme editor wrote) always load; other files load
+    /// only while developer mode is on.
     fn watch_themes(&mut self) {
         const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
         if self.themes_read.is_some_and(|t| t.elapsed() < EVERY) {
@@ -368,7 +399,8 @@ impl Rekindle {
             for e in entries.flatten() {
                 let path = e.path();
                 let name = e.file_name().to_string_lossy().into_owned();
-                if !theme::is_theme_file(&name) || (path != quick && !developer) {
+                let own = name.starts_with("local.");
+                if !theme::is_theme_file(&name) || (path != quick && !own && !developer) {
                     continue;
                 }
                 if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
@@ -482,13 +514,166 @@ impl Rekindle {
             let from = logs.len().saturating_sub(300);
             self.manager.set_logs(logs[from..].to_vec());
         }
+        self.manager
+            .set_inspect_supported(rekindle_ui_hook::pick::supported());
+        if self.manager.editor_open() {
+            let values = self.client_tokens();
+            self.manager.set_client_tokens(values);
+        }
         let panel = self.manager.panel(&dev);
+        self.register_images();
+        self.fetch_previews();
         // Only the plugin whose page is open has its panels drawn.
         rekindle_ui_hook::set_shown_plugin(self.manager.detail_of().map(String::from));
         self.backend
             .lock()
             .unwrap()
             .show_panel(manager::OWNER, panel);
+    }
+
+    /// Register the thumbnails rekindle's panel shows, each once for each
+    /// picture it holds.
+    fn register_images(&mut self) {
+        use std::hash::{Hash, Hasher};
+        for (id, png) in self.manager.images() {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            png.hash(&mut h);
+            let hash = h.finish();
+            if self.images.get(&id) != Some(&hash) {
+                crate::trees::register_image(manager::OWNER, &id, &png);
+                self.images.insert(id, hash);
+            }
+        }
+    }
+
+    /// Fetch the catalog's themes that have no thumbnail colours in the
+    /// channel, each once, on a thread of their own.
+    fn fetch_previews(&mut self) {
+        let wanted: Vec<String> = self
+            .manager
+            .previews_wanted()
+            .into_iter()
+            .filter(|id| self.previews_asked.insert(id.clone()))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let tx = self.previews.0.clone();
+        let home = self.manager.home().clone();
+        std::thread::spawn(move || {
+            for id in wanted {
+                let got = rekindle_plugin_host::store::download(&home, &id);
+                if tx.send((id, got)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Keep the thumbnails of the themes fetched for them.
+    fn take_previews(&mut self) {
+        let mut any = false;
+        while let Ok((id, got)) = self.previews.1.try_recv() {
+            match got.and_then(|(bytes, _)| self.manager.theme_fetched(&id, &bytes)) {
+                Ok(()) => any = true,
+                Err(e) => say!("rekindle: no thumbnail for {id}: {e:#}"),
+            }
+        }
+        if any {
+            self.show_manager();
+        }
+    }
+
+    /// The colour the client draws each of rekindle's colour tokens with
+    /// now, for the theme editor's empty fields.
+    fn client_tokens(&self) -> std::collections::BTreeMap<String, String> {
+        use rekindle_plugin_host::backend::ClientBackend;
+        let backend = self.backend.lock().unwrap();
+        rekindle_plugin_host::tokens::default_tokens()
+            .into_iter()
+            .filter_map(|(info, _)| {
+                let v = backend.get_value(&info.name)?;
+                let text = match v {
+                    rekindle_plugin_host::model::ThemeValue::Color(c) => c.to_hex(),
+                    rekindle_plugin_host::model::ThemeValue::Length(n) => format!("{n}px"),
+                    rekindle_plugin_host::model::ThemeValue::Font(f)
+                    | rekindle_plugin_host::model::ThemeValue::Choice(f) => f,
+                };
+                Some((info.name, text))
+            })
+            .collect()
+    }
+
+    /// Fetch a theme to import, and the stylesheets it imports, on a
+    /// thread of its own.
+    fn start_import(&mut self, text: String) {
+        if self.import.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let net = self.import_net.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(String, Vec<theme_import::Fetched>)> {
+                let css = match manager::import_link(&text) {
+                    Some(url) => {
+                        let req = HttpRequest {
+                            method: rekindle_plugin_host::net::Method::Get,
+                            url: url.to_string(),
+                            headers: Vec::new(),
+                            body: None,
+                        };
+                        let resp = net
+                            .send(&req, &NetLimits::default())
+                            .with_context(|| format!("fetching {url}"))?;
+                        if resp.status != 200 {
+                            bail!("{url} answered {}", resp.status);
+                        }
+                        String::from_utf8(resp.body).context("the theme isn't text")?
+                    }
+                    None => text,
+                };
+                let fetched = theme_import::fetch_imports(&css, net.as_ref());
+                Ok((css, fetched))
+            })();
+            // The receiver is gone only when rekindle is.
+            let _ = tx.send(result);
+        });
+        self.import = Some(rx);
+    }
+
+    /// An import's files arrived: make the theme.
+    fn take_import(&mut self) {
+        let Some(rx) = &self.import else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("the import stopped")),
+        };
+        self.import = None;
+        let effects = match result {
+            Ok((css, fetched)) => self.manager.imported(&css, &fetched),
+            Err(e) => {
+                self.manager.set_notice(format!("{e:#}"));
+                Vec::new()
+            }
+        };
+        self.run_effects(effects);
+        self.show_manager();
+    }
+
+    /// The platform found what drew the element the user clicked.
+    fn take_inspected(&mut self) {
+        let Some(p) = rekindle_ui_hook::pick::take() else {
+            return;
+        };
+        self.manager.inspected(manager::Inspected {
+            tokens: p.tokens,
+            surface: p.surface,
+            note: p.note,
+        });
+        self.show_manager();
     }
 
     /// The user used rekindle's panel.
@@ -560,6 +745,18 @@ impl Rekindle {
                 Effect::Eval { command } => {
                     let result = manager::console::run(&mut self.runtime, &command);
                     self.manager.set_console_result(result);
+                }
+                Effect::Import { text } => self.start_import(text),
+                Effect::ThemesChanged => {
+                    self.themes_read = None;
+                    self.watch_themes();
+                }
+                Effect::Inspect { on } => {
+                    if on && !rekindle_ui_hook::pick::supported() {
+                        self.manager
+                            .set_notice("This client can't tell what drew an element.");
+                    }
+                    rekindle_ui_hook::pick::arm(on);
                 }
                 Effect::CheckUpdates => match &self.updater {
                     Some(u) => {
