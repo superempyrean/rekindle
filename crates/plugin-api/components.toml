@@ -113,7 +113,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "index"
-desktop = "A row of pills, the selected one filled."
+desktop = "A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. The client's own `SelectView` is an entity it makes per select, which isn't built yet."
 phones = "A row of chips, as `tabs` draws them."
 [component.props]
 options = { type = "texts", doc = "The choices." }
@@ -127,7 +127,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "number"
-desktop = "Its value with a step down and a step up."
+desktop = "A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet."
 phones = "To find. Left out of a tree the phones draw."
 [component.props]
 min = { type = "number", doc = "The lowest value." }
@@ -144,7 +144,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "color"
-desktop = "A panel's colour picker."
+desktop = "A swatch, the colour's hex in the client's `TextInput`, and ten swatches to pick from."
 phones = "Left out of a tree the phones draw."
 [component.props]
 value = { type = "color", doc = "The colour." }
@@ -228,7 +228,7 @@ doc = "A user's avatar, drawn the client's way."
 variants = ["md", "sm", "lg"]
 children = "none"
 events = ["press"]
-desktop = "Not drawn yet. The client's `Avatar` is seen in its element tree."
+desktop = "A circle in `background-brand` with the client's user icon. The client's `Avatar` takes its user models, which rekindle doesn't hold."
 phones = "Left out of a tree the phones draw."
 [component.props]
 user = { type = "text", doc = "The user's id." }
@@ -252,7 +252,7 @@ doc = "One of the plugin's images, registered with `ui.register-image`."
 variants = []
 children = "none"
 events = []
-desktop = "The plugin's image."
+desktop = "The plugin's image as runs of one colour, sampled down to 64 cells a side."
 phones = "Left out of a tree the phones draw."
 [component.props]
 asset = { type = "text", doc = "The image's id." }
@@ -274,7 +274,7 @@ doc = "A key/value row, such as (\"Created\", \"3 years ago\")."
 variants = []
 children = "none"
 events = []
-desktop = "A panel's field row."
+desktop = "The label in `text-muted` and the value, at either end of a row."
 phones = "The label and the value in a row."
 [component.props]
 label = { type = "text", doc = "The key." }
@@ -287,7 +287,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "texts"
-desktop = "A panel's table."
+desktop = "The column headings over a row of the client's `TextInput`s per row, each row with a button that takes it out, and a button that adds one."
 phones = "Left out of a tree the phones draw."
 [component.props]
 label = { type = "text", doc = "A label above it." }
@@ -301,7 +301,7 @@ variants = []
 children = "none"
 events = ["change"]
 change = "texts"
-desktop = "A panel's string list."
+desktop = "Each string with a button that takes it out, over the client's `TextInput`, which adds one on Enter."
 phones = "Left out of a tree the phones draw."
 [component.props]
 label = { type = "text", doc = "A label above it." }
@@ -336,7 +336,7 @@ doc = "The root of a `page` surface: the plugin's page beside its generated sett
 variants = []
 children = "nodes"
 events = ["dismiss"]
-desktop = "A plugin panel in rekindle's page."
+desktop = "Under the plugin's settings on its page in rekindle's settings page, below the client's divider, with its title as the client's `Heading`."
 phones = "A plugin panel in rekindle's page."
 [component.props]
 title = { type = "text", doc = "Its title." }

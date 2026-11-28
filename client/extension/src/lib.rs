@@ -179,7 +179,10 @@ impl Driver {
             })),
             commands: Arc::new(Mutex::new(Vec::new())),
             buttons: Arc::new(Mutex::new(Vec::new())),
-            picker_tabs: Arc::new(Mutex::new(profile.wire_picker_tabs.then(Vec::new))),
+            picker_tabs: Arc::new(Mutex::new(
+                (profile.wire_picker_tabs || trees::draws_kind(trees::Kind::PickerTab))
+                    .then(Vec::new),
+            )),
             overlay: Arc::new(Mutex::new(OverlayState::default())),
             surfaces: Arc::new(Mutex::new(backend::SurfaceStyles {
                 available: profile.surfaces.clone(),

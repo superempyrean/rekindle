@@ -26,6 +26,12 @@ pub enum Kind {
     Page,
     /// The body of a plugin's tab in the client's emoji picker.
     PickerTab,
+    /// What a plugin adds under its generated settings.
+    SettingsExtra,
+    /// Lines under a message.
+    Accessory,
+    /// A section of a user's profile.
+    ProfileSection,
 }
 
 impl Kind {
@@ -35,9 +41,99 @@ impl Kind {
             RootKind::Modal => Some(Kind::Modal),
             RootKind::Page => Some(Kind::Page),
             RootKind::PickerTab { .. } => Some(Kind::PickerTab),
-            _ => None,
+            RootKind::SettingsExtra => Some(Kind::SettingsExtra),
+            RootKind::Accessory { .. } => Some(Kind::Accessory),
+            RootKind::ProfileSection { .. } => Some(Kind::ProfileSection),
+            RootKind::Element { .. } => None,
         }
     }
+}
+
+/// A plugin's item in a slot whose roots the platform draws, such as a
+/// picker tab or a profile section: where the platform finds its title.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub plugin: String,
+    pub slot: String,
+    pub id: String,
+    pub title: String,
+}
+
+static ITEMS: Mutex<Vec<Item>> = Mutex::new(Vec::new());
+
+/// The plugins' items in `slot`, in the order they were added.
+pub fn items(slot: &str) -> Vec<Item> {
+    lock(&ITEMS)
+        .iter()
+        .filter(|i| i.slot == slot)
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn put_item(item: Item) {
+    let mut items = lock(&ITEMS);
+    match items
+        .iter_mut()
+        .find(|i| (&i.plugin, &i.slot, &i.id) == (&item.plugin, &item.slot, &item.id))
+    {
+        Some(i) if *i == item => return,
+        Some(i) => *i = item,
+        None => items.push(item),
+    }
+    GENERATION.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn remove_item(plugin: &str, slot: &str, id: &str) {
+    let mut items = lock(&ITEMS);
+    let before = items.len();
+    items.retain(|i| !(i.plugin == plugin && i.slot == slot && i.id == id));
+    if items.len() != before {
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// A plugin's image, from `ui.register-image`, decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Row after row, four bytes a pixel.
+    pub rgba: std::sync::Arc<Vec<u8>>,
+}
+
+static IMAGES: Mutex<Vec<((String, String), Image)>> = Mutex::new(Vec::new());
+
+/// The image `id` of `plugin`'s, for an `image` node.
+pub fn image(plugin: &str, id: &str) -> Option<Image> {
+    lock(&IMAGES)
+        .iter()
+        .find(|(k, _)| k.0 == plugin && k.1 == id)
+        .map(|(_, i)| i.clone())
+}
+
+pub(crate) fn register_image(plugin: &str, id: &str, png: &[u8]) {
+    let decoded = image::load_from_memory(png).map(|i| i.to_rgba8());
+    let mut images = lock(&IMAGES);
+    images.retain(|(k, _)| !(k.0 == plugin && k.1 == id));
+    match decoded {
+        Ok(img) => images.push((
+            (plugin.to_string(), id.to_string()),
+            Image {
+                width: img.width(),
+                height: img.height(),
+                rgba: std::sync::Arc::new(img.into_raw()),
+            },
+        )),
+        Err(e) => say!("rekindle: image `{id}` from `{plugin}` did not decode: {e}"),
+    }
+    GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// Whether the platform draws roots of `kind`.
+pub(crate) fn draws_kind(kind: Kind) -> bool {
+    lock(&DRAWING)
+        .as_ref()
+        .is_some_and(|d| d.kinds.contains(&kind))
 }
 
 /// What a platform draws.
@@ -140,9 +236,13 @@ pub(crate) fn close(plugin: &str, root: &TreeRoot) {
 /// Forget every root of `plugin`'s, when it unloads.
 pub(crate) fn unloaded(plugin: &str) {
     let mut roots = lock(&ROOTS);
-    let before = roots.len();
+    let mut items = lock(&ITEMS);
+    let mut images = lock(&IMAGES);
+    let before = roots.len() + items.len() + images.len();
     roots.retain(|d| d.plugin != plugin);
-    if roots.len() != before {
+    items.retain(|i| i.plugin != plugin);
+    images.retain(|(k, _)| k.0 != plugin);
+    if roots.len() + items.len() + images.len() != before {
         GENERATION.fetch_add(1, Ordering::Release);
     }
 }

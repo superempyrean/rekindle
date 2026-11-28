@@ -108,7 +108,7 @@ Events: `change`. `change` carries index.
 | `options` | texts | The choices. |
 | `selected` | number | The index of the chosen one. |
 
-Desktop: A row of pills, the selected one filled.
+Desktop: A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. The client's own `SelectView` is an entity it makes per select, which isn't built yet.
 
 Phones: A row of chips, as `tabs` draws them.
 
@@ -128,7 +128,7 @@ Events: `change`. `change` carries number.
 | `step` | number | The step between values. |
 | `value` | number | The value. |
 
-Desktop: Its value with a step down and a step up.
+Desktop: A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet.
 
 Phones: To find. Left out of a tree the phones draw.
 
@@ -144,7 +144,7 @@ Events: `change`. `change` carries color.
 | `label` | text | A label beside it. |
 | `value` | color | The colour. |
 
-Desktop: A panel's colour picker.
+Desktop: A swatch, the colour's hex in the client's `TextInput`, and ten swatches to pick from.
 
 Phones: Left out of a tree the phones draw.
 
@@ -253,7 +253,7 @@ Events: `press`.
 |---|---|---|
 | `user` | text | The user's id. |
 
-Desktop: Not drawn yet. The client's `Avatar` is seen in its element tree.
+Desktop: A circle in `background-brand` with the client's user icon. The client's `Avatar` takes its user models, which rekindle doesn't hold.
 
 Phones: Left out of a tree the phones draw.
 
@@ -285,7 +285,7 @@ Children: none.
 | `height` | number | In logical pixels. |
 | `width` | number | In logical pixels. |
 
-Desktop: The plugin's image.
+Desktop: The plugin's image as runs of one colour, sampled down to 64 cells a side.
 
 Phones: Left out of a tree the phones draw.
 
@@ -311,7 +311,7 @@ Children: none.
 | `label` | text | The key. |
 | `value` | text | The value. |
 
-Desktop: A panel's field row.
+Desktop: The label in `text-muted` and the value, at either end of a row.
 
 Phones: The label and the value in a row.
 
@@ -328,7 +328,7 @@ Events: `change`. `change` carries texts.
 | `label` | text | A label above it. |
 | `rows` | texts | The cells, row after row. |
 
-Desktop: A panel's table.
+Desktop: The column headings over a row of the client's `TextInput`s per row, each row with a button that takes it out, and a button that adds one.
 
 Phones: Left out of a tree the phones draw.
 
@@ -345,7 +345,7 @@ Events: `change`. `change` carries texts.
 | `label` | text | A label above it. |
 | `placeholder` | text | Shown in the field that adds one. |
 
-Desktop: A panel's string list.
+Desktop: Each string with a button that takes it out, over the client's `TextInput`, which adds one on Enter.
 
 Phones: Left out of a tree the phones draw.
 
@@ -390,7 +390,7 @@ Events: `dismiss`.
 |---|---|---|
 | `title` | text | Its title. |
 
-Desktop: A plugin panel in rekindle's page.
+Desktop: Under the plugin's settings on its page in rekindle's settings page, below the client's divider, with its title as the client's `Heading`.
 
 Phones: A plugin panel in rekindle's page.
 

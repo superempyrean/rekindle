@@ -235,7 +235,10 @@ impl DetourBackend {
             profiles: Vec::new(),
             panels: Vec::new(),
             menus: (surfaces.menus || wire_menus).then(Vec::new),
-            profiles_available: surfaces.profiles,
+            // A platform that draws profile sections from the tree has them
+            // whether or not rekindle is in the client's registry.
+            profiles_available: surfaces.profiles
+                || crate::trees::draws_kind(crate::trees::Kind::ProfileSection),
             wire_menus,
         }
     }
@@ -601,6 +604,12 @@ impl ClientBackend for DetourBackend {
                 Err(SlotError::Unavailable)
             }
             (SLOT_PROFILE_SECTION, SlotItem::ListItem { id, title }) => {
+                crate::trees::put_item(crate::trees::Item {
+                    plugin: plugin.to_string(),
+                    slot: slot.to_string(),
+                    id: id.clone(),
+                    title: title.clone(),
+                });
                 self.profile_titles.insert((plugin.to_string(), id), title);
                 Ok(())
             }
@@ -617,6 +626,12 @@ impl ClientBackend for DetourBackend {
             (SLOT_EXPRESSION_PICKER_TAB, SlotItem::ListItem { id, title }) => {
                 let mut tabs = self.shared.picker_tabs.lock().unwrap();
                 let tabs = tabs.as_mut().ok_or(SlotError::Unavailable)?;
+                crate::trees::put_item(crate::trees::Item {
+                    plugin: plugin.to_string(),
+                    slot: slot.to_string(),
+                    id: id.clone(),
+                    title: title.clone(),
+                });
                 let tab = PickerTab {
                     plugin: plugin.to_string(),
                     id,
@@ -646,6 +661,7 @@ impl ClientBackend for DetourBackend {
     }
 
     fn remove_slot_item(&mut self, plugin: &str, slot: &str, id: &str) {
+        crate::trees::remove_item(plugin, slot, id);
         if slot == SLOT_EXPRESSION_PICKER_TAB {
             if let Some(tabs) = self.shared.picker_tabs.lock().unwrap().as_mut() {
                 tabs.retain(|t| !(t.plugin == plugin && t.id == id));
@@ -829,6 +845,10 @@ impl ClientBackend for DetourBackend {
             UiOp::ClearDecorations { kind } => {
                 decoration_kind(&kind)?;
                 rekindle_ui_hook::decor::clear_decorations(plugin, &kind);
+                Ok(())
+            }
+            UiOp::RegisterImage { id, png, .. } if crate::trees::drawing().is_some() => {
+                crate::trees::register_image(plugin, &id, &png);
                 Ok(())
             }
             UiOp::SetMessageAccessory { message, elements } => {
