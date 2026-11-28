@@ -932,7 +932,10 @@ mod kaomoji_ts {
 
     /// The faces the open picker shows, in order.
     fn faces(h: &Harness) -> Vec<String> {
-        select(h, FACE).iter().map(|b| b.text_content()).collect()
+        select(h, FACE)
+            .iter()
+            .map(rekindle_plugin_host::model::TreeView::text_content)
+            .collect()
     }
 
     /// The tab the picker shows.
