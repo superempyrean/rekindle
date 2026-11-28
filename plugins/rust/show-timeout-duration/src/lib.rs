@@ -2,15 +2,18 @@
 //! member in the member list, counting down.
 //!
 //! The end of a timeout is the member's `timed-out-until-ms`, from the
-//! members the client has loaded and from `member-updated`. Every 15 s the
-//! decorations are worked out again, so they count down and go away when
-//! the timeout ends.
+//! members the client has loaded and from `member-updated`. The host turns
+//! that epoch time into "in 5 minutes" with [`time::format`]: the plugin has
+//! no wall clock of its own (`now-millis` is monotonic, not epoch), so it
+//! can't compute the remainder itself. The decorations are drawn again every
+//! 15 s, so the text keeps counting down.
 
 use std::collections::BTreeMap;
 
 use rekindle_sdk::Member;
 use rekindle_sdk::decorations::{self, Decoration, MEMBER_LIST_TRAILING};
 use rekindle_sdk::prelude::*;
+use rekindle_sdk::time::{self, TimeStyle};
 
 const TICK: &str = "tick";
 
@@ -19,42 +22,28 @@ struct ShowTimeout {
     until: BTreeMap<u64, u64>,
 }
 
-/// "4m 10s", "2h 5m", "3d 1h": the two largest units of what's left.
-fn left(ms: u64) -> String {
-    let s = ms / 1000;
-    let (d, h, m, sec) = (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60);
-    match (d, h, m) {
-        (0, 0, 0) => format!("{sec}s"),
-        (0, 0, _) => format!("{m}m {sec}s"),
-        (0, _, _) => format!("{h}h {m}m"),
-        _ => format!("{d}d {h}h"),
-    }
-}
-
 impl ShowTimeout {
     fn note(&mut self, m: &Member) {
         match m.timed_out_until_ms {
-            Some(t) if t > now_millis() => {
+            Some(t) => {
                 self.until.insert(m.user, t);
             }
-            _ => {
+            None => {
                 self.until.remove(&m.user);
             }
         }
     }
 
     fn draw(&mut self) {
-        let now = now_millis();
-        self.until.retain(|_, t| *t > now);
         let items = self
             .until
             .iter()
             .map(|(&user, &t)| {
                 let d = Decoration::icon(Icon::Clock)
-                    .with_text(&left(t - now))
+                    .with_text(&time::format(t, TimeStyle::Relative))
                     .tooltip(&format!(
                         "Timed out until {}",
-                        rekindle_sdk::time::format(t, rekindle_sdk::time::TimeStyle::Relative)
+                        time::format(t, TimeStyle::ShortDateTime)
                     ))
                     .color(Color::rgb(0xf2, 0x3f, 0x43));
                 (user, d)
@@ -106,13 +95,39 @@ rekindle_sdk::plugin!(ShowTimeout);
 
 #[cfg(test)]
 mod tests {
-    use super::left;
+    use super::*;
+
+    fn member(user: u64, timed_out_until_ms: Option<u64>) -> Member {
+        Member {
+            guild: 1,
+            user,
+            nick: None,
+            roles: Vec::new(),
+            joined_ms: None,
+            boosting_since_ms: None,
+            timed_out_until_ms,
+            pending: false,
+            avatar: None,
+            banner: None,
+            bio: None,
+            avatar_decoration: None,
+            flag_bits: 0,
+            mute: false,
+            deaf: false,
+            unusual_dm_activity_until_ms: None,
+        }
+    }
 
     #[test]
-    fn the_time_left_reads_in_two_units() {
-        assert_eq!(left(42_000), "42s");
-        assert_eq!(left(250_000), "4m 10s");
-        assert_eq!(left(7_500_000), "2h 5m");
-        assert_eq!(left(266_400_000), "3d 2h");
+    fn note_tracks_the_epoch_end_and_drops_a_cleared_timeout() {
+        let mut s = ShowTimeout {
+            until: BTreeMap::new(),
+        };
+        // An epoch-ms end (not a monotonic value) is stored as given.
+        s.note(&member(7, Some(1_900_000_000_000)));
+        assert_eq!(s.until.get(&7), Some(&1_900_000_000_000));
+        // A later update clearing the timeout removes the member.
+        s.note(&member(7, None));
+        assert!(s.until.is_empty());
     }
 }
