@@ -11,12 +11,14 @@
 //! runs it on a build and fails loudly when a shape changed.
 
 pub mod activity;
+pub mod assets;
 pub mod components;
 pub mod controls;
 pub mod cursor;
 pub mod debug;
 pub mod div;
 pub mod field;
+pub mod fonts;
 pub mod gate;
 pub mod image;
 pub mod media;
@@ -29,6 +31,7 @@ pub mod presence;
 pub mod profile;
 pub mod settings;
 pub mod slider;
+pub mod surfaces;
 pub mod symbols;
 pub mod text;
 

@@ -178,6 +178,12 @@ pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
             all.entry(format!("{key}.{name}")).or_insert(base + offset);
         }
     }
+    if let Some(vtable) = all.get("@box_shadow").copied()
+        && let Some((none, stride)) = box_shadow_encoding(image, vtable as u64)
+    {
+        all.insert("box_shadow.none".into(), none as usize);
+        all.insert("box_shadow.stride".into(), stride);
+    }
     all.retain(|k, _| !k.starts_with('@'));
     for required in REQUIRED {
         if !all.contains_key(*required) {
@@ -186,6 +192,7 @@ pub fn decode(image: &Image<'_>) -> Result<StyleOffsets> {
     }
     let max = all
         .iter()
+        .filter(|(name, _)| !name.starts_with("box_shadow."))
         .map(|(name, &offset)| offset.saturating_add(width(name)))
         .max()
         .unwrap_or(0);
@@ -199,6 +206,59 @@ fn standalone(image: &Image<'_>, va: u64) -> bool {
     let prev = image.read(va.wrapping_sub(1), 1).map_or(0, |b| b[0]);
     let after = image.read(va + 15, 1).map_or(0, |b| b[0]);
     !prev.is_ascii_alphanumeric() && prev != b'_' && after == 0
+}
+
+/// How `box_shadow`, an `Option<Vec<BoxShadow>>`, is stored, from its
+/// `Debug::fmt`: the first word's value for `None` (`cmp qword ptr [rcx],
+/// imm`), and the size of a `BoxShadow`, the stride of the `Vec`'s
+/// `Debug` loop (`add r64, imm`) that the `Some` arm's vtable leads to.
+fn box_shadow_encoding(image: &Image<'_>, vtable: u64) -> Option<(u64, usize)> {
+    let fmt = image.qword(vtable + 0x18)?;
+    let code = image.read(fmt, 0x60)?;
+    let mut d = Decoder::with_ip(64, code, fmt, DecoderOptions::NONE);
+    let mut none = None;
+    let mut inner = None;
+    for _ in 0..24 {
+        let i = d.decode();
+        if none.is_none()
+            && i.mnemonic() == iced_x86::Mnemonic::Cmp
+            && i.op0_kind() == OpKind::Memory
+            && i.memory_base() == Register::RCX
+            && i.memory_displacement64() == 0
+            && matches!(
+                i.op1_kind(),
+                OpKind::Immediate8to64 | OpKind::Immediate32to64
+            )
+        {
+            none = Some(i.immediate(1));
+        }
+        if inner.is_none()
+            && i.mnemonic() == iced_x86::Mnemonic::Lea
+            && i.memory_base() == Register::RIP
+            && i.op0_register() == Register::RCX
+        {
+            inner = Some(i.ip_rel_memory_address());
+        }
+    }
+    let inner_fmt = image.qword(inner? + 0x18)?;
+    let code = image.read(inner_fmt, 0x80)?;
+    let mut d = Decoder::with_ip(64, code, inner_fmt, DecoderOptions::NONE);
+    let mut stride = None;
+    for _ in 0..40 {
+        let i = d.decode();
+        if i.mnemonic() == iced_x86::Mnemonic::Add
+            && i.op0_kind() == OpKind::Register
+            && matches!(
+                i.op1_kind(),
+                OpKind::Immediate8to64 | OpKind::Immediate32to64
+            )
+            && (8..=256).contains(&i.immediate(1))
+        {
+            stride = Some(i.immediate(1) as usize);
+            break;
+        }
+    }
+    Some((none?, stride?))
 }
 
 /// Scan one `Debug::fmt` for `name -> offset` and `@name -> vtable`.

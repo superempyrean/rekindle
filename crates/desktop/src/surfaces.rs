@@ -1,0 +1,150 @@
+//! rekindle's named surfaces as the client's element paths.
+//!
+//! Each surface is the element at a path of element ids, matched against
+//! the end of the window's id stack. A surface whose element is a child of
+//! a `Div` can be taken out of the layout from that parent's child loop;
+//! one that is the root of a component (`Clickable`, `GiftIcon`) is drawn
+//! invisible instead, since its parent lays out the component before the
+//! element exists. A surface is resolved when every id in its path is a
+//! string of the image, so a build that renames one loses only that
+//! surface.
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::image::Image;
+
+/// A surface the build has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Surface {
+    /// rekindle's name for it (`channel-list`).
+    pub name: String,
+    /// Element ids, outermost first, `>` between them.
+    pub path: String,
+    /// Whether its parent is a `Div` that can take it out of the layout.
+    pub removable: bool,
+}
+
+/// The surface names in the table, whether the build has them or not.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().map(|(name, _, _)| *name)
+}
+
+/// (name, path, removable). `*` stands for any text in an id.
+const TABLE: &[(&str, &str, bool)] = &[
+    ("guild-list", "app-body > rail-nav", true),
+    ("channel-list", "app-body > sidebar-nav", true),
+    ("user-area", "app-body > user-panels", true),
+    ("title-bar", "app-title > title-bar", true),
+    ("title-bar.help", "title-bar > help-link", true),
+    (
+        "title-bar.inbox",
+        "title-bar > mana_gpui::components::clickable::Clickable > inbox",
+        false,
+    ),
+    ("channel.header", "app-body > channel-header", true),
+    (
+        "chat.gift-button",
+        "composer-area > discord_desktop_features_ui::features_ui::premium_marketing::gift_icon::GiftIcon > {}-{}[*]",
+        false,
+    ),
+    ("chat.gif-button", "composer-area > gif-favorited-tip", true),
+    (
+        "chat.sticker-button",
+        "composer-area > mana_gpui::components::clickable::Clickable > sticker",
+        false,
+    ),
+    ("chat.emoji-button", "composer-area > emoji-tooltip", true),
+    (
+        "chat.app-launcher",
+        "composer-area > mana_gpui::components::clickable::Clickable > apps",
+        false,
+    ),
+    (
+        "nitro-upsell",
+        "app-body > discord_desktop_features_ui::features_ui::premium_marketing::nagbar::MarketingNagbar > premium-notice",
+        false,
+    ),
+    // One of each on every message row: the row, its header's name and
+    // time, and its text.
+    (
+        "message",
+        "discord_desktop_message_row::chat::tree_row::Lowered > {}/reveal[*] > chat-row-*",
+        false,
+    ),
+    (
+        "message.author",
+        "chat-row-*.1 > chat-row-*.1.0.0.0.0",
+        false,
+    ),
+    (
+        "message.timestamp",
+        "chat-row-*.1 > mana_gpui::components::text::OnBaseline > ~",
+        false,
+    ),
+    ("message.content", "chat-row-* > message-content-*", false),
+];
+
+/// The surfaces whose ids are all in `image`.
+pub fn resolve(image: &Image<'_>) -> Result<Vec<Surface>> {
+    Ok(TABLE
+        .iter()
+        .filter(|(_, path, _)| {
+            path.split('>')
+                .map(str::trim)
+                .flat_map(|id| id.split('*'))
+                .map(|part| part.trim_end_matches('[').trim_start_matches(']'))
+                .filter(|part| part.len() >= 3 && !part.starts_with(['{', '.', '~']))
+                .all(|part| !image.find(part.as_bytes()).is_empty())
+        })
+        .map(|(name, path, removable)| Surface {
+            name: (*name).to_string(),
+            path: (*path).to_string(),
+            removable: *removable,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_is_one_of_rekindles() {
+        // The contract's names (`model::SURFACES`), which this crate doesn't
+        // depend on.
+        const SURFACES: [&str; 27] = [
+            "guild-list",
+            "channel-list",
+            "member-list",
+            "user-area",
+            "title-bar",
+            "title-bar.help",
+            "title-bar.inbox",
+            "chat.gift-button",
+            "chat.gif-button",
+            "chat.sticker-button",
+            "chat.emoji-button",
+            "chat.app-launcher",
+            "channel.header",
+            "voice-panel",
+            "activity-panel",
+            "nitro-upsell",
+            "message",
+            "message.author",
+            "message.timestamp",
+            "message.content",
+            "message.reply-bar",
+            "message.attachments",
+            "message.reactions",
+            "channel.name",
+            "channel.unread",
+            "member.name",
+            "member.status",
+        ];
+        for (name, path, _) in TABLE {
+            assert!(SURFACES.contains(name), "{name}");
+            assert!(!path.contains("root"), "{path}");
+        }
+    }
+}

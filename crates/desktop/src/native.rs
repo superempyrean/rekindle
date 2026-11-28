@@ -180,6 +180,139 @@ pub fn write_style(offsets: &StyleOffsets, buffer: &mut [u8], style: &GpuiStyle)
     written
 }
 
+/// A theme's style rule as the client's style fields take it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RuleStyle {
+    pub background: Option<RuleFill>,
+    /// Width on every side, and colour.
+    pub border: Option<(f32, Color)>,
+    pub radius: Option<f32>,
+    pub opacity: Option<f32>,
+    /// `visibility: Hidden`: drawn as nothing, its space kept.
+    pub invisible: bool,
+    /// The colour of its text (`text.color`). An element that inherits its
+    /// text colour draws this one from its paint.
+    pub text: Option<Color>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RuleFill {
+    Solid(Color),
+    /// CSS degrees, from the first colour to the second.
+    Linear {
+        angle: f32,
+        from: Color,
+        to: Color,
+    },
+}
+
+/// `Option<Display>`'s `Some(Display::None)`: gpui-pre's `Display` is
+/// `Block`, `Flex`, `Grid`, `None`.
+pub const DISPLAY_NONE: u8 = 3;
+/// `Option<Visibility>`'s `Some(Visibility::Hidden)`.
+pub const VISIBILITY_HIDDEN: u8 = 1;
+/// The size of a `BoxShadow`.
+pub const BOX_SHADOW_SIZE: usize = 36;
+
+/// Write `rule` into `buffer`, a `StyleRefinement`, at the offsets the
+/// build's `Debug` named. The names of the fields it had no offset for are
+/// returned.
+pub fn write_rule(offsets: &StyleOffsets, buffer: &mut [u8], rule: &RuleStyle) -> Vec<String> {
+    let len = buffer.len();
+    let mut skipped = Vec::new();
+    let mut at = |name: &str, width: usize| -> Option<usize> {
+        let found = offsets
+            .fields
+            .get(name)
+            .copied()
+            .filter(|o| o + width <= len);
+        if found.is_none() {
+            skipped.push(name.to_string());
+        }
+        found
+    };
+    match rule.background {
+        Some(RuleFill::Solid(c)) => {
+            if let Some(o) = at("background", 72) {
+                write_fill(&mut buffer[o..o + 72], c);
+            }
+        }
+        Some(RuleFill::Linear { angle, from, to }) => {
+            if let Some(o) = at("background", 72) {
+                write_linear(&mut buffer[o..o + 72], angle, from, to);
+            }
+        }
+        None => {}
+    }
+    if let Some((width, color)) = rule.border {
+        if let Some(o) = at("border_widths", 32) {
+            for i in 0..4 {
+                write_absolute_length(&mut buffer[o + i * 8..o + i * 8 + 8], width);
+            }
+        }
+        if let Some(o) = at("border_color", 20) {
+            write_hsla_option(&mut buffer[o..o + 20], color);
+        }
+    }
+    if let Some(r) = rule.radius
+        && let Some(o) = at("corner_radii", 32)
+    {
+        for i in 0..4 {
+            write_absolute_length(&mut buffer[o + i * 8..o + i * 8 + 8], r);
+        }
+    }
+    if let Some(v) = rule.opacity
+        && let Some(o) = at("opacity", 8)
+    {
+        write_f32_option(&mut buffer[o..o + 8], v);
+    }
+    if rule.invisible
+        && let Some(o) = at("visibility", 1)
+    {
+        buffer[o] = VISIBILITY_HIDDEN;
+    }
+    if let Some(c) = rule.text
+        && let Some(o) = at("text.color", 20)
+    {
+        write_hsla_option(&mut buffer[o..o + 20], c);
+    }
+    skipped
+}
+
+/// A `BoxShadow`: its colour, offset, blur and spread radii, and `inset`
+/// last.
+#[must_use]
+pub fn box_shadow(x: f32, y: f32, blur: f32, spread: f32, color: Color) -> [u8; BOX_SHADOW_SIZE] {
+    let mut out = [0u8; BOX_SHADOW_SIZE];
+    let (h, s, l) = rgb_to_hsl(color);
+    let a = f32::from(color.a) / 255.0;
+    for (i, v) in [h, s, l, a, x, y, blur, spread].iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `Option<Fill>` with a two-stop linear gradient.
+fn write_linear(out: &mut [u8], angle: f32, from: Color, to: Color) {
+    out.fill(0);
+    out[0..4].copy_from_slice(&1u32.to_le_bytes()); // LinearGradient
+    out[4..8].copy_from_slice(&0u32.to_le_bytes()); // Srgb
+    let hsla = |c: Color| {
+        let (h, s, l) = rgb_to_hsl(c);
+        [h, s, l, f32::from(c.a) / 255.0]
+    };
+    // The solid colour is the first stop's, as gpui's own gradients leave it
+    // at the default.
+    out[24..28].copy_from_slice(&angle.to_le_bytes());
+    for (stop, (c, pct)) in [(from, 0f32), (to, 1f32)].into_iter().enumerate() {
+        let base = 28 + stop * 20;
+        for (i, v) in hsla(c).iter().enumerate() {
+            out[base + i * 4..base + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out[base + 16..base + 20].copy_from_slice(&pct.to_le_bytes());
+    }
+}
+
 /// `Option<Fill>` with a solid colour.
 fn write_fill(out: &mut [u8], color: Color) {
     out.fill(0);
@@ -374,6 +507,47 @@ mod tests {
         assert!(!written.background);
         assert!(written.skipped.contains(&"background".to_string()));
         assert!(written.opacity);
+    }
+
+    #[test]
+    fn a_rule_writes_its_fields() {
+        let mut fields = offsets().fields;
+        fields.insert("visibility".into(), 626);
+        let offsets = StyleOffsets { fields, size: 640 };
+        let mut buffer = vec![0u8; 640];
+        let skipped = write_rule(
+            &offsets,
+            &mut buffer,
+            &RuleStyle {
+                background: Some(RuleFill::Linear {
+                    angle: 180.0,
+                    from: Color::hex(0xff0000),
+                    to: Color::hex(0x0000ff),
+                }),
+                border: Some((2.0, Color::hex(0x00ff00))),
+                radius: Some(12.0),
+                opacity: Some(0.5),
+                invisible: true,
+                text: None,
+            },
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let f = |o: usize| f32::from_le_bytes(buffer[o..o + 4].try_into().unwrap());
+        let bg = 336;
+        assert_eq!(buffer[bg], 1, "a linear gradient");
+        assert!((f(bg + 24) - 180.0).abs() < f32::EPSILON);
+        assert!(
+            (f(bg + 48 + 16) - 1.0).abs() < f32::EPSILON,
+            "the second stop at 100%"
+        );
+        assert!((f(272 + 4) - 2.0).abs() < f32::EPSILON);
+        assert!((f(304 + 28) - 12.0).abs() < f32::EPSILON);
+        assert_eq!(buffer[626], VISIBILITY_HIDDEN);
+        let shadow = box_shadow(0.0, 4.0, 24.0, 0.0, Color::hex(0x000000));
+        assert!(
+            (f32::from_le_bytes(shadow[20..24].try_into().unwrap()) - 4.0).abs() < f32::EPSILON
+        );
+        assert_eq!(shadow[32], 0, "not inset");
     }
 
     #[test]
