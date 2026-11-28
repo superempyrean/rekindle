@@ -86,6 +86,10 @@ impl Plugin for ShowTimeout {
 
     fn on_event(&mut self, event: Event) {
         if let Event::MemberJoined(m) | Event::MemberUpdated(m) = event {
+            debug!(
+                "member {} timed out until {:?}",
+                m.user, m.timed_out_until_ms
+            );
             self.note(&m);
             self.draw();
         }

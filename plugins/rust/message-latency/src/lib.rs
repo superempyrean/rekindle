@@ -46,6 +46,12 @@ impl Plugin for Latency {
             return;
         }
         let threshold = (settings::number("threshold").unwrap_or(3.0) * 1000.0) as u64;
+        debug!(
+            "message {} with nonce {:?}: {:?} ms late",
+            m.id,
+            m.nonce,
+            delay(m.id, m.nonce.as_deref())
+        );
         let Some(ms) = delay(m.id, m.nonce.as_deref()).filter(|&ms| ms >= threshold) else {
             return;
         };
