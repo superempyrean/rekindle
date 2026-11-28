@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::capability::Capability;
 use crate::manifest::{self, Manifest};
 use crate::signing::{self, Keypair, PublicKey, Signature};
+pub use rekindle_release::builds::{self, SupportedBuild};
 pub use rekindle_release::framework::{Framework, LAUNCHER_FILE};
 pub use rekindle_release::location::Location;
 
@@ -79,6 +80,10 @@ pub struct Channel {
     /// the installed launcher to replace itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<Framework>,
+    /// The client builds rekindle was checked against
+    /// (`rekindle_release::builds`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<SupportedBuild>,
 }
 
 /// One version of a plugin, and where its file is.
@@ -225,6 +230,7 @@ impl Channel {
             community: vec![],
             framework: None,
             launcher: None,
+            builds: vec![],
         }
     }
 
@@ -439,6 +445,8 @@ pub struct BuildOptions<'a> {
     pub framework: Option<Framework>,
     /// The launcher to list, already at `launcher/<version>/` in `dir`.
     pub launcher: Option<Framework>,
+    /// [`Channel::builds`].
+    pub builds: Vec<SupportedBuild>,
 }
 
 /// Build a channel from every `*.wasm` and `*.theme.json` in `dir`
@@ -514,6 +522,10 @@ pub fn build(opts: &BuildOptions) -> Result<Channel> {
             .context("the launcher in the channel directory")?;
         channel.launcher = Some(l.clone());
     }
+    // Checked here and not in `Channel::validate`, so a host reading a
+    // channel that names a platform added after it still reads the rest.
+    channel.builds = builds::merged(&[], &opts.builds);
+    builds::validate(&channel.builds)?;
     channel.validate()?;
     Ok(channel)
 }
@@ -725,6 +737,26 @@ mod tests {
             sha256: signing::sha256_hex(body),
             url: format!("{id}-{version}.wasm"),
         }
+    }
+
+    /// The supported builds survive signing, and a platform this host
+    /// doesn't know doesn't make it refuse the channel.
+    #[test]
+    fn supported_builds_are_signed_with_the_channel() {
+        let ck = Keypair::from_seed([7; 32], "Channel");
+        let mut channel = Channel::new("test", 5, 100);
+        channel.builds = vec![
+            SupportedBuild::new("windows", "0.1.0-dev.20261123093910.gb71ec80"),
+            SupportedBuild::new("beos", "1"),
+        ];
+        let (bytes, sig) = channel.sign(&ck);
+        let (got, _) = verify(&bytes, &sig, &[ck.public()]).unwrap();
+        assert_eq!(got.builds, channel.builds);
+        assert!(builds::is_supported(
+            &got.builds,
+            "windows",
+            "0.1.0-dev.20261123093910.gb71ec80"
+        ));
     }
 
     #[test]

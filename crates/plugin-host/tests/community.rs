@@ -83,6 +83,7 @@ fn publish(
         keep_community: vec![],
         framework: None,
         launcher: None,
+        builds: Vec::new(),
     })
     .unwrap();
     let path = dir.join("channel.json");
@@ -285,6 +286,7 @@ fn rekindles_own_plugins_install_from_their_tab_turned_off() {
         keep_community: vec![],
         framework: None,
         launcher: None,
+        builds: Vec::new(),
     })
     .unwrap();
     let path = dist.join("channel.json");
@@ -462,6 +464,7 @@ fn the_index_keeps_namespaces_apart() {
             keep_community: vec![],
             framework: None,
             launcher: None,
+            builds: Vec::new(),
         })
     };
     build(&[("alice", &ok)]).unwrap();

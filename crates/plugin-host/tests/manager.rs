@@ -365,6 +365,7 @@ fn author_publish(
         blocked: vec![],
         framework: None,
         launcher: None,
+        builds: Vec::new(),
     })
     .unwrap();
     let path = dir.join("channel.json");

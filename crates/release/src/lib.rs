@@ -7,7 +7,9 @@
 //! - [`framework`]: the release channel's `framework` and `launcher`
 //!   sections.
 //! - [`update`]: updating an install from them.
+//! - [`builds`]: the client builds the channel lists as checked.
 
+pub mod builds;
 pub mod framework;
 pub mod location;
 pub mod signing;

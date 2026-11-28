@@ -78,6 +78,7 @@ fn publish(
         blocked,
         framework: None,
         launcher: None,
+        builds: Vec::new(),
     })
     .unwrap();
     let path = dir.join("channel.json");
@@ -273,6 +274,7 @@ fn old_replayed_expired_and_foreign_channels_are_refused() {
         blocked: vec![],
         framework: None,
         launcher: None,
+        builds: Vec::new(),
     };
     assert!(channel::build(&opts).is_err());
 }

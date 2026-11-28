@@ -172,6 +172,11 @@ pub(crate) struct ChannelBuild {
     launcher: Option<PathBuf>,
     #[arg(long)]
     launcher_version: Option<String>,
+    /// A client build rekindle was checked against: `<platform>=<build>`,
+    /// such as `windows=0.1.0-dev.20261123093910.gb71ec80` (repeatable).
+    /// The platform is `windows`, `linux`, `macos`, `android` or `ios`.
+    #[arg(long = "build")]
+    builds: Vec<String>,
     /// Community plugins to add to the index: a directory of `.wasm` and
     /// `.theme.json` files, each with a `<file>.listing.json`
     /// (`rekindle index build` writes them).
@@ -181,8 +186,8 @@ pub(crate) struct ChannelBuild {
     /// community entries and blocklist are kept, because the index never
     /// drops a version and a block isn't lifted by leaving it out. Its
     /// framework and launcher are kept too, unless `--framework` or
-    /// `--launcher` gives a new one. A
-    /// plugin version it already published keeps the published file.
+    /// `--launcher` gives a new one, and so are its builds. A plugin
+    /// version it already published keeps the published file.
     #[arg(long)]
     previous: Option<String>,
 }
@@ -613,6 +618,9 @@ fn print_channel(c: &channel::Channel) {
     if let Some(l) = &c.launcher {
         println!("launcher {}", l.version);
     }
+    for b in &c.builds {
+        println!("  supports {} build {}", b.platform, b.build);
+    }
     for b in &c.blocked {
         println!(
             "  blocked {}{}: {}",
@@ -678,6 +686,7 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
         framework_version,
         launcher,
         launcher_version,
+        builds,
         community,
         previous,
     } = b;
@@ -688,6 +697,10 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
     let mut blocked = block
         .iter()
         .map(|b| parse_block(b))
+        .collect::<Result<Vec<_>>>()?;
+    let mut builds = builds
+        .iter()
+        .map(|b| channel::SupportedBuild::parse(b))
         .collect::<Result<Vec<_>>>()?;
     let mut framework = match (framework, framework_version) {
         (Some(src), Some(version)) => Some(publish_framework(&dir, &src, &version)?),
@@ -728,6 +741,7 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
             copy_listed(&loc, &dir, &l)?;
             launcher = Some(l);
         }
+        builds = channel::builds::merged(&prev.builds, &builds);
         published = Some((loc, prev.plugins));
         keep_community = prev.community;
     }
@@ -743,6 +757,7 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
         keep_community,
         framework,
         launcher,
+        builds,
     })?;
     if let Some((loc, published)) = &published {
         let kept = channel::keep_published(&dir, loc, published, &mut c.plugins)?;
