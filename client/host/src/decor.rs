@@ -91,8 +91,56 @@ fn after_name(kind: &KindMap, d: &DecorationItem, message: u64) -> Option<Mount>
         after: Some(name),
         before: None,
         root,
-        nodes: vec![text(root, &d.text, Some(d.color).filter(|c| *c != 0))],
+        nodes: badge(root, d),
     })
+}
+
+/// How big a decoration's icon is drawn, in points.
+const ICON: f64 = 14.0;
+
+/// Decoration `d`'s nodes from `root`: its icon, from the client's own icon
+/// set, then its text, in its colour. A decoration whose icon the client
+/// has no image for shows its glyph.
+fn badge(root: NodeId, d: &DecorationItem) -> Vec<MountNode> {
+    let color = Some(d.color).filter(|c| *c != 0);
+    let Some(uri) = d.icon.as_deref().and_then(crate::tree::icon_uri) else {
+        let shown = if d.text.is_empty() { &d.glyph } else { &d.text };
+        return vec![text(root, shown, color)];
+    };
+    let prop = |name| PropId::from_name(name).expect("a PropId of the table");
+    let mut image = vec![
+        Cell::new(prop("uri"), Value::Str(uri)),
+        Cell::new(prop("width"), Value::F64(ICON)),
+        Cell::new(prop("height"), Value::F64(ICON)),
+    ];
+    if let Some(c) = color {
+        image.push(Cell::new(prop("tint"), rekindle_wire_inject::rgba(c)));
+    }
+    let mut nodes = vec![
+        MountNode {
+            id: root,
+            kind: ElementKind::VIEW,
+            cells: vec![
+                Cell::new(prop("direction"), Value::Str("row".into())),
+                Cell::new(prop("align"), Value::Str("center".into())),
+                Cell::new(prop("gap"), Value::F64(2.0)),
+            ],
+            children: vec![root + 1],
+            on_press: None,
+        },
+        MountNode {
+            id: root + 1,
+            kind: ElementKind::IMAGE,
+            cells: image,
+            children: Vec::new(),
+            on_press: None,
+        },
+    ];
+    if !d.text.is_empty() {
+        nodes[0].children.push(root + 2);
+        nodes.push(text(root + 2, &d.text, color));
+    }
+    nodes
 }
 
 /// The prefixes of the nodes of the kinds keyed by a message's author.
@@ -173,11 +221,7 @@ pub(crate) fn mounts(
             after: None,
             before: None,
             root,
-            nodes: vec![text(
-                root,
-                if d.text.is_empty() { &d.glyph } else { &d.text },
-                Some(d.color).filter(|c| *c != 0),
-            )],
+            nodes: badge(root, d),
         });
     }
     let Some(messages) = messages else {
@@ -649,5 +693,32 @@ mod tests {
         assert_eq!(m[0].after, Some(name.clone()));
         assert_eq!(m[0].under, name.parent_of());
         assert_ne!(m[0].root, m[1].root);
+    }
+
+    #[test]
+    fn an_icon_decoration_draws_the_clients_icon_then_its_text() {
+        let d = DecorationItem {
+            icon: Some("screen".into()),
+            glyph: "S".into(),
+            ..decoration("member-list.trailing", 7, "+1")
+        };
+        let m = mounts(&map(), None, &[d], (&[], None), &[], &BTreeMap::new());
+        let nodes = &m[0].nodes;
+        assert_eq!(nodes.len(), 3, "a row, the icon and the text");
+        assert_eq!(nodes[1].kind, ElementKind::IMAGE);
+        let uri = PropId::from_name("uri").unwrap();
+        assert!(
+            nodes[1]
+                .cells
+                .iter()
+                .any(|c| c.prop == uri && c.value == Value::Str("res://ic_mana_screen".into()))
+        );
+        let unknown = DecorationItem {
+            icon: Some("no-such-icon".into()),
+            glyph: "?".into(),
+            ..decoration("member-list.trailing", 8, "")
+        };
+        let m = mounts(&map(), None, &[unknown], (&[], None), &[], &BTreeMap::new());
+        assert_eq!(m[0].nodes.len(), 1, "the glyph alone");
     }
 }

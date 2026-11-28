@@ -201,7 +201,7 @@ const ICONS: &[(&str, &str)] = &[
 ];
 
 /// The `uri` of a contract icon.
-fn icon_uri(name: &str) -> Option<String> {
+pub(crate) fn icon_uri(name: &str) -> Option<String> {
     ICONS
         .iter()
         .find(|(c, _)| *c == name)
