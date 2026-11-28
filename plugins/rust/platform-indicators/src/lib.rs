@@ -19,27 +19,43 @@ fn status_color(s: &str) -> Color {
     }
 }
 
-/// One decoration summarising the platforms (the host draws one per key).
-fn decoration(cs: &ClientStatus) -> Option<Decoration> {
-    let on: Vec<(&str, &str, Icon)> = [
-        ("Desktop", cs.desktop.as_str(), Icon::Code),
-        ("Mobile", cs.mobile.as_str(), Icon::Smile),
-        ("Web", cs.web.as_str(), Icon::Globe),
+/// The platforms `cs` shows the user on, in the order the icons go:
+/// desktop, mobile, web.
+fn platforms(cs: &ClientStatus) -> Vec<(&'static str, &str, Icon)> {
+    [
+        ("Desktop", cs.desktop.as_str(), Icon::Screen),
+        ("Mobile", cs.mobile.as_str(), Icon::Mobile),
+        ("Web", cs.web.as_str(), Icon::Browser),
     ]
     .into_iter()
     .filter(|(_, s, _)| !s.is_empty() && *s != "offline")
-    .collect();
+    .collect()
+}
+
+fn status_name(s: &str) -> &str {
+    match s {
+        "online" => "Online",
+        "idle" => "Idle",
+        "dnd" => "Do Not Disturb",
+        other => other,
+    }
+}
+
+/// One decoration: the first platform's icon in its status's colour, and
+/// how many others there are. The tooltip names each.
+fn decoration(cs: &ClientStatus) -> Option<Decoration> {
+    let on = platforms(cs);
     let (_, first_status, icon) = *on.first()?;
     let tooltip = on
         .iter()
-        .map(|(n, s, _)| format!("{n}: {s}"))
+        .map(|(n, s, _)| format!("{n}: {}", status_name(s)))
         .collect::<Vec<_>>()
         .join(" · ");
     let mut d = Decoration::icon(icon)
         .tooltip(&tooltip)
         .color(status_color(first_status));
     if on.len() > 1 {
-        d = d.with_text(&on.len().to_string());
+        d = d.with_text(&format!("+{}", on.len() - 1));
     }
     Some(d)
 }
