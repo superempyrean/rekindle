@@ -906,28 +906,41 @@ mod dx_ts {
     }
 }
 
-/// Kaomoji, held to the Rust plugin's scenarios, in TypeScript.
+/// Kaomoji, held to the Rust plugin's scenarios, in TypeScript and JSX.
 mod kaomoji_ts {
     use super::*;
     use rekindle_plugin_host::MockBackend;
     use rekindle_plugin_host::api::{CommandReply, OptionValue};
-    use rekindle_plugin_host::model::{Element, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB};
+    use rekindle_plugin_host::model::{
+        Mods, PropValue, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, Selector, TreeValue,
+    };
 
     const REL: &str = "ts/kaomoji";
+    /// A face's button, in a tile with its star.
+    const FACE: &str = "row[variant=tile] button[variant=ghost]";
+    const STAR: &str = "row[variant=tile] button[variant=icon]";
+    const SEARCH: &str = "input[variant=search]";
 
-    /// The faces on a panel's buttons, in order.
-    fn buttons(elements: &[Element]) -> Vec<String> {
-        elements
-            .iter()
-            .filter_map(|e| match e {
-                Element::Button { id, label, .. } if id.starts_with("face-") => Some(label.clone()),
-                _ => None,
-            })
+    fn select(h: &Harness, selector: &str) -> Vec<rekindle_plugin_host::model::TreeView> {
+        h.tree("kaomoji")
+            .expect("the picker is open")
+            .select_all(&Selector::parse(selector).unwrap())
+            .into_iter()
+            .cloned()
             .collect()
     }
 
+    /// The faces the open picker shows, in order.
     fn faces(h: &Harness) -> Vec<String> {
-        buttons(&h.modal().expect("modal shown").elements)
+        select(h, FACE).iter().map(|b| b.text_content()).collect()
+    }
+
+    /// The tab the picker shows.
+    fn tab(h: &Harness) -> String {
+        match select(h, "tabs")[0].prop("value") {
+            Some(PropValue::Text(t)) => t.clone(),
+            v => panic!("tabs without a value: {v:?}"),
+        }
     }
 
     fn composer(h: &Harness) -> String {
@@ -936,7 +949,7 @@ mod kaomoji_ts {
 
     fn open(h: &mut Harness) {
         let here = h.current_channel();
-        h.click_slot("open", here);
+        h.click_slot("kaomoji", here);
     }
 
     #[test]
@@ -951,49 +964,89 @@ mod kaomoji_ts {
     fn picking_a_face_inserts_it_and_closes_the_picker() {
         let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
         assert!(
-            matches!(&h.slot_items(SLOT_CHAT_BAR_BUTTON)[..], [SlotItem::IconButton { id, .. }] if id == "open")
+            matches!(&h.slot_items(SLOT_CHAT_BAR_BUTTON)[..], [SlotItem::IconButton { id, .. }] if id == "kaomoji")
         );
         assert_eq!(h.keybinds().len(), 1);
         open(&mut h);
-        assert!(matches!(
-            &h.modal().unwrap().elements[1],
-            Element::Select { selected: 1, .. }
-        ));
+        assert_eq!(h.tree("kaomoji").unwrap().component, "popout");
+        // Nothing used yet: the first category, not the empty recent list.
+        assert_eq!(tab(&h), "Happy");
         let first = faces(&h)[0].clone();
-        h.click("kaomoji", "face-0");
+        h.press(FACE);
         assert_eq!(composer(&h), first);
-        assert!(h.modal().is_none());
+        assert!(h.tree("kaomoji").is_none() && h.modal().is_none());
 
         // Next time it opens on the recently used faces, also after a restart.
         h.restart().unwrap();
         open(&mut h);
-        assert!(matches!(
-            &h.modal().unwrap().elements[1],
-            Element::Select { selected: 0, .. }
-        ));
+        assert_eq!(tab(&h), "Recently used");
         assert_eq!(faces(&h), vec![first]);
+    }
+
+    #[test]
+    fn shift_click_keeps_the_picker_open() {
+        let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
+        open(&mut h);
+        let first = faces(&h)[0].clone();
+        h.press_with(
+            FACE,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        );
+        assert_eq!(composer(&h), first);
+        assert!(h.tree("kaomoji").is_some());
     }
 
     #[test]
     fn categories_and_search() {
         let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
         open(&mut h);
-        let options = match &h.modal().unwrap().elements[1] {
-            Element::Select { options, .. } => options.clone(),
-            e => panic!("not the category list: {e:?}"),
-        };
-        let shrug = options.iter().position(|o| o == "Shrug").unwrap() as u32;
-        h.select("kaomoji", "category", shrug);
+        h.change("tabs", TreeValue::Text("Shrug".into()));
+        assert_eq!(tab(&h), "Shrug");
         assert!(faces(&h).contains(&r"¯\_(ツ)_/¯".to_string()));
 
-        h.type_text("kaomoji", "search", "table flip");
+        // A search looks through every category.
+        h.type_into(SEARCH, "table flip");
         let found = faces(&h);
         assert!(
             !found.is_empty() && found.iter().all(|f| f.contains('┻')),
             "{found:?}"
         );
-        h.type_text("kaomoji", "search", "zzzzzz");
+        // A category name matches too.
+        h.type_into(SEARCH, "anim");
+        assert!(faces(&h).contains(&"ʕ •ᴥ•ʔ".to_string()));
+
+        h.type_into(SEARCH, "zzzzzz");
         assert!(faces(&h).is_empty());
+        assert!(!select(&h, "text[text=No kaomoji found]").is_empty());
+    }
+
+    #[test]
+    fn pins_and_the_users_own_faces() {
+        let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
+        open(&mut h);
+        let first = faces(&h)[0].clone();
+        h.press(STAR);
+        assert_eq!(
+            select(&h, STAR)[0].prop("active"),
+            Some(&PropValue::Flag(true))
+        );
+        h.change("tabs", TreeValue::Text("Pinned".into()));
+        assert_eq!(faces(&h), vec![first]);
+
+        // Enter in the field at the bottom adds a face, which search finds.
+        h.type_into("row input", "(o_o)\n");
+        assert!(!select(&h, "text[text=Added (o_o)]").is_empty());
+        h.type_into(SEARCH, "o_o");
+        assert_eq!(faces(&h)[0], "(o_o)");
+
+        // Pins survive a restart.
+        h.restart().unwrap();
+        open(&mut h);
+        h.change("tabs", TreeValue::Text("Pinned".into()));
+        assert_eq!(faces(&h).len(), 1);
     }
 
     #[test]
@@ -1001,15 +1054,23 @@ mod kaomoji_ts {
         let mut h = Harness::for_crate(needs!(plugin_dir(REL))).unwrap();
         let suggested = h.autocomplete("kaomoji", "search", "shrug");
         assert!(suggested.iter().any(|(_, v)| v == r"¯\_(ツ)_/¯"));
+        // A picked suggestion arrives as the face itself.
         let reply = h.slash(
             "kaomoji",
             vec![("search", OptionValue::Text(suggested[1].1.clone()))],
         );
         assert!(matches!(reply, CommandReply::Insert(ref f) if *f == suggested[1].1));
+        // A word inserts the first match.
+        assert!(
+            matches!(h.slash("kaomoji", vec![("search", OptionValue::Text("bear".into()))]), CommandReply::Insert(f) if f.contains('ᴥ'))
+        );
         assert!(matches!(
             h.slash("kaomoji", vec![("search", OptionValue::Text("qqq".into()))]),
             CommandReply::Local(_)
         ));
+        // Both count as used.
+        open(&mut h);
+        assert_eq!(faces(&h).len(), 2);
     }
 
     #[test]
@@ -1019,14 +1080,20 @@ mod kaomoji_ts {
         b.set_slot_available(SLOT_EXPRESSION_PICKER_TAB, true);
         let mut h = Harness::builder(&dir).backend(b).start().unwrap();
         assert!(h.slot_items(SLOT_CHAT_BAR_BUTTON).is_empty());
-        let tab = |h: &Harness| buttons(&h.panel("kaomoji").expect("the tab's panel").elements);
-        let first = tab(&h)[0].clone();
-        h.click_slot("kaomoji", rekindle_plugin_host::api::Target::None);
-        h.click("kaomoji", "face-0");
+        // The body is there before the tab is first picked, as a column: a
+        // popout's title has no place in a tab.
+        let body = h.tree("kaomoji").expect("the tab's body");
+        assert_eq!(body.component, "column");
+        assert!(body.prop("title").is_none());
+        let first = faces(&h)[0].clone();
+
+        // A face goes in the composer, and the tab stays, with the face under
+        // Recently used.
+        h.press(FACE);
         assert_eq!(composer(&h), first);
-        assert!(h.modal().is_none());
-        h.select("kaomoji", "category", 0);
-        assert_eq!(tab(&h), vec![first]);
+        assert!(h.tree("kaomoji").is_some() && h.modal().is_none());
+        h.change("tabs", TreeValue::Text("Recently used".into()));
+        assert_eq!(faces(&h), vec![first]);
     }
 
     #[test]
@@ -1038,6 +1105,7 @@ mod kaomoji_ts {
         h.assert_active();
         assert!(h.log_text().contains("no chat-bar button"));
         h.keybind("open");
+        assert_eq!(h.tree("kaomoji").unwrap().component, "modal");
         assert!(h.modal().is_some());
     }
 }

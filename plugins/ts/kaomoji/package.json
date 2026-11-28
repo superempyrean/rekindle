@@ -1,7 +1,7 @@
 {
   "name": "kaomoji-ts",
   "version": "0.1.0",
-  "description": "A kaomoji picker next to the emoji button: search or browse by category, click to put one in the composer. Also /kaomoji (TypeScript port of kaomoji).",
+  "description": "A kaomoji picker in the emoji picker or next to the emoji button: search, browse by category, pin faces and add your own, click to put one in the composer. Also /kaomoji (TypeScript port of kaomoji, in JSX).",
   "private": true,
   "type": "module",
   "rekindle": {
@@ -14,7 +14,12 @@
     "check": "tsc --noEmit"
   },
   "devDependencies": {
+    "@babel/core": "7.29.13",
+    "@babel/preset-typescript": "7.29.7",
     "@bytecodealliance/jco": "1.41.0",
+    "babel-plugin-jsx-dom-expressions": "0.40.14",
+    "babel-preset-solid": "1.9.19",
+    "solid-js": "1.9.19",
     "typescript": "7.0.2"
   }
 }

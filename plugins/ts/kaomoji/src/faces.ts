@@ -187,14 +187,19 @@ export function all(): Array<{ category: number; face: string; words: string }> 
   return CATEGORIES.flatMap((c, category) => c.faces.map(([face, words]) => ({ category, face, words })));
 }
 
-/** Faces matching `query`: every query word starts a word of the entry or its category name. */
-export function search(query: string): string[] {
+/**
+ * Faces matching `query`: every query word starts a word of the entry or its
+ * category name. The user's own faces in `own` match when they contain the
+ * query, and come first.
+ */
+export function search(query: string, own: string[] = []): string[] {
   const words = query.toLowerCase().split(/\s+/).filter((w) => w);
   if (words.length === 0) return [];
-  return all()
+  const found = all()
     .filter(({ category, words: tags }) => {
       const all = [...tags.split(' '), CATEGORIES[category].name.toLowerCase()];
       return words.every((q) => all.some((t) => t.startsWith(q)));
     })
     .map(({ face }) => face);
+  return [...own.filter((f) => f.includes(query.trim())), ...found];
 }
