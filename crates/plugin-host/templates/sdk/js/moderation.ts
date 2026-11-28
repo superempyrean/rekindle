@@ -44,5 +44,8 @@ export function moveMember(guild: Id, user: Id, channel: Id | undefined): void {
 
 /** 2 to 100 messages, each under 14 days old. */
 export function bulkDelete(channel: Id, messages: Id[]): void {
-  call('moderation.bulkDelete', () => raw.bulkDelete(u64(channel), messages.map(u64)));
+  // jco types a list<u64> as a BigUint64Array, but the QuickJS backend
+  // lowers only a plain array of bigints (a typed array traps).
+  const ids = messages.map(u64) as unknown as BigUint64Array;
+  call('moderation.bulkDelete', () => raw.bulkDelete(u64(channel), ids));
 }
