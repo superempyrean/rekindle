@@ -5,6 +5,7 @@
 //! interface font, the code font, chat avatar size, corner radius and density.
 //! Nothing is fetched from the network.
 
+use rekindle_sdk::components::{Node, button, page, select, separator, slider, switch, text};
 use rekindle_sdk::prelude::*;
 use rekindle_sdk::theme::Density;
 
@@ -90,27 +91,119 @@ impl Typography {
         }
     }
 
-    fn show(&self) {
-        let mut p = Panel::new(PANEL, "Typography");
-        if !self.fonts_ok {
-            p = p.text("This client couldn't load the bundled fonts; font options are off.");
+    /// Saves and applies a change the page made.
+    fn changed(&mut self) {
+        self.save();
+        self.apply();
+    }
+
+    fn reset(&mut self) {
+        let radius = theme::group("radius");
+        let tokens = [
+            "font-primary",
+            "font-headline",
+            "font-code",
+            "chat-avatar-size",
+            "density",
+        ];
+        for t in tokens.into_iter().chain(radius.iter().map(String::as_str)) {
+            theme::reset(t);
         }
-        p.toggle("plex", "Interface font: IBM Plex Sans", self.plex)
-            .toggle("lilex", "Code font: Lilex", self.lilex)
-            .separator()
-            .slider(
-                "avatar",
-                "Chat avatar size (px)",
-                16.0..=80.0,
-                2.0,
-                self.avatar,
-            )
-            .slider("radius", "Corner radius (px)", 0.0..=24.0, 1.0, self.radius)
-            .select("density", "Density", DENSITIES, self.density)
-            .separator()
-            .button("reset", "Reset to client defaults")
-            .text("Fonts: IBM Plex Sans and Lilex, SIL Open Font License 1.1.")
-            .show();
+        for k in storage::keys() {
+            storage::delete(&k);
+        }
+        let fonts_ok = self.fonts_ok;
+        *self = Typography {
+            fonts_ok,
+            ..Typography::load()
+        };
+        // The fonts stay off after a restart too.
+        self.plex = false;
+        self.lilex = false;
+        self.save();
+    }
+
+    fn page(&self) -> Node<Self> {
+        let mut p = page().title("Typography");
+        if !self.fonts_ok {
+            p = p.child(
+                text()
+                    .content("This client couldn't load the bundled fonts; font options are off."),
+            );
+        }
+        p.child(
+            switch()
+                .id("plex")
+                .label("Interface font: IBM Plex Sans")
+                .on(self.plex)
+                .on_change(|s: &mut Self, on| {
+                    s.plex = on;
+                    s.changed();
+                }),
+        )
+        .child(
+            switch()
+                .id("lilex")
+                .label("Code font: Lilex")
+                .on(self.lilex)
+                .on_change(|s: &mut Self, on| {
+                    s.lilex = on;
+                    s.changed();
+                }),
+        )
+        .child(separator())
+        .child(
+            slider()
+                .id("avatar")
+                .label("Chat avatar size (px)")
+                .min(16.0)
+                .max(80.0)
+                .step(2.0)
+                .value(self.avatar)
+                .on_change(|s: &mut Self, n: f64| {
+                    s.avatar = n.clamp(16.0, 80.0);
+                    s.changed();
+                }),
+        )
+        .child(
+            slider()
+                .id("radius")
+                .label("Corner radius (px)")
+                .min(0.0)
+                .max(24.0)
+                .step(1.0)
+                .value(self.radius)
+                .on_change(|s: &mut Self, n: f64| {
+                    s.radius = n.clamp(0.0, 24.0);
+                    s.changed();
+                }),
+        )
+        .child(
+            select()
+                .id("density")
+                .label("Density")
+                .options(DENSITIES.iter().map(|d| (*d).to_string()))
+                .selected(f64::from(self.density))
+                .on_change(|s: &mut Self, i: u32| {
+                    if (i as usize) < DENSITIES.len() {
+                        s.density = i;
+                        s.changed();
+                    }
+                }),
+        )
+        .child(separator())
+        .child(
+            button()
+                .id("reset")
+                .label("Reset to client defaults")
+                .on_press(|s: &mut Self, _| s.reset()),
+        )
+        .child(
+            text()
+                .muted()
+                .content("Fonts: IBM Plex Sans and Lilex, SIL Open Font License 1.1."),
+        )
+        .into()
     }
 }
 
@@ -124,54 +217,8 @@ impl Plugin for Typography {
             }
         }
         t.apply();
-        t.show();
+        ui::page(PANEL, Self::page);
         Ok(t)
-    }
-
-    fn on_ui(&mut self, ev: UiEvent) {
-        if ev.surface != PANEL {
-            return;
-        }
-        match (ev.element.as_str(), &ev.value) {
-            ("plex", UiValue::Toggled(on)) => self.plex = *on,
-            ("lilex", UiValue::Toggled(on)) => self.lilex = *on,
-            ("avatar", UiValue::Number(n)) => self.avatar = n.clamp(16.0, 80.0),
-            ("radius", UiValue::Number(n)) => self.radius = n.clamp(0.0, 24.0),
-            ("density", UiValue::Selected(i)) if (*i as usize) < DENSITIES.len() => {
-                self.density = *i;
-            }
-            ("reset", UiValue::Clicked) => {
-                let radius = theme::group("radius");
-                let tokens = [
-                    "font-primary",
-                    "font-headline",
-                    "font-code",
-                    "chat-avatar-size",
-                    "density",
-                ];
-                for t in tokens.into_iter().chain(radius.iter().map(String::as_str)) {
-                    theme::reset(t);
-                }
-                for k in storage::keys() {
-                    storage::delete(&k);
-                }
-                let fonts_ok = self.fonts_ok;
-                *self = Typography {
-                    fonts_ok,
-                    ..Typography::load()
-                };
-                // The fonts stay off after a restart too.
-                self.plex = false;
-                self.lilex = false;
-                self.save();
-                self.show();
-                return;
-            }
-            _ => return,
-        }
-        self.save();
-        self.apply();
-        self.show();
     }
 }
 

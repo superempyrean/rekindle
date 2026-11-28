@@ -178,21 +178,22 @@ impl DeArrow {
 
 impl Plugin for DeArrow {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let refused = events::intercept_http(&[EventKind::Message]);
-        if !refused.is_empty() {
-            return Err(format!("can't see message history: {refused:?}"));
-        }
+        events::on_response("GET /channels/:id/messages", |s: &mut Self, res, _| {
+            s.history(res)
+        })
+        .map_err(|e| format!("can't see message history: {e:?}"))?;
         Ok(DeArrow::default())
     }
+}
 
-    fn on_response(&mut self, res: &HttpResponse) -> ResponseVerdict {
-        let path = res.path.split('?').next().unwrap_or_default();
-        let Some(body) = res.body.as_deref().filter(|b| {
-            res.method == "GET"
-                && res.status == 200
-                && path.ends_with("/messages")
-                && b.contains("youtu")
-        }) else {
+impl DeArrow {
+    /// A page of message history with the titles and thumbnails replaced.
+    fn history(&mut self, res: &HttpResponse) -> ResponseVerdict {
+        let Some(body) = res
+            .body
+            .as_deref()
+            .filter(|b| res.status == 200 && b.contains("youtu"))
+        else {
             return ResponseVerdict::Pass;
         };
         let Ok(Value::Array(mut messages)) = serde_json::from_str(body) else {

@@ -18,20 +18,14 @@ fn muted(content: &str) -> bool {
 
 impl Plugin for MuteWords {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let refused = events::intercept(&[EventKind::Message]);
-        if !refused.is_empty() {
-            return Err(format!("can't intercept messages: {refused:?}"));
-        }
-        Ok(MuteWords)
-    }
-
-    fn on_intercept(&mut self, event: &Event) -> Verdict {
-        match event {
+        events::intercept(EventKind::Message, |_: &mut Self, event| match event {
             Event::MessageCreated(m) | Event::MessageEdited((m, _)) if muted(&m.content) => {
                 Verdict::Drop
             }
             _ => Verdict::Pass,
-        }
+        })
+        .map_err(|e| format!("can't intercept messages: {e:?}"))?;
+        Ok(MuteWords)
     }
 }
 

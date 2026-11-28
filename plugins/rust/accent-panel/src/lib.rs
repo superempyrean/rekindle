@@ -5,6 +5,7 @@
 //! client theme), and a reset button. Every change is applied live and
 //! persisted.
 
+use rekindle_sdk::components::{Node, button, color_picker, page, separator, slider, switch};
 use rekindle_sdk::prelude::*;
 
 const PANEL: &str = "settings";
@@ -48,20 +49,63 @@ impl Accent {
         }
     }
 
-    fn show(&self) {
-        let mut p = Panel::new(PANEL, "Accent")
-            .color_picker("accent", "Accent color", self.color)
-            .toggle("tint", "Tint backgrounds", self.tint);
+    /// Saves and applies a change the page made.
+    fn changed(&mut self) {
+        self.save();
+        self.apply();
+    }
+
+    fn page(&self) -> Node<Self> {
+        let mut p = page()
+            .title("Accent")
+            .child(
+                color_picker()
+                    .id("accent")
+                    .label("Accent color")
+                    .value(self.color)
+                    .on_change(|s: &mut Self, c| {
+                        s.color = c;
+                        s.changed();
+                    }),
+            )
+            .child(
+                switch()
+                    .id("tint")
+                    .label("Tint backgrounds")
+                    .on(self.tint)
+                    .on_change(|s: &mut Self, on| {
+                        s.tint = on;
+                        s.changed();
+                    }),
+            );
         if self.tint {
-            p = p.slider(
-                "strength",
-                "Tint strength (%)",
-                0.0..=40.0,
-                1.0,
-                self.strength,
+            p = p.child(
+                slider()
+                    .id("strength")
+                    .label("Tint strength (%)")
+                    .min(0.0)
+                    .max(40.0)
+                    .step(1.0)
+                    .value(self.strength)
+                    .on_change(|s: &mut Self, n: f64| {
+                        s.strength = n.clamp(0.0, 40.0);
+                        s.changed();
+                    }),
             );
         }
-        p.separator().button("reset", "Reset to defaults").show();
+        p.child(separator())
+            .child(
+                button()
+                    .id("reset")
+                    .label("Reset to defaults")
+                    .on_press(|s: &mut Self, _| {
+                        s.color = DEFAULT_ACCENT;
+                        s.tint = false;
+                        s.strength = 12.0;
+                        s.changed();
+                    }),
+            )
+            .into()
     }
 }
 
@@ -69,31 +113,8 @@ impl Plugin for Accent {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         let a = Accent::load();
         a.apply();
-        a.show();
+        ui::page(PANEL, Self::page);
         Ok(a)
-    }
-
-    fn on_ui(&mut self, ev: UiEvent) {
-        if ev.surface != PANEL {
-            return;
-        }
-        match (ev.element.as_str(), &ev.value) {
-            ("accent", UiValue::Color(c)) => self.color = *c,
-            ("tint", UiValue::Toggled(on)) => self.tint = *on,
-            ("strength", UiValue::Number(n)) => self.strength = n.clamp(0.0, 40.0),
-            ("reset", UiValue::Clicked) => {
-                self.color = DEFAULT_ACCENT;
-                self.tint = false;
-                self.strength = 12.0;
-            }
-            other => {
-                debug!("ignoring ui event {other:?}");
-                return;
-            }
-        }
-        self.save();
-        self.apply();
-        self.show();
     }
 }
 

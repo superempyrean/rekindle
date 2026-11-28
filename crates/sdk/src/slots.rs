@@ -31,10 +31,15 @@
 //! its hook point. Adding to it then fails with [`UiError::Unavailable`], so
 //! check [`available`] and carry on without it.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::__private::{SlotCallback, set_slot_callback, slot_callback};
+use crate::components::Node;
 use crate::raw::rekindle::plugin::ui as raw;
-use crate::ui::Element;
-use crate::{Icon, Modifiers, SlotClick};
+use crate::tree::{self, RootKind};
+use crate::{Icon, Modifiers, SlotClick, UserRef};
 pub use raw::{ClickArea, MenuPredicate, UiError};
 
 // Menus, which take a `MenuItem` through `add`.
@@ -236,6 +241,17 @@ impl IconButton {
         self.1 = Some(slot_callback(f));
         self
     }
+
+    /// Opens a popout beside the button on every click, drawn by `view`,
+    /// in place of [`on_click`](IconButton::on_click). A click while it is
+    /// open draws it again.
+    pub fn popout<P: 'static>(self, view: impl Fn(&P) -> Node<P> + 'static) -> Self {
+        let view = Rc::new(view);
+        self.on_click(move |_: &mut P, click| {
+            let view = view.clone();
+            crate::ui::popout(click, move |p: &P| view(p));
+        })
+    }
 }
 
 /// Adds an icon button to a bar slot ([`CHAT_BAR`], [`MESSAGE_HOVER_BAR`],
@@ -284,24 +300,75 @@ pub fn set_active(slot: &str, id: &str, active: bool) -> Result<(), UiError> {
     raw::set_active(slot, id, active)
 }
 
-/// Adds a section to user profiles. Fill it for each user with
-/// [`set_profile_section`] when `SlotEvent::ProfileOpened` arrives.
-pub fn profile_section(id: &str, title: &str) -> Result<(), UiError> {
+/// Adds a section to user profiles, drawn by `view` for the user whose
+/// profile is open. The SDK opens the section's root when a profile opens,
+/// and closes the one it drew for the profile before.
+/// `SlotEvent::ProfileOpened` still reaches
+/// [`Plugin::on_slot`](crate::Plugin::on_slot) afterwards.
+pub fn profile_section<P: 'static>(
+    id: &str,
+    title: &str,
+    view: impl Fn(&P, &UserRef) -> Node<P> + 'static,
+) -> Result<(), UiError> {
     raw::add_item(
         PROFILE_SECTION,
         &raw::SlotItem::ListItem(raw::ListItem {
             id: id.into(),
             title: title.into(),
         }),
-    )
+    )?;
+    let view = Rc::new(view);
+    let section = id.to_string();
+    let last: Rc<RefCell<Option<String>>> = Rc::default();
+    let open: ProfileView = Rc::new(move |user: Option<&UserRef>| {
+        let was = last.borrow_mut().take();
+        let now = user.map(|user| {
+            let view = view.clone();
+            let user = user.clone();
+            let surface = format!("profile:{section}:{}", user.id);
+            let kind = RootKind::ProfileSection((section.clone(), user.id));
+            tree::open(&surface, kind, move |p: &P| view(p, &user));
+            surface
+        });
+        if let Some(was) = was.filter(|w| now.as_ref() != Some(w)) {
+            tree::close(&was);
+        }
+        *last.borrow_mut() = now;
+    });
+    let replaced = PROFILES.with(|m| m.borrow_mut().insert(id.to_string(), open));
+    if let Some(old) = replaced {
+        old(None);
+    }
+    Ok(())
 }
 
-/// Adds a tab to the client's emoji picker. The tab's body is the plugin's
-/// [`Panel`](crate::ui::Panel) with the same id: keep it current with its
-/// `show`. A press on the tab arrives as `SlotEvent::Clicked` on
-/// [`EXPRESSION_PICKER_TAB`], and presses in the body arrive through
-/// `on_ui` with that panel's id as the surface.
-pub fn picker_tab(id: &str, title: &str) -> Result<(), UiError> {
+/// Opens a profile section's root for a user, closing the one it opened
+/// before, or with `None` closes it.
+type ProfileView = Rc<dyn Fn(Option<&UserRef>)>;
+
+thread_local! {
+    /// By section id.
+    static PROFILES: RefCell<HashMap<String, ProfileView>> = RefCell::new(HashMap::new());
+}
+
+/// A profile with the plugin's section `section` opened for `user`: draw
+/// the section for them, if the plugin gave it a view.
+pub(crate) fn profile_opened(section: &str, user: &UserRef) {
+    let open = PROFILES.with(|m| m.borrow().get(section).cloned());
+    if let Some(open) = open {
+        open(Some(user));
+    }
+}
+
+/// Adds a tab to the client's emoji picker, beside Emoji, GIFs and
+/// Stickers, whose body `view` draws. A press on the tab arrives as
+/// `SlotEvent::Clicked` on [`EXPRESSION_PICKER_TAB`], or at a closure set
+/// with [`on_click`].
+pub fn picker_tab<P: 'static>(
+    id: &str,
+    title: &str,
+    view: impl Fn(&P) -> Node<P> + 'static,
+) -> Result<(), UiError> {
     raw::add_item(
         EXPRESSION_PICKER_TAB,
         &raw::SlotItem::ListItem(raw::ListItem {
@@ -309,20 +376,8 @@ pub fn picker_tab(id: &str, title: &str) -> Result<(), UiError> {
             title: title.into(),
         }),
     )?;
-    crate::ui::note_picker_tab(id, true);
+    tree::open(id, RootKind::PickerTab(id.into()), view);
     Ok(())
-}
-
-/// The content of the plugin's profile section for one user. An empty
-/// list takes it down.
-pub fn set_profile_section(section_id: &str, user: u64, elements: &[Element]) {
-    let kind = crate::tree::RootKind::ProfileSection((section_id.into(), user));
-    let surface = format!("profile:{section_id}:{user}");
-    if elements.is_empty() {
-        crate::tree::close(&surface);
-    } else if let Err(e) = crate::ui::show_elements(&surface, kind, elements) {
-        crate::warn!("the profile section `{section_id}` wasn't shown: {e:?}");
-    }
 }
 
 /// A line in the voice panel ("Call 1:02:33"). With `since_ms`, the host
@@ -335,8 +390,14 @@ pub fn set_voice_status(id: &str, text: &str, since_ms: Option<u64>) -> Result<(
 /// Removes an item the plugin added to `slot`.
 pub fn remove(slot: &str, id: &str) {
     raw::remove_item(slot, id);
-    if slot == EXPRESSION_PICKER_TAB {
-        crate::ui::note_picker_tab(id, false);
+    match slot {
+        EXPRESSION_PICKER_TAB => tree::close(id),
+        PROFILE_SECTION => {
+            if let Some(open) = PROFILES.with(|m| m.borrow_mut().remove(id)) {
+                open(None);
+            }
+        }
+        _ => {}
     }
     set_slot_callback(slot, id, None);
 }

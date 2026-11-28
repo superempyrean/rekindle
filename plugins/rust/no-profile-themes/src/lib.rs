@@ -47,24 +47,23 @@ struct NoProfileThemes;
 
 impl Plugin for NoProfileThemes {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let refused = events::intercept_http(&[EventKind::Member, EventKind::Message]);
-        if !refused.is_empty() {
-            return Err(format!("can't see profiles and messages: {refused:?}"));
-        }
         // Only these two routes reach the plugin; the other member and
         // message routes pass without calling it.
-        events::intercept_http_routes(&["GET /users/:id/profile", "GET /channels/:id/messages"])
-            .map_err(|i| format!("route pattern {i} refused"))?;
+        for route in ["GET /users/:id/profile", "GET /channels/:id/messages"] {
+            events::on_response(route, |_: &mut Self, res, _| plain(res))
+                .map_err(|e| format!("can't see `{route}`: {e:?}"))?;
+        }
         Ok(NoProfileThemes)
     }
+}
 
-    fn on_response(&mut self, res: &HttpResponse) -> ResponseVerdict {
-        match &res.body {
-            Some(body) if (200..300).contains(&res.status) => {
-                stripped(body).map_or(ResponseVerdict::Pass, ResponseVerdict::Replace)
-            }
-            _ => ResponseVerdict::Pass,
+/// A response without the decoration.
+fn plain(res: &HttpResponse) -> ResponseVerdict {
+    match &res.body {
+        Some(body) if (200..300).contains(&res.status) => {
+            stripped(body).map_or(ResponseVerdict::Pass, ResponseVerdict::Replace)
         }
+        _ => ResponseVerdict::Pass,
     }
 }
 

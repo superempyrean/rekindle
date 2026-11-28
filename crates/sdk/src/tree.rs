@@ -48,7 +48,9 @@
 //! when the plugin shows it again. Events on a node without a closure for
 //! them arrive at [`Plugin::on_tree_event`](crate::Plugin::on_tree_event)
 //! with the node's id; [`handle_of`] gives the [`Node::id`] it was given.
-//! [`Panel`](crate::ui::Panel) is built on this module.
+//! [`ui::page`](crate::ui::page), [`ui::modal`](crate::ui::modal),
+//! [`ui::popout`](crate::ui::popout) and the other surfaces are built on
+//! this module.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -270,17 +272,6 @@ impl<P> Node<P> {
                 }
             }),
         ));
-        self.listen(event)
-    }
-
-    /// Listens for `event` and runs `f` on it, whatever the plugin's state.
-    pub(crate) fn on_event(
-        mut self,
-        event: &'static str,
-        f: impl Fn(&TreeEvent) + 'static,
-    ) -> Self {
-        self.handlers.retain(|(e, _)| *e != event);
-        self.handlers.push((event, Rc::new(move |_, ev| f(ev))));
         self.listen(event)
     }
 
@@ -741,6 +732,19 @@ pub(crate) fn reset() {
         st.shown.clear();
         st.views.clear();
     });
+}
+
+/// The `ui-error` a tree error stands for, for the surfaces whose calls
+/// return one.
+pub(crate) fn ui_error(e: TreeError) -> crate::ui::UiError {
+    use crate::ui::UiError;
+    match e {
+        TreeError::Unavailable => UiError::Unavailable,
+        TreeError::Invalid => UiError::Invalid,
+        TreeError::Limit => UiError::Limit,
+        TreeError::NoGesture => UiError::NoGesture,
+        TreeError::NotFound => UiError::NotFound,
+    }
 }
 
 /// The components this host draws, each with the variants it draws.

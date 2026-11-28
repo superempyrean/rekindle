@@ -5,6 +5,7 @@
 //! build doesn't have is skipped and logged. A changed list brings back what
 //! is no longer on it.
 
+use rekindle_sdk::components::{Node, column, text};
 use rekindle_sdk::elements;
 use rekindle_sdk::prelude::*;
 
@@ -31,13 +32,20 @@ impl Declutter {
                 Err(e) => warn!("couldn't hide `{name}`: {e:?}"),
             }
         }
+    }
+
+    /// The names this build has, under the settings.
+    fn names(_: &Self) -> Node<Self> {
         let names = elements::names();
         let listed = if names.is_empty() {
             "This build names none of its elements.".to_string()
         } else {
             names.join(", ")
         };
-        ui::set_settings_extra(&Vec::new().heading("Names on this build").text(&listed));
+        column()
+            .child(text().heading().content("Names on this build"))
+            .child(text().content(&listed))
+            .into()
     }
 }
 
@@ -45,6 +53,7 @@ impl Plugin for Declutter {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         let mut d = Declutter::default();
         d.apply();
+        ui::settings_extra(Self::names);
         Ok(d)
     }
 

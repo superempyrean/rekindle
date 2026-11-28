@@ -26,9 +26,11 @@
 //! ```
 //!
 //! The types are `toggle`, `select`, `slider`, `number`, `text`, `secret`,
-//! `color`, `keybind`, `string-list`, `table`, `users`, `channels` and
-//! `guilds`. A `secret` is text the settings page masks, such as an API key.
-//! Read it with [`text`].
+//! `color`, `keybind`, `string-list`, `table`, `users`, `channels`,
+//! `guilds` and `custom`. A `secret` is text the settings page masks, such
+//! as an API key. Read it with [`text`]. A `custom` setting has no value: it
+//! is a place in the page that the plugin draws with [`field`] (requires
+//! `ui`).
 //! Changes arrive in
 //! [`Plugin::on_settings_changed`](crate::Plugin::on_settings_changed).
 //! The typed readers return `false`, `0`, an empty value or `None` when the
@@ -38,8 +40,26 @@ use crate::Color;
 use crate::raw::rekindle::plugin::settings as raw;
 pub use raw::SettingValue;
 
+/// Draws the `custom` setting `key` in the generated settings page, under
+/// the setting's label and description, with `view`. Its root is a
+/// [`column`](crate::components::column).
+///
+/// ```toml
+/// [[package.metadata.rekindle.settings]]
+/// key = "preview"
+/// type = "custom"
+/// label = "Preview"
+/// ```
+pub fn field<P: 'static>(key: &str, view: impl Fn(&P) -> crate::components::Node<P> + 'static) {
+    crate::tree::open(
+        &format!("setting:{key}"),
+        crate::tree::RootKind::SettingsField(key.into()),
+        view,
+    );
+}
+
 /// The current value of `key`: the schema's default until the user changes
-/// it. `None` if the schema has no such key.
+/// it. `None` if the schema has no such key, or it is a `custom` setting.
 pub fn get(key: &str) -> Option<SettingValue> {
     raw::get(key)
 }

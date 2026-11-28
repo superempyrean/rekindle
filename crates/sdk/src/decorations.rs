@@ -16,8 +16,8 @@
 //! [`clickable`](Decoration::clickable) one arrive as
 //! `SlotEvent::DecorationClicked((kind, key))`.
 
+use crate::components::Node;
 use crate::raw::rekindle::plugin::ui as raw;
-use crate::ui::Element;
 use crate::{Color, Icon, MessageRef, Span, UserRef};
 pub use raw::{DmSection, UiError};
 
@@ -129,21 +129,22 @@ pub fn clear(kind: &str) {
     raw::clear_decorations(kind);
 }
 
-/// Elements under a message, such as a translation or an edit history;
-/// `None` removes them. Clicks on their buttons arrive in
-/// [`Plugin::on_ui`](crate::Plugin::on_ui) with the surface
-/// `message:<id>`.
-pub fn set_accessory(message: &MessageRef, elements: Option<&[Element]>) -> Result<(), UiError> {
+/// Draws `node` under `message`, such as a translation or an edit history,
+/// replacing what the plugin drew there before. `None` takes it down. The
+/// node's root is a [`column`](crate::components::column), and its closures
+/// run as a view's do.
+pub fn set_accessory<P: 'static>(
+    message: &MessageRef,
+    node: Option<Node<P>>,
+) -> Result<(), UiError> {
     let surface = format!("message:{}", message.id);
-    match elements {
-        Some(e) if !e.is_empty() => {
-            let kind = crate::tree::RootKind::Accessory(*message);
-            crate::ui::show_elements(&surface, kind, e).map_err(crate::ui::ui_error)
-        }
-        _ => {
-            crate::tree::close(&surface);
-            Ok(())
-        }
+    if let Some(n) = node {
+        crate::tree::show(&surface, crate::tree::RootKind::Accessory(*message), n)
+            .map(|_| ())
+            .map_err(crate::tree::ui_error)
+    } else {
+        crate::tree::close(&surface);
+        Ok(())
     }
 }
 

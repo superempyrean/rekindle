@@ -267,7 +267,7 @@ fn ts(s: &Schema) -> String {
     o.push_str(
         "//\n// The `ui-tree` components as JSX elements: `<button variant=\"ghost\" onPress={...}>`.\n\
          // A prop with a hyphen in the schema is camelCase here: `max-height` is `maxHeight`.\n\n\
-         import type { Color, Modifiers } from 'rekindle:plugin/types@0.12.0';\n\n",
+         import type { Color, Modifiers } from 'rekindle:plugin/types@0.13.0';\n\n",
     );
     o.push_str("/** An icon name the schema lists. A host may draw fewer: see `icons()`. */\nexport type IconName =\n");
     for i in &s.icons {

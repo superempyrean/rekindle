@@ -9,6 +9,11 @@ description = "Ergonomic SDK for writing sandboxed rekindle plugins."
 [dependencies]
 rekindle-plugin-api = { workspace = true }
 rekindle-sdk-macros = { workspace = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+# `events::json`, which parses a request's or a response's body.
+serde = ["dep:serde_json"]
 
 [lints]
 workspace = true

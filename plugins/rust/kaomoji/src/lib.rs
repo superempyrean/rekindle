@@ -233,7 +233,7 @@ impl Kaomoji {
 
 impl Plugin for Kaomoji {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let in_picker = match slots::picker_tab(ID, "Kaomoji") {
+        let in_picker = match slots::picker_tab(ID, "Kaomoji", Self::picker) {
             Ok(()) => true,
             Err(UiError::Unavailable) => false,
             Err(e) => {

@@ -1,3 +1,4 @@
+use rekindle_sdk::components::*;
 use rekindle_sdk::prelude::*;
 
 struct Settings {
@@ -7,6 +8,8 @@ struct Settings {
 
 impl Settings {
     fn apply(&self) {
+        let _ = storage::set("enabled", self.enabled);
+        let _ = storage::set("accent", self.accent.to_hex());
         if self.enabled {
             theme::set("background-brand", self.accent);
         } else {
@@ -14,12 +17,33 @@ impl Settings {
         }
     }
 
-    fn show(&self) {
-        Panel::new("settings", "{{TITLE}}")
-            .text("Pick an accent color for the client.")
-            .toggle("enabled", "Enabled", self.enabled)
-            .color_picker("accent", "Accent", self.accent)
-            .show();
+    /// The plugin's page. The SDK runs it again after every change and
+    /// sends the client only what changed.
+    fn page(&self) -> Node<Self> {
+        page()
+            .title("{{TITLE}}")
+            .child(text().content("Pick an accent color for the client."))
+            .child(
+                switch()
+                    .id("enabled")
+                    .label("Enabled")
+                    .on(self.enabled)
+                    .on_change(|s: &mut Self, on| {
+                        s.enabled = on;
+                        s.apply();
+                    }),
+            )
+            .child(
+                color_picker()
+                    .id("accent")
+                    .label("Accent")
+                    .value(self.accent)
+                    .on_change(|s: &mut Self, c| {
+                        s.accent = c;
+                        s.apply();
+                    }),
+            )
+            .into()
     }
 }
 
@@ -30,21 +54,8 @@ impl Plugin for Settings {
             enabled: storage::get_or("enabled", true),
         };
         s.apply();
-        s.show();
+        ui::page("settings", Self::page);
         Ok(s)
-    }
-
-    fn on_ui(&mut self, ev: UiEvent) {
-        if let Some(on) = ev.toggled("settings", "enabled") {
-            self.enabled = on;
-            let _ = storage::set("enabled", on);
-        }
-        if let Some(c) = ev.color("settings", "accent") {
-            self.accent = c;
-            let _ = storage::set("accent", c.to_hex());
-        }
-        self.apply();
-        self.show();
     }
 }
 

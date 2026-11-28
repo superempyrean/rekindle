@@ -127,7 +127,7 @@ pub mod prelude {
     pub use crate::render::{self, RenderInput, Transform};
     pub use crate::slots::{self, IconButton, MenuItem};
     pub use crate::storage::Persisted;
-    pub use crate::ui::{self, Elements, Panel, SpanExt, ToastKind, span};
+    pub use crate::ui::{self, SpanExt, ToastKind, span};
     pub use crate::{
         Capability, ChannelRef, Color, Event, EventKind, Granted, GuildRef, Icon, Message,
         MessageRef, Modifiers, Plugin, SlotClick, SlotEvent, Span, Target, UiEvent, UiValue, User,
@@ -171,18 +171,16 @@ impl Granted {
 ///
 /// The host calls a hook only if the plugin has its capability:
 /// [`on_compose`] needs `compose`, [`render`] `render-messages`,
-/// [`on_notification`] `notifications`, [`on_intercept`] `intercept`,
-/// [`on_request`] and [`on_response`] `intercept-http`.
-/// Events arrive only for kinds the capabilities cover, and after
-/// [`events::subscribe`], only for the kinds listed.
+/// and [`on_notification`] `notifications`. Events arrive only for kinds
+/// the capabilities cover, and after [`events::subscribe`], only for the
+/// kinds listed. Intercepted events and REST requests go to the closures
+/// given to [`events::intercept`], [`events::on_request`] and
+/// [`events::on_response`].
 ///
 /// [`activate`]: Plugin::activate
 /// [`on_compose`]: Plugin::on_compose
 /// [`render`]: Plugin::render
 /// [`on_notification`]: Plugin::on_notification
-/// [`on_intercept`]: Plugin::on_intercept
-/// [`on_request`]: Plugin::on_request
-/// [`on_response`]: Plugin::on_response
 pub trait Plugin: Sized + 'static {
     /// Builds the plugin's state, once, after the host loads it. An `Err`
     /// fails the load, and the host shows the message.
@@ -215,17 +213,15 @@ pub trait Plugin: Sized + 'static {
     /// `match` here should end with `_ => {}`.
     fn on_event(&mut self, _event: Event) {}
 
-    /// The user changed an element on one of the plugin's surfaces: a panel
-    /// or modal (by id), the settings page's extras ([`ui::SETTINGS_PAGE`]),
-    /// the notice ([`ui::NOTICE`]), or a message accessory (`message:<id>`).
-    /// An event that a panel's `on_*` closure takes
-    /// ([`Panel::on_click`](ui::Panel::on_click), ...) doesn't arrive here.
+    /// The user pressed the notice's button ([`ui::NOTICE`]), one of the
+    /// client's elements the plugin set [`elements::on_press`] on
+    /// (`element:<name>`), a `wire-raw` handler, or a button in a render
+    /// accessory (`message:<id>`).
     fn on_ui(&mut self, _event: UiEvent) {}
 
     /// The user pressed, typed into or changed a node of a root the plugin
     /// opened with [`tree::open`] or [`tree::show`], and the node has no
-    /// closure for the event ([`Node::on`](tree::Node::on)). Events on a
-    /// [`Panel`](ui::Panel)'s elements go to [`Plugin::on_ui`] instead.
+    /// closure for the event ([`Node::on`](tree::Node::on)).
     fn on_tree_event(&mut self, _event: tree::TreeEvent) {}
 
     /// The user closed one of the plugin's roots: Escape, a click outside,
@@ -294,32 +290,6 @@ pub trait Plugin: Sized + 'static {
     /// isolate, like [`Plugin::render`].
     fn on_notification(_n: &notify::ClientNotification) -> notify::NotificationDecision {
         notify::NotificationDecision::Show
-    }
-
-    /// An event from Discord, before the client processes it, for the kinds
-    /// registered with [`events::intercept`]. Return
-    /// [`events::Verdict::Pass`], `Drop` (the client never sees it), or
-    /// `Replace` with an event of the same kind. It runs on the client's hot
-    /// path with the render budget; over the budget, the event passes.
-    fn on_intercept(&mut self, _event: &Event) -> events::Verdict {
-        events::Verdict::Pass
-    }
-
-    /// A REST request the client is about to send, on a route of a kind
-    /// registered with [`events::intercept_http`]. It carries the method,
-    /// path and body, never the headers. Return
-    /// [`events::RequestVerdict::Pass`], `Drop` (the client sees a failed
-    /// request) or `Replace` with another JSON body. Budgeted like
-    /// [`Plugin::on_intercept`]; over the budget, the request goes as it is.
-    fn on_request(&mut self, _request: &events::HttpRequest) -> events::RequestVerdict {
-        events::RequestVerdict::Pass
-    }
-
-    /// The response to a request [`Plugin::on_request`] saw, before the
-    /// client reads it. Return [`events::ResponseVerdict::Pass`] or
-    /// `Replace` with another JSON body; the status stays.
-    fn on_response(&mut self, _response: &events::HttpResponse) -> events::ResponseVerdict {
-        events::ResponseVerdict::Pass
     }
 }
 
@@ -481,19 +451,16 @@ macro_rules! plugin {
 
         impl $crate::__private::EventFilter for __RekindleExport {
             fn on_intercept(ev: $crate::Event) -> $crate::events::Verdict {
-                $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_intercept(p, &ev))
-                    .unwrap_or($crate::events::Verdict::Pass)
+                $crate::__private::intercept::<$ty>(&ev)
             }
         }
 
         impl $crate::__private::HttpFilter for __RekindleExport {
             fn on_request(req: $crate::events::HttpRequest) -> $crate::events::RequestVerdict {
-                $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_request(p, &req))
-                    .unwrap_or($crate::events::RequestVerdict::Pass)
+                $crate::__private::request::<$ty>(&req)
             }
             fn on_response(res: $crate::events::HttpResponse) -> $crate::events::ResponseVerdict {
-                $crate::__private::with_ret::<$ty, _>(|p| $crate::Plugin::on_response(p, &res))
-                    .unwrap_or($crate::events::ResponseVerdict::Pass)
+                $crate::__private::response::<$ty>(&res)
             }
         }
 

@@ -1,3 +1,4 @@
+use rekindle_sdk::components::*;
 use rekindle_sdk::prelude::*;
 
 #[derive(Default)]
@@ -7,12 +8,13 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn show(&self) {
+    fn page(&self) -> Node<Self> {
         let last = self.last.as_deref().unwrap_or("(none yet)");
-        Panel::new("status", "{{TITLE}}")
-            .text(&format!("Channel switches this session: {}", self.switches))
-            .text(&format!("Current channel: {last}"))
-            .show();
+        page()
+            .title("{{TITLE}}")
+            .child(text().content(&format!("Channel switches this session: {}", self.switches)))
+            .child(text().content(&format!("Current channel: {last}")))
+            .into()
     }
 }
 
@@ -20,9 +22,8 @@ impl Plugin for Watcher {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         // Only these kinds; without this you get every kind you're granted.
         events::subscribe(&[EventKind::SelectionChanged, EventKind::MyPresence]);
-        let w = Watcher::default();
-        w.show();
-        Ok(w)
+        ui::page("status", Self::page);
+        Ok(Watcher::default())
     }
 
     fn on_event(&mut self, event: Event) {
@@ -30,7 +31,6 @@ impl Plugin for Watcher {
             Event::SelectionChanged(sel) => {
                 self.switches += 1;
                 self.last = sel.channel.and_then(state::channel).map(|ch| format!("#{}", ch.name));
-                self.show();
             }
             Event::MyPresence(status) => info!("presence is now {status}"),
             // Events are added as the contract grows; always keep a catch-all.

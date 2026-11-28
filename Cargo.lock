@@ -2973,6 +2973,7 @@ version = "0.0.0"
 dependencies = [
  "rekindle-plugin-api",
  "rekindle-sdk-macros",
+ "serde_json",
 ]
 
 [[package]]

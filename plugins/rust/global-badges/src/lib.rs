@@ -110,10 +110,10 @@ impl GlobalBadges {
 
 impl Plugin for GlobalBadges {
     fn activate(_granted: &Granted) -> Result<Self, String> {
-        let refused = events::intercept_http(&[EventKind::Member]);
-        if !refused.is_empty() {
-            return Err(format!("can't see profiles: {refused:?}"));
-        }
+        events::on_response("GET /users/:id/profile", |s: &mut Self, res, _| {
+            s.profile(res)
+        })
+        .map_err(|e| format!("can't see profiles: {e:?}"))?;
         timer::set("download", 50).map_err(|e| format!("{e:?}"))?;
         Ok(GlobalBadges::default())
     }
@@ -126,12 +126,15 @@ impl Plugin for GlobalBadges {
         };
         let _ = timer::set("download", next);
     }
+}
 
-    fn on_response(&mut self, res: &HttpResponse) -> ResponseVerdict {
+impl GlobalBadges {
+    /// A profile with the user's badges added after Discord's own.
+    fn profile(&mut self, res: &HttpResponse) -> ResponseVerdict {
         let (Some(user), Some(body)) = (profile_user(&res.path), res.body.as_deref()) else {
             return ResponseVerdict::Pass;
         };
-        if res.method != "GET" || !(200..300).contains(&res.status) {
+        if !(200..300).contains(&res.status) {
             return ResponseVerdict::Pass;
         }
         let badges = self.badges(user);

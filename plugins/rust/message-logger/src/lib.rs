@@ -13,6 +13,7 @@
 //! plugin can't send any of it anywhere. Settings come from the manifest's
 //! schema, so the user can see and change them without the plugin running.
 
+use rekindle_sdk::components as c;
 use rekindle_sdk::decorations;
 use rekindle_sdk::messages::Message;
 use rekindle_sdk::prelude::*;
@@ -75,12 +76,16 @@ fn on_edited(m: &Message, before: Option<String>) {
     if let Err(e) = storage::set(&edits_key(m.id), history.join("\u{1f}")) {
         warn!("couldn't keep an edit: {e:?}");
     }
-    let mut elements: Vec<ui::Element> =
-        Vec::new().text(&format!("Edited {} time(s). Before:", history.len()));
-    for old in history.iter().rev() {
-        elements = elements.rich_text(vec![span(old).italic().color_token("text-muted")]);
-    }
-    if let Err(e) = decorations::set_accessory(&messages::reference(m), Some(&elements)) {
+    let node: c::Node = c::column()
+        .child(c::text().content(&format!("Edited {} time(s). Before:", history.len())))
+        .children(
+            history
+                .iter()
+                .rev()
+                .map(|old| c::text().span(c::span().content(old).italic(true).token("text-muted"))),
+        )
+        .into();
+    if let Err(e) = decorations::set_accessory(&messages::reference(m), Some(node)) {
         warn!("couldn't show an edit history: {e:?}");
     }
 }

@@ -8,6 +8,7 @@
 //! it can't send anything on its own.
 
 use regex_lite::Regex;
+use rekindle_sdk::components::{Node, button, input, page, separator, switch, text};
 use rekindle_sdk::prelude::*;
 
 const PANEL: &str = "settings";
@@ -105,34 +106,79 @@ impl TextReplace {
         }
     }
 
-    fn show(&self) {
-        let mut p = Panel::new(PANEL, "Text Replace")
-            .text("Rules run top to bottom on messages you send. Regex rules use $1, $2, ... for capture groups.");
+    fn page(&self) -> Node<Self> {
+        let mut p = page().title("Text Replace").child(text().content(
+            "Rules run top to bottom on messages you send. Regex rules use $1, $2, ... for capture groups.",
+        ));
         for (i, c) in self.rules.iter().enumerate() {
             p = p
-                .heading(&format!("Rule {}", i + 1))
-                .text_input(
-                    &format!("find-{i}"),
-                    "Find",
-                    &c.rule.find,
-                    "text or pattern",
+                .child(text().heading().content(&format!("Rule {}", i + 1)))
+                .child(
+                    input()
+                        .id(&format!("find-{i}"))
+                        .label("Find")
+                        .value(&c.rule.find)
+                        .placeholder("text or pattern")
+                        .on_input(move |s: &mut Self, t| s.edit(i, |r| r.find = clean(&t))),
                 )
-                .text_input(
-                    &format!("replace-{i}"),
-                    "Replace",
-                    &c.rule.replace,
-                    "replacement",
+                .child(
+                    input()
+                        .id(&format!("replace-{i}"))
+                        .label("Replace")
+                        .value(&c.rule.replace)
+                        .placeholder("replacement")
+                        .on_input(move |s: &mut Self, t| s.edit(i, |r| r.replace = clean(&t))),
                 )
-                .toggle(&format!("regex-{i}"), "Regex", c.rule.regex);
+                .child(
+                    switch()
+                        .id(&format!("regex-{i}"))
+                        .label("Regex")
+                        .on(c.rule.regex)
+                        .on_change(move |s: &mut Self, on| s.edit(i, |r| r.regex = on)),
+                );
             if let Some(e) = c.error() {
-                p = p.text(&format!("Invalid regex, rule skipped: {e}"));
+                p = p.child(
+                    text()
+                        .danger()
+                        .content(&format!("Invalid regex, rule skipped: {e}")),
+                );
             }
-            p = p.button(&format!("delete-{i}"), "Delete rule");
+            p = p.child(
+                button()
+                    .id(&format!("delete-{i}"))
+                    .label("Delete rule")
+                    .on_press(move |s: &mut Self, _| {
+                        if i < s.rules.len() {
+                            s.rules.remove(i);
+                            s.save();
+                        }
+                    }),
+            );
         }
         if self.rules.len() < MAX_RULES {
-            p = p.separator().button("add", "Add rule");
+            p = p
+                .child(separator())
+                .child(
+                    button()
+                        .id("add")
+                        .label("Add rule")
+                        .on_press(|s: &mut Self, _| {
+                            if s.rules.len() < MAX_RULES {
+                                s.rules.push(Compiled::new(Rule::default()));
+                                s.save();
+                            }
+                        }),
+                );
         }
-        p.show();
+        p.into()
+    }
+
+    /// Changes rule `i` and saves the rules.
+    fn edit(&mut self, i: usize, f: impl FnOnce(&mut Rule)) {
+        if i < self.rules.len() {
+            self.set(i, f);
+            self.save();
+        }
     }
 
     fn set(&mut self, i: usize, f: impl FnOnce(&mut Rule)) {
@@ -149,45 +195,8 @@ impl Plugin for TextReplace {
             .map(Compiled::new)
             .collect();
         let me = Self { rules };
-        me.show();
+        ui::page(PANEL, Self::page);
         Ok(me)
-    }
-
-    fn on_ui(&mut self, ev: UiEvent) {
-        if ev.surface != PANEL {
-            return;
-        }
-        if ev.element == "add" {
-            if self.rules.len() < MAX_RULES {
-                self.rules.push(Compiled::new(Rule::default()));
-            }
-        } else {
-            let Some((field, i)) = ev.element.rsplit_once('-') else {
-                return;
-            };
-            let Some(i) = i.parse::<usize>().ok().filter(|&i| i < self.rules.len()) else {
-                return;
-            };
-            let was_valid = self.rules[i].error().is_none();
-            match (field, ev.value) {
-                ("find", UiValue::Text(t)) => self.set(i, |r| r.find = clean(&t)),
-                ("replace", UiValue::Text(t)) => self.set(i, |r| r.replace = clean(&t)),
-                ("regex", UiValue::Toggled(on)) => self.set(i, |r| r.regex = on),
-                ("delete", UiValue::Clicked) => {
-                    self.rules.remove(i);
-                }
-                _ => return,
-            }
-            // Typing into a field shouldn't rebuild the panel under the
-            // cursor, unless the rule's regex just became (in)valid.
-            let structural = field == "delete" || field == "regex";
-            if !structural && self.rules[i].error().is_none() == was_valid {
-                self.save();
-                return;
-            }
-        }
-        self.save();
-        self.show();
     }
 
     fn on_compose(&mut self, draft: &Draft) -> ComposeResult {

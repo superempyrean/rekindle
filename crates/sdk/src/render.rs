@@ -29,6 +29,8 @@ use crate::raw::rekindle::plugin::render_control as raw;
 pub use crate::raw::rekindle::plugin::render_types::{
     Badge, EmbedPatch, Highlight, RenderInput, Transform,
 };
+/// What a [`Transform::Accessory`] draws under the message, one row each.
+pub use crate::raw::rekindle::plugin::types::{Button, Element};
 use crate::{Color, Icon, Span, SpanColor};
 
 /// Declares the accessory button ids the isolate may use. Call it from the

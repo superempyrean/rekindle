@@ -5,7 +5,9 @@
 //! **unstable by design** (owner decision 2026-11-07): its shape can change
 //! in any build, so this plugin shows it and never parses it.
 
+use rekindle_sdk::components::{Gap, Node, button, modal, row, text};
 use rekindle_sdk::prelude::*;
+use rekindle_sdk::tree;
 
 const MODAL: &str = "view-raw";
 
@@ -40,25 +42,45 @@ impl Plugin for ViewRaw {
             ui::toast("Nothing to show for that");
             return;
         };
-        Panel::new(MODAL, "Raw data")
-            .text("What the client holds, secrets removed. The shape changes between builds.")
-            .rich_text(vec![span(&json).code()])
-            .button("copy", "Copy")
-            .button("close", "Close")
-            .show_modal();
         self.last = Some(json);
+        ui::modal(MODAL, Self::modal);
+    }
+}
+
+impl ViewRaw {
+    fn modal(&self) -> Node<Self> {
+        let json = self.last.clone().unwrap_or_default();
+        modal()
+            .title("Raw data")
+            .child(text().content(
+                "What the client holds, secrets removed. The shape changes between builds.",
+            ))
+            .child(text().code().content(&json))
+            .child(
+                row()
+                    .gap(Gap::Sm)
+                    .child(
+                        button()
+                            .id("copy")
+                            .label("Copy")
+                            .on_press(|s: &mut Self, _| s.copy()),
+                    )
+                    .child(
+                        button()
+                            .id("close")
+                            .label("Close")
+                            .on_press(|_: &mut Self, _| tree::close_current()),
+                    ),
+            )
+            .into()
     }
 
-    fn on_ui(&mut self, ev: UiEvent) {
-        if ev.clicked(MODAL, "copy") {
-            if let Some(j) = &self.last {
-                match clipboard::write_text(j) {
-                    Ok(()) => ui::toast_kind("Copied", ToastKind::Success),
-                    Err(e) => ui::toast_kind(&format!("Couldn't copy: {e:?}"), ToastKind::Error),
-                }
+    fn copy(&self) {
+        if let Some(j) = &self.last {
+            match clipboard::write_text(j) {
+                Ok(()) => ui::toast_kind("Copied", ToastKind::Success),
+                Err(e) => ui::toast_kind(&format!("Couldn't copy: {e:?}"), ToastKind::Error),
             }
-        } else if ev.clicked(MODAL, "close") {
-            ui::close_modal();
         }
     }
 }

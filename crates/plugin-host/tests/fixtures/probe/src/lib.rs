@@ -17,11 +17,28 @@ impl Plugin for Probe {
             "activate timeout: {:?}",
             moderation::timeout(LAB, ALICE, None, None)
         );
-        let _ = events::intercept(&[EventKind::Message]);
+        let _ = events::intercept(EventKind::Message, |_: &mut Probe, ev| filter(ev));
+        // The host's answer for each kind, before the SDK registers its own.
         info!(
             "activate intercept-http: {:?}",
-            events::intercept_http(&[EventKind::Message, EventKind::Typing, EventKind::Presence])
+            rekindle_sdk::raw::rekindle::plugin::host_events::intercept_http(&[
+                EventKind::Message,
+                EventKind::Typing,
+                EventKind::Presence
+            ])
+            .into_iter()
+            .filter_map(|(k, r)| r.err().map(|e| (k, e)))
+            .collect::<Vec<_>>()
         );
+        let routes = [
+            events::on_request("/channels/:id/messages", |_: &mut Probe, req, _| {
+                request(req)
+            }),
+            events::on_response("/channels/:id/messages", |_: &mut Probe, res, _| {
+                response(res)
+            }),
+        ];
+        info!("activate routes: {routes:?}");
         for id in [
             "open-dm",
             "invite",
@@ -147,46 +164,44 @@ impl Plugin for Probe {
             _ => {}
         }
     }
+}
 
-    fn on_intercept(&mut self, event: &Event) -> events::Verdict {
-        match event {
-            Event::MessageCreated(m) if m.content.contains("strip") => {
-                events::Verdict::Patch(vec![
-                    events::EventPatch::Content("cleaned".into()),
-                    events::EventPatch::RemoveEmbeds,
-                ])
-            }
-            Event::MessageCreated(m) if m.content.contains("bad") => {
-                events::Verdict::Patch(vec![events::EventPatch::Content(String::new())])
-            }
-            _ => events::Verdict::Pass,
+fn filter(event: &Event) -> events::Verdict {
+    match event {
+        Event::MessageCreated(m) if m.content.contains("strip") => events::Verdict::Patch(vec![
+            events::EventPatch::Content("cleaned".into()),
+            events::EventPatch::RemoveEmbeds,
+        ]),
+        Event::MessageCreated(m) if m.content.contains("bad") => {
+            events::Verdict::Patch(vec![events::EventPatch::Content(String::new())])
         }
+        _ => events::Verdict::Pass,
     }
+}
 
-    fn on_request(&mut self, req: &events::HttpRequest) -> events::RequestVerdict {
-        let body = req.body.as_deref().unwrap_or("");
-        if body.contains("drop me") {
-            events::RequestVerdict::Drop
-        } else if body.contains("rewrite me") {
-            events::RequestVerdict::Replace(r#"{"content":"rewritten"}"#.into())
-        } else if body.contains("break me") {
-            events::RequestVerdict::Replace("not json".into())
-        } else {
-            events::RequestVerdict::Pass
-        }
+fn request(req: &events::HttpRequest) -> events::RequestVerdict {
+    let body = req.body.as_deref().unwrap_or("");
+    if body.contains("drop me") {
+        events::RequestVerdict::Drop
+    } else if body.contains("rewrite me") {
+        events::RequestVerdict::Replace(r#"{"content":"rewritten"}"#.into())
+    } else if body.contains("break me") {
+        events::RequestVerdict::Replace("not json".into())
+    } else {
+        events::RequestVerdict::Pass
     }
+}
 
-    fn on_response(&mut self, res: &events::HttpResponse) -> events::ResponseVerdict {
-        info!(
-            "response {} {} {} {}",
-            res.method, res.path, res.status, res.id
-        );
-        match &res.body {
-            Some(b) if res.method == "GET" && b.contains("secret") => {
-                events::ResponseVerdict::Replace("[]".into())
-            }
-            _ => events::ResponseVerdict::Pass,
+fn response(res: &events::HttpResponse) -> events::ResponseVerdict {
+    info!(
+        "response {} {} {} {}",
+        res.method, res.path, res.status, res.id
+    );
+    match &res.body {
+        Some(b) if res.method == "GET" && b.contains("secret") => {
+            events::ResponseVerdict::Replace("[]".into())
         }
+        _ => events::ResponseVerdict::Pass,
     }
 }
 
@@ -206,11 +221,12 @@ fn log_elements() {
     );
     info!(
         "insert: {:?}",
-        elements::insert(
+        elements::insert::<Probe>(
             "hint",
             "composer.gift",
             Place::After,
-            &Vec::new().button("go", "Go")
+            rekindle_sdk::components::column()
+                .child(rekindle_sdk::components::button().id("go").label("Go"))
         )
     );
     info!("missing: {:?}", elements::hide("nope"));
