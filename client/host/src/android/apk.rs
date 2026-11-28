@@ -7,7 +7,8 @@
 //! the central directory, and copies out the entries the host needs:
 //!
 //! - [`seed_config`] mirrors `assets/rekindle/` into the config dir on first
-//!   run (anchors, the plugin home, themes).
+//!   run (anchors, the plugin home, themes), and [`seed_missing`] adds the
+//!   top-level files an update bundles that the dir doesn't have.
 //! - [`extract_library`] copies the client library out so the anchors have a
 //!   file to resolve against ([`crate::image`]), since a library mapped with
 //!   `extractNativeLibs=false` has no extracted file of its own.
@@ -57,6 +58,37 @@ pub(crate) fn seed_config(dest: &Path) -> Result<usize> {
         }
     }
     Ok(written)
+}
+
+/// Copy each top-level file of `assets/rekindle/` that `dest` doesn't have
+/// yet, returning how many were written. Plugins and files the user changed
+/// stay as they are.
+pub(crate) fn seed_missing(dest: &Path) -> Result<usize> {
+    for apk in apk_paths() {
+        let Ok(entries) = central_directory(&apk) else {
+            continue;
+        };
+        let mut written = 0;
+        for e in &entries {
+            let Some(rel) = e.name.strip_prefix(ASSET_PREFIX) else {
+                continue;
+            };
+            if rel.is_empty() || rel.contains('/') || dest.join(rel).exists() {
+                continue;
+            }
+            if e.method != STORED {
+                bail!("{} in {} is not stored", e.name, apk.display());
+            }
+            let out = dest.join(rel);
+            std::fs::write(&out, read_entry(&apk, e)?)
+                .with_context(|| format!("writing {}", out.display()))?;
+            written += 1;
+        }
+        if entries.iter().any(|e| e.name.starts_with(ASSET_PREFIX)) {
+            return Ok(written);
+        }
+    }
+    Ok(0)
 }
 
 /// Copy the client library named `file` (found in any `lib/<abi>/` of the

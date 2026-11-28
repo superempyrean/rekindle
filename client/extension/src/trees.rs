@@ -16,7 +16,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rekindle_plugin_host::model::{Mods, NodeId, RootKind, TreeRoot, TreeValue};
+use rekindle_plugin_host::model::{Mods, NodeId, RootKind, TreeRoot, TreeValue, TreeView};
 
 /// The kinds of root a platform draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +231,20 @@ pub(crate) fn close(plugin: &str, root: &TreeRoot) {
     if roots.len() != before {
         GENERATION.fetch_add(1, Ordering::Release);
     }
+}
+
+/// The node `node` of `plugin`'s open roots, as last drawn.
+pub fn view(plugin: &str, node: NodeId) -> Option<TreeView> {
+    fn find(v: &TreeView, node: NodeId) -> Option<&TreeView> {
+        if v.node == node {
+            return Some(v);
+        }
+        v.children.iter().find_map(|c| find(c, node))
+    }
+    lock(&ROOTS)
+        .iter()
+        .filter(|d| d.plugin == plugin)
+        .find_map(|d| find(&d.root.view, node).cloned())
 }
 
 /// Forget every root of `plugin`'s, when it unloads.

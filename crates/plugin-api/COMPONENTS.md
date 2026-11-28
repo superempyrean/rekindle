@@ -56,7 +56,7 @@ Events: `press`.
 
 Desktop: The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens.
 
-Phones: A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button. `pill` is drawn as `secondary`.
+Phones: A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button, and `pill` is rounded at its ends.
 
 ## `input`
 
@@ -76,7 +76,7 @@ Events: `input`, `submit`.
 
 Desktop: The client's `TextInput` and `FieldState`.
 
-Phones: The guest's `input` kind: `changeText` is `input` and the return key `submit`. `multiline` is drawn as `default`.
+Phones: The guest's `input` kind: `changeText` is `input` and the return key `submit`. A `multiline` field grows to several lines, and its return key starts a new one.
 
 ## `switch`
 
@@ -130,7 +130,7 @@ Events: `change`. `change` carries number.
 
 Desktop: A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet.
 
-Phones: To find. Left out of a tree the phones draw.
+Phones: The guest's `slider`, in the brand colour, its label and value above it and its markers under it.
 
 ## `color-picker`
 
@@ -146,7 +146,7 @@ Events: `change`. `change` carries color.
 
 Desktop: A swatch, the colour's hex in the client's `TextInput`, and ten swatches to pick from.
 
-Phones: Left out of a tree the phones draw.
+Phones: Its colour beside the label, then swatches of the client's accents and greys to pick from.
 
 ## `tabs`
 
@@ -162,7 +162,7 @@ Events: `change`. `change` carries text.
 
 Desktop: A row of tabs in the client's tokens, underlined or as pills.
 
-Phones: Chips in a row that scrolls sideways, the selected one filled. `underline` is drawn as `pill`.
+Phones: A row that scrolls sideways: `underline` labels over a bar, the selected one's in the brand colour, and `pill` chips, the selected one filled.
 
 ## `tab`
 
@@ -255,7 +255,7 @@ Events: `press`.
 
 Desktop: A circle in `background-brand` with the client's user icon. The client's `Avatar` takes its user models, which rekindle doesn't hold.
 
-Phones: Left out of a tree the phones draw.
+Phones: The image the guest shows for the user, round, else the CDN's default avatar for the id.
 
 ## `icon`
 
@@ -287,7 +287,7 @@ Children: none.
 
 Desktop: The plugin's image as runs of one colour, sampled down to 64 cells a side.
 
-Phones: Left out of a tree the phones draw.
+Phones: An `image` with the plugin's bytes as a `data:` URI.
 
 ## `badge`
 
@@ -330,7 +330,7 @@ Events: `change`. `change` carries texts.
 
 Desktop: The column headings over a row of the client's `TextInput`s per row, each row with a button that takes it out, and a button that adds one.
 
-Phones: Left out of a tree the phones draw.
+Phones: A field for each cell, row by row, a button that removes a row and one that adds one.
 
 ## `string-list`
 
@@ -347,7 +347,7 @@ Events: `change`. `change` carries texts.
 
 Desktop: Each string with a button that takes it out, over the client's `TextInput`, which adds one on Enter.
 
-Phones: Left out of a tree the phones draw.
+Phones: Each item with a button that removes it, then a field whose return key adds one.
 
 ## `popout`
 
@@ -362,7 +362,7 @@ Events: `dismiss`.
 
 Desktop: A card beside the chat-bar button the user clicked, over a layer whose click dismisses it.
 
-Phones: A bottom sheet over a scrim, which hangs from the top of the screen while one of its fields has the keyboard.
+Phones: The guest's own `sheet`, which slides up from the bottom of the screen and above the keyboard, and drags down to dismiss.
 
 ## `modal`
 
@@ -377,7 +377,7 @@ Events: `dismiss`.
 
 Desktop: The client's `Modal` over a scrim.
 
-Phones: A card over a scrim on a layer over the navigator.
+Phones: A card over a scrim on a layer over the navigator, centred above the keyboard.
 
 ## `page`
 

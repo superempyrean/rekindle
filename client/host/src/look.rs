@@ -80,6 +80,11 @@ pub struct Look {
     pub scrim: Vec<Cell>,
     #[serde(default)]
     pub card: Vec<Cell>,
+    /// A plugin's popout: the cells of the guest's own `sheet`, as its
+    /// message actions sheet has them. Without these they're made from the
+    /// card's fill, the rule's colour and the scrim's.
+    #[serde(default)]
+    pub sheet: Vec<Cell>,
     /// A page: the layer over the screen, its bar, the bar's back button
     /// and its icon, the title, the scroll and the column in it.
     #[serde(default)]

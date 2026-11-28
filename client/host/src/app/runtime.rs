@@ -672,6 +672,27 @@ fn run(rx: &mpsc::Receiver<Request>) {
     }
 }
 
+/// What drawing `roots` reads from the client: the keyboard's height, and
+/// the avatars the guest shows when a root has one.
+fn tree_context(roots: &[rekindle_extension::trees::Drawn]) -> crate::tree::Context {
+    static KEYBOARD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let avatars = crate::tree::wants_avatars(roots);
+    let keyboard = super::with_engine(|e| e.keyboard()).unwrap_or(0.0);
+    if KEYBOARD.swap(keyboard.to_bits(), Ordering::Relaxed) != keyboard.to_bits() {
+        log(&format!("tree: the keyboard is {keyboard} high"));
+    }
+    super::with_engine(|e| crate::tree::Context {
+        keyboard: e.keyboard(),
+        top: e.top_inset(),
+        avatars: if avatars {
+            crate::tree::avatars(e.guest())
+        } else {
+            Default::default()
+        },
+    })
+    .unwrap_or_default()
+}
+
 /// Hand the dispatches the guest received to the plugins as events. The
 /// first [`EVENTS_LOGGED`] are logged, then one in that many.
 fn deliver_events(driver: &mut Driver, passed: Vec<Passed>, received: &mut u64) {
@@ -1056,7 +1077,8 @@ fn picker(driver: &mut Driver, surfaces: &mut Surfaces) -> crate::picker::Drawn 
     let body = match (&tree, &surfaces.look) {
         (Some(r), Some(look)) => {
             let cells = crate::picker::tree_body_cells(&map, &r.plugin, &r.root.surface);
-            crate::tree::picker_body(look, r, &mut surfaces.tree_ids, cells)
+            let ctx = tree_context(std::slice::from_ref(r));
+            crate::tree::picker_body(look, r, &mut surfaces.tree_ids, cells, &ctx)
         }
         _ => {
             crate::tree::picker_closed(&mut surfaces.tree_ids);
@@ -1254,13 +1276,9 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         let modal = modal.map(|(plugin, panel)| rows::modal(look, &plugin, &panel));
         // The plugins' trees go over the rest, and the back dismisses the
         // one on top first.
-        let focused = super::with_engine(|e| e.own_focus()).flatten();
-        let trees = crate::tree::draw(
-            look,
-            &rekindle_extension::trees::roots(),
-            &mut surfaces.tree_ids,
-            focused,
-        );
+        let roots = rekindle_extension::trees::roots();
+        let ctx = tree_context(&roots);
+        let trees = crate::tree::draw(look, &roots, &mut surfaces.tree_ids, &ctx);
         if trees.back.is_some() {
             back.clone_from(&trees.back);
         }

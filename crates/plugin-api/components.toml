@@ -69,7 +69,7 @@ variants = ["secondary", "primary", "danger", "ghost", "pill", "icon"]
 children = "text"
 events = ["press"]
 desktop = "The client's `Button` for `primary`, `secondary` and `danger`. `ghost`, `pill` and `icon` are `Div`s in the client's tokens."
-phones = "A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button. `pill` is drawn as `secondary`."
+phones = "A `view` in the client's row and brand fills around a `text`. `icon` copies the chat bar's button, and `pill` is rounded at its ends."
 [component.props]
 label = { type = "text", doc = "The text, and the tooltip of an `icon` button." }
 icon = { type = "icon", doc = "One of `icons()`." }
@@ -84,7 +84,7 @@ variants = ["default", "search", "multiline"]
 children = "none"
 events = ["input", "submit"]
 desktop = "The client's `TextInput` and `FieldState`."
-phones = "The guest's `input` kind: `changeText` is `input` and the return key `submit`. `multiline` is drawn as `default`."
+phones = "The guest's `input` kind: `changeText` is `input` and the return key `submit`. A `multiline` field grows to several lines, and its return key starts a new one."
 [component.props]
 value = { type = "text", doc = "The text. A value equal to the last one the host reported is ignored, so a controlled field never fights the user's typing." }
 placeholder = { type = "text", doc = "Shown while it is empty." }
@@ -128,7 +128,7 @@ children = "none"
 events = ["change"]
 change = "number"
 desktop = "A track filled up to the value with a thumb, in the client's tokens. A click on the track picks the step under it. The client's own slider keeps a `SliderState` entity, which isn't built yet."
-phones = "To find. Left out of a tree the phones draw."
+phones = "The guest's `slider`, in the brand colour, its label and value above it and its markers under it."
 [component.props]
 min = { type = "number", doc = "The lowest value." }
 max = { type = "number", doc = "The highest value." }
@@ -145,7 +145,7 @@ children = "none"
 events = ["change"]
 change = "color"
 desktop = "A swatch, the colour's hex in the client's `TextInput`, and ten swatches to pick from."
-phones = "Left out of a tree the phones draw."
+phones = "Its colour beside the label, then swatches of the client's accents and greys to pick from."
 [component.props]
 value = { type = "color", doc = "The colour." }
 label = { type = "text", doc = "A label beside it." }
@@ -158,7 +158,7 @@ children = "nodes"
 events = ["change"]
 change = "text"
 desktop = "A row of tabs in the client's tokens, underlined or as pills."
-phones = "Chips in a row that scrolls sideways, the selected one filled. `underline` is drawn as `pill`."
+phones = "A row that scrolls sideways: `underline` labels over a bar, the selected one's in the brand colour, and `pill` chips, the selected one filled."
 [component.props]
 value = { type = "text", doc = "The `value` of the selected tab." }
 
@@ -229,7 +229,7 @@ variants = ["md", "sm", "lg"]
 children = "none"
 events = ["press"]
 desktop = "A circle in `background-brand` with the client's user icon. The client's `Avatar` takes its user models, which rekindle doesn't hold."
-phones = "Left out of a tree the phones draw."
+phones = "The image the guest shows for the user, round, else the CDN's default avatar for the id."
 [component.props]
 user = { type = "text", doc = "The user's id." }
 
@@ -253,7 +253,7 @@ variants = []
 children = "none"
 events = []
 desktop = "The plugin's image as runs of one colour, sampled down to 64 cells a side."
-phones = "Left out of a tree the phones draw."
+phones = "An `image` with the plugin's bytes as a `data:` URI."
 [component.props]
 asset = { type = "text", doc = "The image's id." }
 width = { type = "number", doc = "In logical pixels." }
@@ -288,7 +288,7 @@ children = "none"
 events = ["change"]
 change = "texts"
 desktop = "The column headings over a row of the client's `TextInput`s per row, each row with a button that takes it out, and a button that adds one."
-phones = "Left out of a tree the phones draw."
+phones = "A field for each cell, row by row, a button that removes a row and one that adds one."
 [component.props]
 label = { type = "text", doc = "A label above it." }
 columns = { type = "texts", doc = "The column headings." }
@@ -302,7 +302,7 @@ children = "none"
 events = ["change"]
 change = "texts"
 desktop = "Each string with a button that takes it out, over the client's `TextInput`, which adds one on Enter."
-phones = "Left out of a tree the phones draw."
+phones = "Each item with a button that removes it, then a field whose return key adds one."
 [component.props]
 label = { type = "text", doc = "A label above it." }
 items = { type = "texts", doc = "The strings." }
@@ -315,7 +315,7 @@ variants = []
 children = "nodes"
 events = ["dismiss"]
 desktop = "A card beside the chat-bar button the user clicked, over a layer whose click dismisses it."
-phones = "A bottom sheet over a scrim, which hangs from the top of the screen while one of its fields has the keyboard."
+phones = "The guest's own `sheet`, which slides up from the bottom of the screen and above the keyboard, and drags down to dismiss."
 [component.props]
 title = { type = "text", doc = "Its title." }
 
@@ -326,7 +326,7 @@ variants = []
 children = "nodes"
 events = ["dismiss"]
 desktop = "The client's `Modal` over a scrim."
-phones = "A card over a scrim on a layer over the navigator."
+phones = "A card over a scrim on a layer over the navigator, centred above the keyboard."
 [component.props]
 title = { type = "text", doc = "Its title." }
 

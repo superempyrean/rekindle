@@ -14,6 +14,9 @@
 //! engine's flush goes out at once through [`Platform::emit`], before the
 //! dispatch returns. A consumed event makes the guest render nothing, and
 //! an idle guest sends no turns, so nothing else would carry the change.
+//! Work set outside a dispatch, as when a plugin answers after the press
+//! stopped waiting, goes out from [`woken`], which the platform calls on
+//! the guest's thread once [`Platform::wake`] asks for it.
 //!
 //! With a palette in the config dir, the plugin runtime runs too
 //! ([`runtime`]). The theme its plugins set becomes the engine's recolours
@@ -92,6 +95,12 @@ pub struct Platform {
     /// guest's transport, and return the module's REPLY frame, if it
     /// replied. Called on the guest's thread.
     pub call: fn(&[u8]) -> Option<Vec<u8>>,
+    /// Have [`woken`] called on the guest's thread soon, between its
+    /// dispatches. Called from any thread when rekindle has a turn to send
+    /// outside a dispatch: a plugin that answered after a press stopped
+    /// waiting, or a test run's press. Without it the turn waits for the
+    /// guest's next dispatch, which an idle client can take seconds to make.
+    pub wake: Option<fn()>,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -276,6 +285,34 @@ pub fn dispatch<R>(buf: &[u8], mut original: impl FnMut(Option<&[u8]>) -> R) -> 
     r
 }
 
+/// Asked for since the last [`woken`].
+static WAKING: AtomicBool = AtomicBool::new(false);
+
+/// Ask the platform for [`woken`], once until it comes.
+fn wake() {
+    if let Some(wake) = platform().and_then(|p| p.wake)
+        && !WAKING.swap(true, Ordering::SeqCst)
+    {
+        wake();
+    }
+}
+
+/// The platform's answer to [`Platform::wake`], on the guest's thread and
+/// outside its dispatch: run a test run's press and send what changed since
+/// the guest's last dispatch.
+pub fn woken() {
+    WAKING.store(false, Ordering::SeqCst);
+    // A panic can't unwind into the platform's frame.
+    let _ = std::panic::catch_unwind(dispatch_test_press);
+    let flushed = std::panic::catch_unwind(flush_pending).unwrap_or(0);
+    if flushed > 0 {
+        log(&format!(
+            "woken: flushed {flushed} bytes after dispatch #{}",
+            DISPATCHES.load(Ordering::Relaxed)
+        ));
+    }
+}
+
 /// Read a test run's files: a press, and gateway dispatches. The platform
 /// calls it every second.
 pub fn poll() {
@@ -368,6 +405,7 @@ fn poll_test_compose() {
     match set {
         Some(field) => {
             DIRTY.store(true, Ordering::SeqCst);
+            wake();
             log(&format!("test compose {text:?} into #{field}"));
         }
         None => log(&format!("test compose {text:?}: no field")),
@@ -628,7 +666,10 @@ fn refresh_work() {
 
 fn set_work(work: Work) {
     match with_engine(|e| e.set_work(work)) {
-        Some(Ok(())) => DIRTY.store(true, Ordering::SeqCst),
+        Some(Ok(())) => {
+            DIRTY.store(true, Ordering::SeqCst);
+            wake();
+        }
         Some(Err(e)) => log(&format!("work refused: {e}")),
         None => {}
     }
@@ -694,6 +735,7 @@ fn deliver<R>(buf: &[u8], original: &mut impl FnMut(Option<&[u8]>) -> R) -> R {
             return original(None);
         }
     };
+    let focus_before = with_engine(|e| e.own_focus()).flatten();
     let verdict = with_engine(|e| e.event(buf));
     // A long press may have opened a menu: its rows go on it.
     if with_engine(|e| menus::opened(e)).unwrap_or(false) {
@@ -703,8 +745,13 @@ fn deliver<R>(buf: &[u8], original: &mut impl FnMut(Option<&[u8]>) -> R) -> R {
         Some(Ok(Verdict::Consume(_))) => {
             CONSUMED.fetch_add(1, Ordering::Relaxed);
             // A panic can't unwind into the host's frame.
-            match std::panic::catch_unwind(deliver_presses).ok().flatten() {
-                // A menu's row closes the menu.
+            let instead = std::panic::catch_unwind(deliver_presses)
+                .ok()
+                .flatten()
+                .or_else(|| with_engine(|e| picker_focus(e, focus_before)).flatten());
+            match instead {
+                // A menu's row closes the menu, and a field in a picker tab
+                // focuses the picker's search.
                 Some(instead) => original(Some(&instead)),
                 // Success, and the guest never saw the event.
                 None => original(None),
@@ -784,11 +831,12 @@ fn deliver_presses() -> Option<Vec<u8>> {
         let answered = runtime::handles(&typed.press) && runtime::text(&typed);
         let flushed = flush_pending();
         log(&format!(
-            "text {}/{}/{}: {} chars, answered={answered} flushed={flushed} bytes",
+            "text {}/{}/{}: {} chars, submit={} answered={answered} flushed={flushed} bytes",
             typed.press.plugin,
             typed.press.surface,
             typed.press.element,
-            typed.text.chars().count()
+            typed.text.chars().count(),
+            typed.submit,
         ));
     }
     let presses = with_engine(Engine::take_presses).unwrap_or_default();
@@ -839,6 +887,47 @@ fn deliver_presses() -> Option<Vec<u8>> {
         ));
     }
     instead
+}
+
+/// The guest raises its emoji picker over the keyboard while the picker's
+/// own search field has the focus. While a field in a plugin's picker tab
+/// has it, the guest receives that field's `focus` and `blur` as its search
+/// field's, so the picker rises and falls for the plugin's field too. The
+/// event for the guest, when the field with the focus changed from `before`.
+fn picker_focus(e: &Engine, before: Option<rekindle_wire::NodeId>) -> Option<Vec<u8>> {
+    use rekindle_wire::event::names::{BLUR, FOCUS};
+    let after = e.own_focus();
+    if after == before {
+        return None;
+    }
+    let map = wire_map()?.picker()?;
+    let in_picker = |n: rekindle_wire::NodeId| {
+        e.work()
+            .mounts
+            .iter()
+            .any(|m| m.under == map.content && m.nodes.iter().any(|x| x.id == n))
+    };
+    let name = match (before, after) {
+        (_, Some(n)) if in_picker(n) => FOCUS,
+        (Some(n), _) if in_picker(n) => BLUR,
+        _ => return None,
+    };
+    let search = e.find(&rekindle_wire_inject::Selector::All(vec![
+        rekindle_wire_inject::Selector::Kind(rekindle_wire::ElementKind::INPUT),
+        map.content.within(),
+    ]))?;
+    log(&format!(
+        "picker: the guest's search #{search} receives {}",
+        if name == FOCUS { "focus" } else { "blur" }
+    ));
+    Some(
+        rekindle_wire::event::Event {
+            node: search,
+            name,
+            value: rekindle_wire::Value::Null,
+        }
+        .to_bytes(),
+    )
 }
 
 /// The `dismiss` the guest receives on the menu's sheet, in place of the
@@ -1022,6 +1111,7 @@ fn poll_test_press() {
             rekindle_wire::event::ops::BACK,
         ]);
         *lock_press() = Some(back);
+        wake();
         return;
     }
     // `@type <label>\t<text>` types in a field, `@submit <label>` submits
@@ -1077,6 +1167,7 @@ fn poll_test_press() {
     };
     log(&format!("test press {verb} {element} on node {node:#x}"));
     *lock_press() = Some(event.to_bytes());
+    wake();
 }
 
 fn lock_press() -> std::sync::MutexGuard<'static, Option<Vec<u8>>> {
