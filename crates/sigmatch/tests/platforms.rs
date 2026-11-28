@@ -82,11 +82,7 @@ fn linux_arm64() {
         Format::Elf,
         Machine::Aarch64,
     );
-    check(
-        "REKINDLE_ZED_LINUX_ARM64",
-        Format::Elf,
-        Machine::Aarch64,
-    );
+    check("REKINDLE_ZED_LINUX_ARM64", Format::Elf, Machine::Aarch64);
 }
 
 #[test]
@@ -96,11 +92,7 @@ fn macos_arm64() {
         Format::MachO,
         Machine::Aarch64,
     );
-    check(
-        "REKINDLE_ZED_MACOS_ARM64",
-        Format::MachO,
-        Machine::Aarch64,
-    );
+    check("REKINDLE_ZED_MACOS_ARM64", Format::MachO, Machine::Aarch64);
 }
 
 #[test]

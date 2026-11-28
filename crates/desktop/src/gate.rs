@@ -66,7 +66,9 @@ fn connection_check(code: &[u8]) -> bool {
                 && mod_ == 1
                 && rm != 4
                 && code.get(imm) == Some(&0x03)
-                && code.get(imm + 1).is_some_and(|&b| (0x70..=0x7f).contains(&b))
+                && code
+                    .get(imm + 1)
+                    .is_some_and(|&b| (0x70..=0x7f).contains(&b))
             {
                 return true;
             }

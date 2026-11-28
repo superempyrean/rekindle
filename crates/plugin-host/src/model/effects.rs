@@ -438,7 +438,10 @@ mod tests {
         };
         assert_eq!(*source, ShaderSource::Wgsl("assets/aurora.wgsl".into()));
         assert_eq!(*place, ShaderPlace::Behind);
-        assert!(matches!(**fallback, Effect::GradientOverlay { radial: true, .. }));
+        assert!(matches!(
+            **fallback,
+            Effect::GradientOverlay { radial: true, .. }
+        ));
         assert!(fallback.is_builtin());
     }
 
@@ -488,20 +491,18 @@ mod tests {
         assert!(
             err(r#"[{"kind": "shader", "wgsl": "x", "builtin": "y",
                      "fallback": {"kind": "grain", "amount": 0.1}}]"#)
-                .contains("not both")
+            .contains("not both")
         );
         assert!(
-            err(
-                r#"[{"kind": "shader", "wgsl": "x",
+            err(r#"[{"kind": "shader", "wgsl": "x",
                      "fallback": {"kind": "shader", "wgsl": "y",
-                                  "fallback": {"kind": "grain", "amount": 0.1}}}]"#
-            )
+                                  "fallback": {"kind": "grain", "amount": 0.1}}}]"#)
             .contains("can't be another shader")
         );
         assert!(
             err(r#"[{"kind": "shader", "wgsl": "x", "place": "sideways",
                      "fallback": {"kind": "grain", "amount": 0.1}}]"#)
-                .contains("isn't behind, over or filter")
+            .contains("isn't behind, over or filter")
         );
     }
 
