@@ -47,6 +47,9 @@ use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
 /// What a platform reports of the client build (`Options::health`).
 pub use rekindle_plugin_host::health;
+/// Plugins' keybinds and channel-header buttons, for a platform that
+/// offers them.
+pub use rekindle_extension::{keybinds, toolbar};
 
 /// Plugins' `ui-tree` roots, for a platform that draws them itself: the
 /// shared model ([`trees`](rekindle_extension::trees)) and the types of a

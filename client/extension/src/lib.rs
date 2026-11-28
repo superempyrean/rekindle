@@ -19,12 +19,14 @@ macro_rules! say {
 
 mod backend;
 mod convert;
+pub mod keybinds;
 mod overlay;
 mod picker;
 mod rekindle;
 pub mod self_update;
 pub mod slash;
 pub mod theme;
+pub mod toolbar;
 pub mod trees;
 pub mod tweaks;
 
@@ -33,8 +35,8 @@ use std::sync::{Arc, Mutex};
 
 use rekindle_plugin_host::api::{ChannelRef, GuildRef, MessageRef, Target, UserRef};
 use rekindle_plugin_host::model::{
-    Color, SLOT_CHANNEL_MENU, SLOT_CHAT_BAR_BUTTON, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
-    SLOT_USER_MENU, UiEvent, UiValue,
+    Color, SLOT_CHANNEL_MENU, SLOT_CHANNEL_TOOLBAR, SLOT_CHAT_BAR_BUTTON, SLOT_GUILD_MENU,
+    SLOT_MESSAGE_MENU, SLOT_USER_MENU, UiEvent, UiValue,
 };
 use rekindle_ui_hook::registry::RegistryLayout;
 use rekindle_ui_hook::{
@@ -284,9 +286,14 @@ impl Driver {
                         .slot_click(&plugin, SLOT_CHAT_BAR_BUTTON, &item, Target::None);
                 }
                 Click::Slot { plugin, slot, item } => {
-                    self.rekindle
-                        .slot_click(&plugin, &slot, &item, Target::None);
+                    let target = if slot == SLOT_CHANNEL_TOOLBAR {
+                        selected_channel()
+                    } else {
+                        Target::None
+                    };
+                    self.rekindle.slot_click(&plugin, &slot, &item, target);
                 }
+                Click::Keybind { plugin, id } => self.rekindle.keybind(&plugin, &id),
                 Click::Modal { plugin } => self.rekindle.close_modal(&plugin),
                 Click::Profile { user } => self.rekindle.open_profile(&UserRef {
                     id: user,
@@ -729,6 +736,19 @@ impl Driver {
             })
             .collect()
     }
+}
+
+/// The channel open, as a channel toolbar button's target.
+fn selected_channel() -> Target {
+    let cache = backend::cache();
+    let id = match &cache {
+        Some(c) => c.selection().and_then(|(_, c)| c),
+        None => backend::live_selection().and_then(|s| s.channel),
+    };
+    let Some(id) = id else {
+        return Target::None;
+    };
+    menu_target(MenuTargetRef::Channel { id }).1
 }
 
 /// The slot and target a context-menu click goes to. With the client's

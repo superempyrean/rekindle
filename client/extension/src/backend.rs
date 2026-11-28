@@ -17,7 +17,7 @@ use rekindle_plugin_host::backend::cache::CacheStore;
 use rekindle_plugin_host::backend::{ClientBackend, lowered};
 use rekindle_plugin_host::model::{
     Action, ActionError, Element, Icon, OverlaySprite, Panel, Platform, SLOT_CHANNEL_MENU,
-    SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
+    SLOT_CHANNEL_TOOLBAR, SLOT_CHAT_BAR_BUTTON, SLOT_EXPRESSION_PICKER_TAB, SLOT_GUILD_MENU, SLOT_MESSAGE_MENU,
     SLOT_PROFILE_SECTION, SLOT_USER_AREA_BUTTON, SLOT_USER_MENU, SlotError, SlotItem, StyleRule,
     SurfaceStyle, ThemeValue, Tint, ToastKind, TreeRoot, Tweak, TweakError, UiError, UiOp,
 };
@@ -290,7 +290,7 @@ pub fn read_selection(read: fn() -> LiveSelection) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
 }
 
-fn live_selection() -> Option<LiveSelection> {
+pub(crate) fn live_selection() -> Option<LiveSelection> {
     let read = (*SELECTION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner))?;
@@ -736,6 +736,9 @@ impl ClientBackend for DetourBackend {
         if self.shared.picker_tabs.lock().unwrap().is_some() {
             slots.push(SLOT_EXPRESSION_PICKER_TAB.to_string());
         }
+        if crate::toolbar::offered() {
+            slots.push(SLOT_CHANNEL_TOOLBAR.to_string());
+        }
         slots
     }
 
@@ -766,6 +769,33 @@ impl ClientBackend for DetourBackend {
             ) if user_area_drawn() => {
                 self.add_button(plugin, slot, &id, icon, &tooltip, active);
                 Ok(())
+            }
+            (
+                SLOT_CHANNEL_TOOLBAR,
+                SlotItem::IconButton {
+                    id,
+                    icon,
+                    tooltip,
+                    active,
+                    ..
+                },
+            ) => {
+                let icon = serde_json::to_value(icon)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from))
+                    .unwrap_or_default();
+                let put = crate::toolbar::put(crate::toolbar::ToolbarButton {
+                    plugin: plugin.to_string(),
+                    id,
+                    icon,
+                    tooltip,
+                    active,
+                });
+                if put {
+                    Ok(())
+                } else {
+                    Err(SlotError::Unavailable)
+                }
             }
             (SLOT_PROFILE_SECTION, SlotItem::ListItem { .. }) if !self.profiles_available => {
                 Err(SlotError::Unavailable)
@@ -815,6 +845,7 @@ impl ClientBackend for DetourBackend {
             }
             (
                 SLOT_CHAT_BAR_BUTTON
+                | SLOT_CHANNEL_TOOLBAR
                 | SLOT_PROFILE_SECTION
                 | SLOT_MESSAGE_MENU
                 | SLOT_USER_MENU
@@ -829,6 +860,10 @@ impl ClientBackend for DetourBackend {
 
     fn remove_slot_item(&mut self, plugin: &str, slot: &str, id: &str) {
         crate::trees::remove_item(plugin, slot, id);
+        if slot == SLOT_CHANNEL_TOOLBAR {
+            crate::toolbar::remove(plugin, id);
+            return;
+        }
         if slot == SLOT_EXPRESSION_PICKER_TAB {
             if let Some(tabs) = self.shared.picker_tabs.lock().unwrap().as_mut() {
                 tabs.retain(|t| !(t.plugin == plugin && t.id == id));
@@ -1060,6 +1095,24 @@ impl ClientBackend for DetourBackend {
                 rekindle_ui_hook::decor::put_ghost(plugin, channel, id, None);
                 Ok(())
             }
+            UiOp::SetActive { slot, id, active } if slot == SLOT_CHANNEL_TOOLBAR => {
+                if crate::toolbar::set_active(plugin, &id, active) {
+                    Ok(())
+                } else {
+                    Err(UiError::NotFound)
+                }
+            }
+            UiOp::RegisterKeybind { id, label, default } => {
+                if crate::keybinds::register(plugin, &id, &label, default.as_deref()) {
+                    Ok(())
+                } else {
+                    Err(UiError::Unavailable)
+                }
+            }
+            UiOp::UnregisterKeybind { id } => {
+                crate::keybinds::unregister(plugin, &id);
+                Ok(())
+            }
             UiOp::SetActive { slot, id, active } => {
                 let key = key(plugin, &id);
                 let mut buttons = self.shared.buttons.lock().unwrap();
@@ -1100,6 +1153,8 @@ impl ClientBackend for DetourBackend {
 
     fn plugin_unloaded(&mut self, plugin: &str) {
         crate::trees::unloaded(plugin);
+        crate::keybinds::plugin_unloaded(plugin);
+        crate::toolbar::plugin_unloaded(plugin);
         rekindle_ui_hook::decor::plugin_unloaded(plugin);
         self.shared.surfaces.lock().unwrap().plugin_unloaded(plugin);
         self.shared.elements.lock().unwrap().plugin_unloaded(plugin);

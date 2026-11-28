@@ -334,6 +334,9 @@ impl Rekindle {
     /// Take the work that finished off this thread: the file picker's
     /// choice, a store download, an update check.
     pub fn poll(&mut self) {
+        for (plugin, message) in crate::keybinds::take_reports() {
+            self.host_log(&plugin, LogLevel::Warn, &message);
+        }
         self.runtime.follow_client_mode();
         if self.waiting.is_none() {
             self.watch_themes();
@@ -877,6 +880,17 @@ impl Rekindle {
                 plugin,
                 LogLevel::Warn,
                 &format!("slot click `{item}` dropped: {e:#}"),
+            );
+        }
+        self.check_faults();
+    }
+
+    pub(crate) fn keybind(&mut self, plugin: &str, id: &str) {
+        if let Err(e) = self.runtime.keybind(plugin, id) {
+            self.host_log(
+                plugin,
+                LogLevel::Warn,
+                &format!("keybind `{id}` dropped: {e:#}"),
             );
         }
         self.check_faults();

@@ -99,6 +99,8 @@ pub enum Click {
         slot: String,
         item: String,
     },
+    /// A plugin's keybind was pressed while the client window had focus.
+    Keybind { plugin: String, id: String },
     /// A modal was dismissed.
     Modal { plugin: String },
     /// A profile popout opened.

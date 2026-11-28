@@ -17,13 +17,23 @@ use rekindle_plugin_host::model::{Tweak, TweakError, TweakKind};
 /// Don't send typing indicators.
 pub const SILENT_TYPING: &str = "silent-typing";
 
+/// Keep the user in a call the client would leave for being idle.
+pub const DISABLE_CALL_IDLE: &str = "disable-call-idle";
+
 /// The tweaks a host can implement: id, label, description. Each is a
 /// toggle.
-const KNOWN: &[(&str, &str, &str)] = &[(
-    SILENT_TYPING,
-    "Silent typing",
-    "Don't send typing indicators.",
-)];
+const KNOWN: &[(&str, &str, &str)] = &[
+    (
+        SILENT_TYPING,
+        "Silent typing",
+        "Don't send typing indicators.",
+    ),
+    (
+        DISABLE_CALL_IDLE,
+        "Stay in calls",
+        "Don't leave calls when idle.",
+    ),
+];
 
 #[derive(Default)]
 struct State {
