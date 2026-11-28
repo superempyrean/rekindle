@@ -70,7 +70,9 @@ use crate::manifest::{self, Manifest, UpdateSource};
 use crate::model::assets::{
     Asset, AssetKind, BackgroundImage, Fit, ThemeAssets, Under, asset_support,
 };
+use crate::model::effects::{self, Effect};
 use crate::model::style::{self, Mode, StyleRule, Support};
+use crate::model::window::{self, Window};
 use crate::model::{Color, SURFACES, SurfaceStyle, ThemeValue, Tint, UiError, UiOp};
 use crate::settings::{self, SettingSpec};
 use crate::tokens::{self, ThemeError, TokenInfo, TokenKind};
@@ -80,7 +82,7 @@ use crate::tokens::{self, ThemeError, TokenInfo, TokenKind};
 pub const FORMAT: u32 = 2;
 /// Top-level keys of format 2 that later versions of rekindle draw. A theme
 /// that sets one loads with a warning.
-const LATER: &[&str] = &["emoji", "effects", "requires", "platform"];
+const LATER: &[&str] = &["emoji", "requires", "platform"];
 /// The quick theme's id: the CSS the user writes on rekindle's Themes page,
 /// shown over every other theme.
 pub const QUICK_ID: &str = "local.quick-theme";
@@ -175,6 +177,11 @@ pub struct Layer {
     pub assets: Arc<BTreeMap<String, Asset>>,
     /// Every corner radius the client draws, times this (0-2.5).
     pub radius_scale: Option<f32>,
+    /// Full-window effects drawn over the client's frame. `Some` replaces a
+    /// lower layer's list, so a variant clears it with `[]`.
+    pub effects: Option<Vec<Effect>>,
+    /// The desktop window's OS backdrop.
+    pub window: Option<Window>,
 }
 
 /// A theme's background image, as the theme names it.
@@ -249,6 +256,12 @@ impl Layer {
         out.when.extend(over.when.iter().cloned());
         if over.radius_scale.is_some() {
             out.radius_scale = over.radius_scale;
+        }
+        if over.effects.is_some() {
+            out.effects.clone_from(&over.effects);
+        }
+        if over.window.is_some() {
+            out.window = over.window;
         }
         if !over.assets.is_empty() {
             out.assets = over.assets.clone();
@@ -411,6 +424,10 @@ struct RawValues {
     when: Vec<RawWhen>,
     #[serde(default)]
     radius_scale: Option<f32>,
+    #[serde(default)]
+    effects: Option<Json>,
+    #[serde(default)]
+    window: Option<Json>,
 }
 
 /// A present key as `Some`, `null` included.
@@ -776,10 +793,12 @@ fn values(
         || raw.background.is_some()
         || !raw.icons.is_empty()
         || !raw.sounds.is_empty()
-        || !raw.when.is_empty();
+        || !raw.when.is_empty()
+        || raw.effects.is_some()
+        || raw.window.is_some();
     if later && !v2 {
         bail!(
-            "{at}fonts, background, icons, sounds and when: write `\"rekindle-theme\": 2` to use them"
+            "{at}fonts, background, icons, sounds, when, effects and window: write `\"rekindle-theme\": 2` to use them"
         );
     }
     let mut out = layer(
@@ -899,6 +918,12 @@ fn values(
             bail!("{at}radius-scale must be between 0 and 2.5, not {x}");
         }
         out.radius_scale = Some(x);
+    }
+    if let Some(e) = &raw.effects {
+        out.effects = Some(effects::parse_effects(at, e, warnings).map_err(|e| anyhow!(e))?);
+    }
+    if let Some(w) = &raw.window {
+        out.window = Some(window::parse_window(at, w).map_err(|e| anyhow!(e))?);
     }
     for (name, path) in &raw.icons {
         out.icons
@@ -1679,8 +1704,8 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(t.base.styles.len(), 1);
-        // Effects and the variant's emoji are for later versions.
-        assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
+        // The variant's emoji is for a later version.
+        assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
         assert_eq!(t.resolved(None).styles.len(), 2);
         // Format 1 has none of it.
         assert!(err(r#", "styles": []"#).contains("\"rekindle-theme\": 2"));
@@ -1688,6 +1713,31 @@ mod tests {
         assert!(
             format!("{:#}", parse(&file2(r#", "fontz": {}"#)).unwrap_err())
                 .contains("unknown field `fontz`")
+        );
+    }
+
+    #[test]
+    fn format_2_reads_effects_and_a_window_backdrop() {
+        let t = parse(&file2(
+            r##", "effects": [{"kind": "grain", "amount": 0.03}, {"kind": "vignette", "amount": 0.4}],
+                 "window": {"backdrop": "mica"},
+                 "variants": [{"name": "plain", "effects": [], "window": {"backdrop": "none"}}]"##,
+        ))
+        .unwrap();
+        let base = t.base.effects.as_deref().unwrap();
+        assert_eq!(base.len(), 2);
+        assert_eq!(t.base.window.unwrap().backdrop, window::Backdrop::Mica);
+        // A variant's `[]` clears the effects and its `none` turns the
+        // backdrop off.
+        let plain = t.base.with(&t.variants[0].layer);
+        assert!(plain.effects.unwrap().is_empty());
+        assert_eq!(plain.window.unwrap().backdrop, window::Backdrop::None);
+        assert!(
+            format!(
+                "{:#}",
+                parse(&file2(r#", "window": {"backdrop": "glass"}"#)).unwrap_err()
+            )
+            .contains("isn't a backdrop")
         );
     }
 

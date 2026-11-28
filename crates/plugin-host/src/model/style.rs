@@ -152,6 +152,11 @@ pub struct StyleProps {
     /// The colour of the surface's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
+    /// The radius, in logical pixels, of the blur over what is behind the
+    /// surface. The surface's own fill draws over the blur, so a
+    /// translucent `background` lets it show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_blur: Option<f32>,
 }
 
 impl StyleProps {
@@ -183,6 +188,9 @@ impl StyleProps {
         if self.color.is_some() {
             out.push(Property::Color);
         }
+        if self.backdrop_blur.is_some() {
+            out.push(Property::BackdropBlur);
+        }
         out
     }
 
@@ -195,6 +203,7 @@ impl StyleProps {
             Property::Opacity => self.opacity = None,
             Property::Hidden => self.hidden = false,
             Property::Color => self.color = None,
+            Property::BackdropBlur => self.backdrop_blur = None,
         }
     }
 
@@ -208,6 +217,7 @@ impl StyleProps {
             Property::Opacity => self.opacity = other.opacity,
             Property::Hidden => self.hidden = other.hidden,
             Property::Color => self.color = other.color,
+            Property::BackdropBlur => self.backdrop_blur = other.backdrop_blur,
         }
     }
 }
@@ -233,10 +243,11 @@ pub enum Property {
     Opacity,
     Hidden,
     Color,
+    BackdropBlur,
 }
 
 impl Property {
-    pub const ALL: [Property; 7] = [
+    pub const ALL: [Property; 8] = [
         Property::Background,
         Property::Border,
         Property::Radius,
@@ -244,6 +255,7 @@ impl Property {
         Property::Opacity,
         Property::Hidden,
         Property::Color,
+        Property::BackdropBlur,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -255,6 +267,7 @@ impl Property {
             Property::Opacity => "opacity",
             Property::Hidden => "hidden",
             Property::Color => "color",
+            Property::BackdropBlur => "backdrop-blur",
         }
     }
 }
@@ -331,12 +344,18 @@ pub struct PropertySupport {
 /// What `platform` draws of `property`, and what it draws instead.
 pub fn property_support(platform: Option<Platform>, property: Property) -> (Support, &'static str) {
     use Platform::{Android, Desktop, Ios};
-    use Property::{Color, Hidden, Shadow};
+    use Property::{BackdropBlur, Color, Hidden, Shadow};
     use Support::{Approximate, Full};
     let Some(platform) = platform else {
         return (Support::None, "This client draws no style rules.");
     };
     match (platform, property) {
+        // The phones draw `backdropBlur` only for sheets and overlays; on
+        // another surface the blur becomes a denser translucent fill.
+        (Android | Ios, BackdropBlur) => (
+            Approximate,
+            "Backdrop blur is drawn as a denser translucent fill on this device.",
+        ),
         // Text the client lays out with its HTML renderer, such as a
         // message's time, takes its colour from the client's style sheet.
         (Desktop, Color) => (
@@ -542,7 +561,7 @@ pub fn parse_rules(
 }
 
 /// Properties of later format versions, skipped with a warning.
-const LATER: &[&str] = &["backdrop-blur", "transition", "keyframes", "font", "text"];
+const LATER: &[&str] = &["transition", "keyframes", "font", "text"];
 
 fn props(
     at: &str,
@@ -582,6 +601,7 @@ fn props(
                 });
             }
             "opacity" => p.opacity = Some(number(&here, Some(v), 0.0, 1.0)?),
+            "backdrop-blur" => p.backdrop_blur = Some(number(&here, Some(v), 0.0, 64.0)?),
             "hidden" => {
                 p.hidden = v
                     .as_bool()
@@ -693,12 +713,30 @@ mod tests {
         );
         let (r, w) = rules(
             r#"[{"select": "sidebar-of-doom", "hidden": true},
-                 {"select": "channel-list", "backdrop-blur": 18, "radius": 4}]"#,
+                 {"select": "channel-list", "transition": {"properties": ["background"]}, "radius": 4}]"#,
         );
         let r = r.unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert!(w[1].contains("backdrop-blur"));
+        assert!(w[1].contains("transition"));
+        assert!(err(r#"[{"select": "channel-list", "backdrop-blur": 80}]"#).contains("between 0"));
+    }
+
+    #[test]
+    fn backdrop_blur_is_a_property() {
+        let (r, w) = rules(r#"[{"select": "channel-list", "backdrop-blur": 18}]"#);
+        let r = r.unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(r[0].props.backdrop_blur, Some(18.0));
+        assert_eq!(r[0].props.properties(), [Property::BackdropBlur]);
+        // Desktop draws it; the phones approximate it with a denser fill.
+        let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
+        assert_eq!(desktop[0].props.backdrop_blur, Some(18.0));
+        assert!(notes.is_empty(), "{notes:?}");
+        let (android, notes) = for_platform(Some(Platform::Android), &r);
+        // Approximate properties are kept for the backend; a note explains.
+        assert_eq!(android[0].props.backdrop_blur, Some(18.0));
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]
@@ -733,7 +771,7 @@ mod tests {
     #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 16);
+        assert_eq!(t.len(), 17);
         let shadow = t.iter().find(|s| s.property == "shadow").unwrap();
         assert_eq!(shadow.level, Support::Approximate);
         assert!(!shadow.fallback.is_empty());

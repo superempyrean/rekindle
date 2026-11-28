@@ -3,7 +3,7 @@
   "id": "dev.rekindle.nebula",
   "name": "Nebula",
   "version": "1.0.0",
-  "description": "Purple glass: gradient side bars with rounded corners, borders and shadows, a lighter title bar no Nitro upsells and a star for the settings cog. Dark and light.",
+  "description": "Purple glass: gradient side bars with rounded corners, borders and shadows over a Mica window, a blur behind the channel list, a grain and starlight wash over the whole window, no Nitro upsells and a star for the settings cog. Dark and light.",
   "authors": ["rekindle"],
   "assets": {
     "icons/star.svg": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xMiAybDIuOSA2LjYgNy4xLjYtNS40IDQuNyAxLjYgNy02LjItMy43LTYuMiAzLjcgMS42LTdMMiA5LjJsNy4xLS42eiIvPjwvc3ZnPg=="
@@ -50,10 +50,11 @@
     },
     {
       "select": "channel-list",
-      "background": { "linear": 180, "stops": ["#161127f2", "#21184ae6"] },
+      "background": { "linear": 180, "stops": ["#161127d9", "#21184acc"] },
       "border": { "width": 1, "color": "#8a6dff66" },
       "radius": 14,
       "shadow": [0, 6, 28, 0, "#000000aa"],
+      "backdrop-blur": 18,
       "fallback": { "border": { "width": 2, "color": "#00000088" } }
     },
     {
@@ -73,5 +74,15 @@
     { "select": "message.author", "color": "#e9e2ff" },
     { "select": "nitro-upsell", "hidden": true },
     { "select": "chat.gift-button", "hidden": true }
-  ]
+  ],
+  "effects": [
+    { "kind": "grain", "amount": 0.03 },
+    {
+      "kind": "gradient-overlay",
+      "radial": true,
+      "stops": ["#8a6dff26", "#00000000"],
+      "blend": "screen"
+    }
+  ],
+  "window": { "backdrop": "mica" }
 }

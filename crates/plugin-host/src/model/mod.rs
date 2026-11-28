@@ -8,6 +8,7 @@ mod actions;
 pub mod assets;
 mod color;
 pub mod components;
+pub mod effects;
 mod elements;
 mod named;
 mod raw;
@@ -16,9 +17,11 @@ mod slots;
 pub mod style;
 mod tree;
 mod ui;
+pub mod window;
 
 pub use actions::*;
 pub use color::*;
+pub use effects::Effect;
 pub use elements::*;
 pub use named::*;
 pub use raw::*;
@@ -27,6 +30,7 @@ pub use slots::*;
 pub use style::{Platform, StyleRule};
 pub use tree::*;
 pub use ui::*;
+pub use window::Window;
 
 use serde::{Deserialize, Serialize};
 

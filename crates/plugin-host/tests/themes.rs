@@ -453,8 +453,8 @@ fn a_first_party_theme_updates_through_the_release_channel() {
     assert_eq!(value(&b, "text-muted"), default_muted);
 }
 
-/// The format 2 example: style rules with all six properties on several
-/// surfaces, a palette, and light values.
+/// The format 2 example: style rules using every style property on several
+/// surfaces, a palette, light values, effects and a window backdrop.
 #[test]
 fn nebula_uses_every_style_property() {
     use rekindle_plugin_host::model::style::{Mode, Property};

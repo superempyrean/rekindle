@@ -105,6 +105,9 @@ fn css_props(p: &StyleProps) -> Vec<String> {
     if let Some(c) = p.color {
         out.push(format!("color: {}", c.to_hex()));
     }
+    if let Some(r) = p.backdrop_blur {
+        out.push(format!("backdrop-filter: blur({r}px)"));
+    }
     if p.hidden {
         out.push("display: none".into());
     }
