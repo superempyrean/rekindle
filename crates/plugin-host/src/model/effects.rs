@@ -301,52 +301,7 @@ fn effect(
                 blend,
             }))
         }
-        "shader" => {
-            reject_extra(at, obj, &["kind", "wgsl", "builtin", "place", "fallback"])?;
-            let source = match (obj.get("wgsl"), obj.get("builtin")) {
-                (Some(_), Some(_)) => {
-                    return Err(format!("{at}: set `wgsl` or `builtin`, not both"));
-                }
-                (Some(w), None) => ShaderSource::Wgsl(
-                    w.as_str()
-                        .ok_or_else(|| format!("{at}.wgsl must be WGSL source or an asset path"))?
-                        .to_string(),
-                ),
-                (None, Some(b)) => ShaderSource::Builtin(
-                    b.as_str()
-                        .ok_or_else(|| format!("{at}.builtin must be a built-in shader's name"))?
-                        .to_string(),
-                ),
-                (None, None) => {
-                    return Err(format!("{at} has no `wgsl` or `builtin`"));
-                }
-            };
-            let place = match obj.get("place") {
-                None => ShaderPlace::Behind,
-                Some(v) => {
-                    let s = v
-                        .as_str()
-                        .ok_or_else(|| format!("{at}.place must be behind, over or filter"))?;
-                    ShaderPlace::parse(s)
-                        .ok_or_else(|| format!("{at}.place: `{s}` isn't behind, over or filter"))?
-                }
-            };
-            // The fallback is required and must be a built-in effect, so a
-            // platform that can't run the shader always has one to draw.
-            let fallback = obj
-                .get("fallback")
-                .ok_or_else(|| format!("{at} has no `fallback` (a built-in effect)"))?;
-            let fallback = effect(&format!("{at}.fallback"), fallback, warnings)?
-                .ok_or_else(|| format!("{at}.fallback isn't an effect this rekindle knows"))?;
-            if !fallback.is_builtin() {
-                return Err(format!("{at}.fallback can't be another shader"));
-            }
-            Ok(Some(Effect::Shader {
-                source,
-                place,
-                fallback: Box::new(fallback),
-            }))
-        }
+        "shader" => shader(at, obj, warnings).map(Some),
         other => {
             warnings.push(format!(
                 "{at}: rekindle has no effect `{other}`; it is skipped"
@@ -354,6 +309,55 @@ fn effect(
             Ok(None)
         }
     }
+}
+
+/// One `shader` effect: its WGSL or built-in name, where it draws, and its
+/// required built-in `fallback`.
+fn shader(
+    at: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Result<Effect, String> {
+    reject_extra(at, obj, &["kind", "wgsl", "builtin", "place", "fallback"])?;
+    let source = match (obj.get("wgsl"), obj.get("builtin")) {
+        (Some(_), Some(_)) => return Err(format!("{at}: set `wgsl` or `builtin`, not both")),
+        (Some(w), None) => ShaderSource::Wgsl(
+            w.as_str()
+                .ok_or_else(|| format!("{at}.wgsl must be WGSL source or an asset path"))?
+                .to_string(),
+        ),
+        (None, Some(b)) => ShaderSource::Builtin(
+            b.as_str()
+                .ok_or_else(|| format!("{at}.builtin must be a built-in shader's name"))?
+                .to_string(),
+        ),
+        (None, None) => return Err(format!("{at} has no `wgsl` or `builtin`")),
+    };
+    let place = match obj.get("place") {
+        None => ShaderPlace::Behind,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| format!("{at}.place must be behind, over or filter"))?;
+            ShaderPlace::parse(s)
+                .ok_or_else(|| format!("{at}.place: `{s}` isn't behind, over or filter"))?
+        }
+    };
+    // The fallback is required and must be a built-in effect, so a platform
+    // that can't run the shader always has one to draw.
+    let fallback = obj
+        .get("fallback")
+        .ok_or_else(|| format!("{at} has no `fallback` (a built-in effect)"))?;
+    let fallback = effect(&format!("{at}.fallback"), fallback, warnings)?
+        .ok_or_else(|| format!("{at}.fallback isn't an effect this rekindle knows"))?;
+    if !fallback.is_builtin() {
+        return Err(format!("{at}.fallback can't be another shader"));
+    }
+    Ok(Effect::Shader {
+        source,
+        place,
+        fallback: Box::new(fallback),
+    })
 }
 
 fn reject_extra(
