@@ -1,0 +1,21 @@
+[package]
+name = "stay-in-calls"
+version = "0.1.0"
+edition = "2024"
+description = "Stay in a call the client would leave for being idle (host tweak)."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.stay-in-calls"
+name = "Stay In Calls"
+capabilities = ["tweaks"]
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true

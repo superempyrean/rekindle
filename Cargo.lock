@@ -1630,6 +1630,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "in-window-notifications"
+version = "0.1.0"
+dependencies = [
+ "rekindle-sdk",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3417,6 +3424,13 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "stay-in-calls"
+version = "0.1.0"
+dependencies = [
+ "rekindle-sdk",
+]
 
 [[package]]
 name = "strsim"

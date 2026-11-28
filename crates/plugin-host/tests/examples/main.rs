@@ -27,6 +27,7 @@ mod read_all;
 mod silent_typing;
 mod split_long_messages;
 mod staff_tag;
+mod stay_in_calls;
 mod text_replace;
 mod typing_indicator;
 mod typography;
