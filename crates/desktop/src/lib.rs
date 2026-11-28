@@ -12,6 +12,7 @@
 
 pub mod activity;
 pub mod components;
+pub mod controls;
 pub mod cursor;
 pub mod debug;
 pub mod div;
