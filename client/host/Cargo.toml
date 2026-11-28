@@ -52,5 +52,9 @@ sha2 = { workspace = true }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+# The ui-tree conformance suite the phones' drawing is checked against.
+rekindle-conformance = { workspace = true }
+
 [lints]
 workspace = true

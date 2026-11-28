@@ -59,6 +59,7 @@ rekindle-anchor = { path = "../crates/anchor" }
 rekindle-hook = { path = "../crates/hook" }
 rekindle-install = { path = "../crates/install" }
 rekindle-plugin-host = { path = "../crates/plugin-host" }
+rekindle-conformance = { path = "../crates/conformance" }
 rekindle-release = { path = "../crates/release" }
 rekindle-sigmatch = { path = "../crates/sigmatch" }
 rekindle-wire = { path = "../crates/wire" }

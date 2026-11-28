@@ -154,7 +154,7 @@ pub struct Drawn {
 
 /// Something the user did to a drawn tree.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Input {
+pub enum Input {
     Event {
         plugin: String,
         node: NodeId,
@@ -207,7 +207,9 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-pub(crate) fn show(plugin: &str, root: &TreeRoot) {
+/// Keep `root` of `plugin`'s for the platform, as the backend does when the
+/// plugin opens it. A test draws roots this way without a plugin.
+pub fn show(plugin: &str, root: &TreeRoot) {
     let mut roots = lock(&ROOTS);
     let drawn = Drawn {
         plugin: plugin.to_string(),
@@ -316,6 +318,18 @@ pub fn closed(plugin: &str, surface: &str) {
         plugin: plugin.into(),
         surface: surface.into(),
     });
+}
+
+/// Take what was queued for `plugin` alone, as the runtime's tick would,
+/// for a test that drives a platform's drawing without a runtime.
+pub fn take(plugin: &str) -> Vec<Input> {
+    let mut queue = lock(&QUEUE);
+    let (mine, rest): (Vec<Input>, Vec<Input>) = queue.drain(..).partition(|i| match i {
+        Input::Event { plugin: p, .. } | Input::Closed { plugin: p, .. } => p == plugin,
+    });
+    *queue = rest;
+    drop(queue);
+    coalesce(&mine)
 }
 
 /// What was queued since the last call, with each run of one field's

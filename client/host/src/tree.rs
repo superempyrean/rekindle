@@ -263,6 +263,48 @@ pub(crate) fn action(element: &str) -> Option<(String, TreeNode, Action)> {
     Some((surface, node, action))
 }
 
+/// What an action is called in a test run's `@tree` press: `press`,
+/// `field`, `change`, `slide`, `cell`, `add`, `close` or `none`.
+pub(crate) fn action_name(a: &Action) -> &'static str {
+    match a {
+        Action::Press => "press",
+        Action::Field => "field",
+        Action::Change(_) => "change",
+        Action::Slide { .. } => "slide",
+        Action::Cell(_) => "cell",
+        Action::Add => "add",
+        Action::Close => "close",
+        Action::Nothing => "none",
+    }
+}
+
+/// Of `nodes`, the `index`th whose handler does `what` ([`action_name`])
+/// for the tree node `node`, in mount order, with its handler's element.
+/// A select's options, a table's cells and a colour picker's swatches are
+/// in their order. Nodes with the same element count once.
+pub(crate) fn tree_handler<'a>(
+    nodes: impl IntoIterator<Item = &'a MountNode>,
+    node: TreeNode,
+    what: &str,
+    index: usize,
+) -> Option<(&'a MountNode, String)> {
+    let mut seen: Vec<&str> = Vec::new();
+    nodes
+        .into_iter()
+        .filter_map(|n| match &n.on_press {
+            Some(Handler::Plugin { element, .. }) => {
+                let (_, of, a) = action(element)?;
+                if of != node || action_name(&a) != what || seen.contains(&element.as_str()) {
+                    return None;
+                }
+                seen.push(element);
+                Some((n, element.clone()))
+            }
+            _ => None,
+        })
+        .nth(index)
+}
+
 /// A slider's `value` from `min` in steps of `step`.
 fn snap(value: f64, min: f64, step: f64) -> f64 {
     if step > 0.0 {
@@ -2229,6 +2271,160 @@ mod tests {
 
     fn look() -> Look {
         crate::rows::test_look()
+    }
+
+    /// A conformance fixture node as the model holds it, its node ids in
+    /// creation order from `next`.
+    fn view_of(f: &rekindle_conformance::Node, next: &mut TreeNode) -> TreeView {
+        use rekindle_conformance::Prop;
+        let node = *next;
+        *next += 1;
+        let mut props: BTreeMap<String, PropValue> = f
+            .props
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    Prop::Flag(b) => PropValue::Flag(*b),
+                    Prop::Number(n) => PropValue::Number(*n),
+                    Prop::Text(t) => PropValue::Text(t.clone()),
+                    Prop::Texts(t) => PropValue::Texts(t.clone()),
+                    Prop::Color([r, g, b, a]) => {
+                        PropValue::Color(rekindle_plugin_host::model::Color {
+                            r: *r,
+                            g: *g,
+                            b: *b,
+                            a: *a,
+                        })
+                    }
+                };
+                (k.clone(), v)
+            })
+            .collect();
+        if !f.id.is_empty() {
+            props.insert("id".into(), PropValue::Text(f.id.clone()));
+        }
+        TreeView {
+            node,
+            component: f.component.clone(),
+            props,
+            text: f.text.clone(),
+            listens: f.listens.clone(),
+            writes: 0,
+            children: f.children.iter().map(|c| view_of(c, next)).collect(),
+        }
+    }
+
+    fn value_of(v: &TreeValue) -> rekindle_conformance::Value {
+        use rekindle_conformance::Value;
+        match v {
+            TreeValue::None => Value::None,
+            TreeValue::Flag(b) => Value::Flag(*b),
+            TreeValue::Number(n) => Value::Number(*n),
+            TreeValue::Index(i) => Value::Index(*i),
+            TreeValue::Text(t) => Value::Text(t.clone()),
+            TreeValue::Color(c) => Value::Color([c.r, c.g, c.b, c.a]),
+            TreeValue::Texts(t) => Value::Texts(t.clone()),
+        }
+    }
+
+    /// The conformance suite's roots of the phones, drawn, with every step
+    /// taken on the handlers the draw made, as the test run's `@tree`
+    /// presses take them on a phone. Each event goes through the shared
+    /// model's queue, and the record passes the suite's check.
+    #[test]
+    fn the_conformance_suites_roots_draw_and_send_their_events() {
+        use rekindle_conformance::{self as suite, Act, Kind, Line};
+        let mut lines = vec![Line::Components {
+            components: drawing(true).components,
+        }];
+        for r in suite::platform_roots("phones") {
+            let plugin = format!("conformance.{}", r.name);
+            let view = view_of(&r.tree, &mut 1);
+            let kind = match r.kind {
+                Kind::Popout => RootKind::Popout {
+                    slot: "chat-bar.button".into(),
+                    item: "cf".into(),
+                    placement: Placement::Above,
+                },
+                Kind::Modal => RootKind::Modal,
+                Kind::PickerTab => RootKind::PickerTab { item: "cf".into() },
+                other => panic!("the phones don't draw {other}"),
+            };
+            let root = TreeRoot {
+                root: 1,
+                kind,
+                surface: r.name.clone(),
+                view,
+            };
+            trees::show(&plugin, &root);
+            let drawn = trees::Drawn {
+                plugin: plugin.clone(),
+                root,
+            };
+            let mut ids = Ids::default();
+            let nodes: Vec<MountNode> = if r.kind == Kind::PickerTab {
+                picker_body(&look(), &drawn, &mut ids, Vec::new(), &Context::default())
+                    .expect("the picker tab draws")
+                    .1
+            } else {
+                let d = draw(&look(), &[drawn], &mut ids, &Context::default());
+                assert_eq!(d.mounts.len(), 1, "{}", r.name);
+                d.mounts[0].nodes.clone()
+            };
+            let node_ids = r.node_ids(1);
+            lines.push(Line::Opened {
+                root: r.name.clone(),
+                nodes: node_ids.clone(),
+            });
+            for s in suite::root_steps(&r) {
+                let node = node_ids[&s.id];
+                let fixture = r.tree.find(&s.id).unwrap();
+                let (what, index, text): (&str, usize, Option<(String, bool)>) = match &s.act {
+                    Act::Press => ("press", 0, None),
+                    Act::Type { text } => ("field", 0, Some((text.clone(), false))),
+                    Act::Submit => ("field", 0, Some(("abc".into(), true))),
+                    Act::Toggle => ("change", 0, None),
+                    Act::Pick { index } => ("change", *index as usize, None),
+                    Act::Slide { value } => ("slide", 0, Some((value.to_string(), false))),
+                    Act::EditCell { cell, text } => {
+                        let Some(rekindle_conformance::Prop::Texts(rows)) = fixture.prop("rows")
+                        else {
+                            panic!("a table without rows")
+                        };
+                        let full = format!("{}{text}", rows[*cell as usize]);
+                        ("cell", *cell as usize, Some((full, false)))
+                    }
+                    Act::Add { text } => ("add", 0, Some((text.clone(), true))),
+                    Act::Dismiss => ("close", 0, None),
+                };
+                let (_, element) = tree_handler(&nodes, node, what, index)
+                    .unwrap_or_else(|| panic!("{}: no {what} {index} for {}", r.name, s.id));
+                deliver(
+                    &plugin,
+                    &element,
+                    text.as_ref().map(|(t, submit)| (t.as_str(), *submit)),
+                );
+                let by_node: BTreeMap<TreeNode, &String> =
+                    node_ids.iter().map(|(id, n)| (*n, id)).collect();
+                for i in trees::take(&plugin) {
+                    lines.push(match i {
+                        trees::Input::Event {
+                            node, kind, value, ..
+                        } => Line::Event {
+                            root: r.name.clone(),
+                            id: by_node[&node].clone(),
+                            event: kind.into(),
+                            value: value_of(&value),
+                        },
+                        trees::Input::Closed { .. } => Line::Closed {
+                            root: r.name.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        let report = suite::check("phones", &lines);
+        assert!(report.ok() && report.not_run.is_empty(), "{report}");
     }
 
     fn by_label<'m>(m: &'m Mount, label: &str) -> &'m MountNode {

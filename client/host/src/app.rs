@@ -1083,6 +1083,14 @@ fn insert_queued() {
 /// device. `@label <label>` presses the node with that accessibility label,
 /// `@type <label>` and a tab before the text types in the field with that
 /// label, and `@submit <label>` submits it.
+///
+/// `@tree <plugin> <node> <what> [<index>]` acts on a node of a plugin's
+/// drawn `ui-tree` root, for the conformance suite: the `index`th handler
+/// that does `what` for that tree node (`press`, `field`, `change`,
+/// `slide`, `cell`, `add` or `close`; [`tree::tree_handler`]). With a tab
+/// and a text after it, a field or a cell takes the text as typed and a
+/// slider the number as its value. `@tree-submit` with the same words
+/// submits the field.
 const TEST_PRESS: &str = "press.txt";
 /// What [`TEST_PRESS`] holds to raise the system back.
 const TEST_BACK: &str = "@back";
@@ -1112,6 +1120,10 @@ fn poll_test_press() {
         ]);
         *lock_press() = Some(back);
         wake();
+        return;
+    }
+    if let Some(rest) = element.strip_prefix("@tree") {
+        test_tree_press(rest);
         return;
     }
     // `@type <label>\t<text>` types in a field, `@submit <label>` submits
@@ -1166,6 +1178,69 @@ fn poll_test_press() {
         _ => rekindle_wire::event::Event::press(node),
     };
     log(&format!("test press {verb} {element} on node {node:#x}"));
+    *lock_press() = Some(event.to_bytes());
+    wake();
+}
+
+/// [`TEST_PRESS`]'s `@tree` and `@tree-submit`, after `@tree`.
+fn test_tree_press(rest: &str) {
+    let (submit, rest) = match rest.strip_prefix("-submit") {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let (words, typed) = match rest.split_once('\t') {
+        Some((w, t)) => (w, Some(t)),
+        None => (rest, None),
+    };
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let (plugin, node, what, index) = match words[..] {
+        [p, n, w] => (p, n.parse().ok(), w, Some(0)),
+        [p, n, w, i] => (p, n.parse().ok(), w, i.parse().ok()),
+        _ => ("", None, "", None),
+    };
+    let (Some(node), Some(index)) = (node, index) else {
+        log(&format!(
+            "test tree press {rest:?}: want <plugin> <node> <what> [<index>]"
+        ));
+        return;
+    };
+    let found = with_engine(|e| {
+        let mounts = &e.work().mounts;
+        let ours = mounts.iter().flat_map(|m| &m.nodes).filter(
+            |n| matches!(&n.on_press, Some(Handler::Plugin { plugin: p, .. }) if p == plugin),
+        );
+        tree::tree_handler(ours, node, what, index).map(|(n, el)| (n.id, el))
+    })
+    .flatten();
+    let Some((id, element)) = found else {
+        log(&format!(
+            "test tree press {plugin} n{node} {what} {index}: no node has that handler"
+        ));
+        return;
+    };
+    let prop = |n: &str| rekindle_wire::PropId::from_name(n).expect("a PropId of the table");
+    let event = match (submit, typed) {
+        (true, _) => rekindle_wire::event::Event {
+            node: id,
+            name: rekindle_wire::event::names::SUBMIT,
+            value: rekindle_wire::Value::Null,
+        },
+        (false, Some(t)) if what == "slide" => rekindle_wire::event::Event {
+            node: id,
+            name: rekindle_wire::event::names::CHANGE,
+            value: rekindle_wire::Value::F64(t.trim().parse().unwrap_or(0.0)),
+        },
+        (false, Some(t)) => rekindle_wire::event::Event {
+            node: id,
+            name: rekindle_wire_inject::CHANGE_TEXT,
+            value: rekindle_wire::Value::Object(vec![(
+                prop("text"),
+                rekindle_wire::Value::Str(t.into()),
+            )]),
+        },
+        (false, None) => rekindle_wire::event::Event::press(id),
+    };
+    log(&format!("test tree press {element} on node {id:#x}"));
     *lock_press() = Some(event.to_bytes());
     wake();
 }

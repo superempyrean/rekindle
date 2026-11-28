@@ -4538,6 +4538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rekindle-conformance"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 1.2.0+spec-1.1.0",
+]
+
+[[package]]
 name = "rekindle-extension"
 version = "0.0.0"
 dependencies = [
@@ -4569,6 +4578,7 @@ dependencies = [
  "anyhow",
  "libc",
  "rekindle-anchor",
+ "rekindle-conformance",
  "rekindle-extension",
  "rekindle-hook",
  "rekindle-install",
