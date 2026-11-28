@@ -140,6 +140,11 @@ pub struct Snapshot {
     /// Each theme's background image, icons and sounds, as (plugin,
     /// assets), the first set first. The bytes aren't in the report.
     pub assets: Vec<(String, rekindle_plugin_host::model::assets::ThemeAssets)>,
+    /// Each theme's post-processing effects, as (plugin, effects), the
+    /// first set first, each reduced to this platform. The desktop draws a
+    /// custom shader (`Effect::Shader`) over the frame; see
+    /// `tools/phoenix-desktop/runtime/src/shader.rs`.
+    pub effects: Vec<(String, Vec<rekindle_plugin_host::model::effects::Effect>)>,
     /// The corner radius scale a theme set, the one set last.
     pub radius_scale: Option<f32>,
     /// Each font token a plugin set (`font-primary` and the rest), with its
@@ -545,6 +550,7 @@ fn take(driver: &mut Driver) -> Snapshot {
         theme,
         styles: driver.style_rules(),
         assets: driver.theme_assets(),
+        effects: driver.theme_effects(),
         radius_scale: driver.radius_scale(),
         font_tokens: driver
             .theme_values()

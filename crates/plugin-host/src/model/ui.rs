@@ -311,6 +311,14 @@ pub enum UiOp {
     SetThemeAssets {
         assets: super::assets::ThemeAssets,
     },
+    /// A theme's post-processing effects, replacing the last set (empty
+    /// takes them out). The runtime has reduced each to what the backend's
+    /// platform draws (`effects::Effect::for_platform`), so a custom shader
+    /// arrives as the shader on desktop and as its fallback on a platform
+    /// that can't run it.
+    SetEffects {
+        effects: Vec<super::effects::Effect>,
+    },
     /// Every corner radius the client draws, times `scale`; `None` takes
     /// the plugin's scale out.
     SetRadiusScale {

@@ -1,0 +1,21 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.aurora-demo",
+  "name": "Aurora Demo",
+  "version": "1.0.0",
+  "description": "Draws the built-in aurora shader over the window, a demo of a theme driving the desktop shader. The phones and the preview draw the gradient fallback until they translate WGSL.",
+  "authors": ["rekindle"],
+  "effects": [
+    {
+      "kind": "shader",
+      "builtin": "aurora",
+      "place": "over",
+      "fallback": {
+        "kind": "gradient-overlay",
+        "radial": true,
+        "stops": ["#8a6dff26", "#00000000"],
+        "blend": "screen"
+      }
+    }
+  ]
+}

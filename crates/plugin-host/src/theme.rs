@@ -1348,6 +1348,8 @@ pub struct Applied {
     pub fonts: BTreeSet<String>,
     pub assets: bool,
     pub radius_scale: bool,
+    /// Whether the theme's post-processing effects are set on the client.
+    pub effects: bool,
     /// What the client draws approximately or not at all of the style
     /// rules and assets, a line each, for the theme's settings page.
     pub approximated: Vec<String>,
@@ -1502,6 +1504,25 @@ pub fn apply(
         match backend.ui_update(plugin, UiOp::SetThemeAssets { assets }) {
             Ok(()) => now.assets = any,
             Err(_) if any => missing.push("this client can't show a theme's files".into()),
+            Err(_) => {}
+        }
+    }
+
+    // A custom shader is `Full` only on desktop; elsewhere `for_platform`
+    // gives its built-in fallback. Other effect kinds pass through as they
+    // are, for the platform to draw what it can.
+    let effects: Vec<Effect> = want
+        .effects
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|e| e.for_platform(platform).clone())
+        .collect();
+    if !effects.is_empty() || prev.effects {
+        let any = !effects.is_empty();
+        match backend.ui_update(plugin, UiOp::SetEffects { effects }) {
+            Ok(()) => now.effects = any,
+            Err(_) if any => missing.push("this client can't draw a theme's effects".into()),
             Err(_) => {}
         }
     }
@@ -1746,6 +1767,25 @@ mod tests {
             )
             .contains("isn't a backdrop")
         );
+    }
+
+    #[test]
+    fn a_shader_effect_is_applied_and_cleared() {
+        // A theme with a custom shader effect: `apply` emits it (reduced to
+        // the backend's platform) and reports it applied.
+        let t = parse(&file2(
+            r#", "effects": [{"kind": "shader", "builtin": "aurora", "place": "over",
+                 "fallback": {"kind": "vignette", "amount": 0.3}}]"#,
+        ))
+        .unwrap();
+        let mut b = MockBackend::new();
+        let (applied, missing) = apply(&mut b, "dev.test.theme", &t.base, &Applied::default());
+        assert!(applied.effects, "the shader effect should be applied");
+        assert!(missing.is_empty(), "{missing:?}");
+        // The effect going away clears it.
+        let plain = parse(&file2("")).unwrap();
+        let (after, _) = apply(&mut b, "dev.test.theme", &plain.base, &applied);
+        assert!(!after.effects, "no effect should be applied now");
     }
 
     #[test]

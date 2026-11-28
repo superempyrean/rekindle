@@ -1312,6 +1312,9 @@ impl ClientBackend for MockBackend {
                     self.style_rules.push((p, rules));
                 }
             }
+            // The mock draws no post-processing; the desktop host stores and
+            // draws a theme's effects (`client/extension`, `shader_draw`).
+            UiOp::SetEffects { .. } => {}
             op @ (UiOp::SetDecoration { .. }
             | UiOp::SetDecorations { .. }
             | UiOp::ClearDecorations { .. }

@@ -557,6 +557,14 @@ impl Driver {
         self.shared.surfaces.lock().unwrap().assets.clone()
     }
 
+    /// Every theme's post-processing effects, as (plugin, effects), the
+    /// first set first, each already reduced to this platform. A custom
+    /// shader arrives as the shader on desktop and as its fallback
+    /// elsewhere.
+    pub fn theme_effects(&self) -> Vec<(String, Vec<rekindle_plugin_host::model::effects::Effect>)> {
+        self.shared.surfaces.lock().unwrap().effects.clone()
+    }
+
     /// The font files plugins and themes registered, as (family, bytes), in
     /// the order they were registered. A client keeps fonts until it
     /// restarts, so one a plugin no longer uses stays here.

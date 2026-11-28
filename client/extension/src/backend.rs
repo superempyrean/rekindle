@@ -86,6 +86,9 @@ pub(crate) struct SurfaceStyles {
     pub(crate) rules: Vec<(String, Vec<StyleRule>)>,
     /// Each theme's background image, icons and sounds, in the same order.
     pub(crate) assets: Vec<(String, rekindle_plugin_host::model::assets::ThemeAssets)>,
+    /// Each theme's post-processing effects, already reduced to this
+    /// platform, in the order they were set.
+    pub(crate) effects: Vec<(String, Vec<rekindle_plugin_host::model::effects::Effect>)>,
     /// Each plugin's corner radius scale, the last set last.
     pub(crate) radius_scales: Vec<(String, f32)>,
     /// Font files plugins and themes registered: (plugin, family, bytes).
@@ -134,6 +137,16 @@ impl SurfaceStyles {
                 }
                 Ok(())
             }
+            UiOp::SetEffects { effects } => {
+                if self.platform.is_none() {
+                    return Err(UiError::Unavailable);
+                }
+                self.effects.retain(|(p, _)| p != plugin);
+                if !effects.is_empty() {
+                    self.effects.push((plugin.to_string(), effects));
+                }
+                Ok(())
+            }
             UiOp::SetStyles { rules } => {
                 if self.platform.is_none() {
                     return Err(UiError::Unavailable);
@@ -155,6 +168,7 @@ impl SurfaceStyles {
         self.styles.retain(|_, s| !s.is_empty());
         self.rules.retain(|(p, _)| p != plugin);
         self.assets.retain(|(p, _)| p != plugin);
+        self.effects.retain(|(p, _)| p != plugin);
         self.radius_scales.retain(|(p, _)| p != plugin);
     }
 
