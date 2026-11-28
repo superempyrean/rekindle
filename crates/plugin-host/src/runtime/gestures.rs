@@ -75,8 +75,20 @@ impl Runtime {
     }
 
     /// The user opened a profile: ask every active plugin with a
-    /// `profile.section` item to fill it for this user.
+    /// `profile.section` item to fill it for this user. A platform that
+    /// knows only the user's id passes an empty name, which is read from
+    /// the client's user: its display name, else its username.
     pub fn open_profile(&mut self, user: &api::UserRef) {
+        let mut user = user.clone();
+        if user.name.is_empty()
+            && let Some(u) = self.backend.lock().unwrap().user(user.id)
+        {
+            user.name = u
+                .global_name
+                .filter(|n| !n.is_empty())
+                .unwrap_or(u.username);
+        }
+        let user = &user;
         for idx in 0..self.plugins.len() {
             let p = &self.plugins[idx];
             if p.status != Status::Active {
