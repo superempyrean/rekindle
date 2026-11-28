@@ -294,8 +294,8 @@ mod tests {
     #[test]
     fn a_shader_falls_back_and_unknown_kinds_warn() {
         let (r, w) = effects(
-            r##"[{"kind": "shader", "wgsl": "x.wgsl", "fallback": {"kind": "grain", "amount": 0.05}},
-                 {"kind": "sparkles", "amount": 1}]"##,
+            r#"[{"kind": "shader", "wgsl": "x.wgsl", "fallback": {"kind": "grain", "amount": 0.05}},
+                 {"kind": "sparkles", "amount": 1}]"#,
         );
         let r = r.unwrap();
         assert_eq!(r, vec![Effect::Grain { amount: 0.05 }]);

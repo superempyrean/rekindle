@@ -16,6 +16,7 @@ use rekindle_wire_inject::style::{self, Shadow, Style};
 use rekindle_wire_inject::{RowRule, Selector};
 
 /// This platform, for the runtime's support table.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) const PLATFORM: Platform = if cfg!(target_os = "ios") {
     Platform::Ios
 } else {
@@ -219,6 +220,7 @@ mod tests {
 }
 
 /// The first node of the theme's background mount.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const BACKDROP_IDS: rekindle_wire::NodeId = rekindle_wire_inject::RESERVED + 0x0C00_0000;
 
 /// A file's bytes as a `data:` URI, by its first bytes.
@@ -271,6 +273,7 @@ pub(crate) fn icon_name(name: &str) -> String {
 
 /// The rules that draw a theme's icon `name` from `uri` wherever the guest
 /// draws the client's own.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
     let from = format!("res://{}", icon_name(name));
     let prop = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
@@ -290,6 +293,7 @@ pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
 
 /// The mount that draws a theme's background image (`uri`) under the
 /// node `under` finds, at `dim`.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn background(
     under: &Selector,
     uri: &str,
@@ -302,6 +306,7 @@ pub(crate) fn background(
 
 /// What the themes' files make on the phone: the background's mount, the
 /// icon rules, and the sound pack, kept while the files stay the same.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 pub(crate) struct Drawn {
     key: Vec<(usize, usize)>,
@@ -312,6 +317,7 @@ pub(crate) struct Drawn {
 /// The themes' files (`assets`, as the Driver holds them) as mounts and
 /// rules on the nodes `map` finds, and the sound pack written under `dir`.
 /// A later theme's background, icon or sound wins.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn assets(
     assets: &[(String, rekindle_plugin_host::model::assets::ThemeAssets)],
     map: &BTreeMap<String, Selector>,

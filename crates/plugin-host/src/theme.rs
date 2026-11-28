@@ -413,8 +413,10 @@ struct RawValues {
     /// Families and their files, and `roles`: font token -> family.
     #[serde(default)]
     fonts: Option<BTreeMap<String, Json>>,
-    /// `null` takes a lower layer's out.
+    /// `null` takes a lower layer's out, `None` leaves it; the three cases
+    /// are distinct.
     #[serde(default, deserialize_with = "some_or_null")]
+    #[expect(clippy::option_option, reason = "absent, null and set are distinct")]
     background: Option<Option<RawBackground>>,
     #[serde(default)]
     icons: BTreeMap<String, String>,
@@ -431,6 +433,7 @@ struct RawValues {
 }
 
 /// A present key as `Some`, `null` included.
+#[expect(clippy::option_option, reason = "absent, null and set are distinct")]
 fn some_or_null<'de, D, T>(d: D) -> std::result::Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -780,6 +783,10 @@ fn collect_paths(v: &Json, out: &mut BTreeSet<String>) {
 /// A [`Layer`] from `raw`: its palette, then its tokens over it, its tint,
 /// surfaces and styles, and (where `modes` allows them) its dark and light
 /// values.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one block per kind of value a layer sets"
+)]
 fn values(
     at: &str,
     raw: &RawValues,
@@ -1719,9 +1726,9 @@ mod tests {
     #[test]
     fn format_2_reads_effects_and_a_window_backdrop() {
         let t = parse(&file2(
-            r##", "effects": [{"kind": "grain", "amount": 0.03}, {"kind": "vignette", "amount": 0.4}],
+            r#", "effects": [{"kind": "grain", "amount": 0.03}, {"kind": "vignette", "amount": 0.4}],
                  "window": {"backdrop": "mica"},
-                 "variants": [{"name": "plain", "effects": [], "window": {"backdrop": "none"}}]"##,
+                 "variants": [{"name": "plain", "effects": [], "window": {"backdrop": "none"}}]"#,
         ))
         .unwrap();
         let base = t.base.effects.as_deref().unwrap();
