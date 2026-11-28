@@ -295,6 +295,7 @@ surface voice-panel
 surface activity-panel
 surface nitro-upsell
 component text variants=[body,muted,heading,subheading,code,danger] props=[lines] events=[]
+component span variants=[] props=[bold,code,color,italic,token] events=[press]
 component button variants=[secondary,primary,danger,ghost,pill,icon] props=[active,disabled,icon,label,tooltip] events=[press]
 component input variants=[default,search,multiline] props=[autofocus,label,max-length,placeholder,value] events=[input,submit]
 component switch variants=[] props=[description,label,on] events=[change]
