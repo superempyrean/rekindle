@@ -184,6 +184,49 @@ pub(crate) fn cache() -> Option<Arc<CacheStore>> {
         .clone()
 }
 
+/// A message the client shows, as the platform reads it from the screen:
+/// its content and its author's name.
+pub type ShownMessage = fn(u64) -> Option<(String, String)>;
+
+static SHOWN: Mutex<Option<ShownMessage>> = Mutex::new(None);
+
+/// Answer a query for a message the store doesn't hold yet from what the
+/// client shows, with `read`. The client writes a new message to its store
+/// a few seconds after it shows it, so without this an edit or a delete
+/// that soon after has no earlier copy for the plugins.
+pub fn read_shown(read: ShownMessage) {
+    *SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
+}
+
+/// Message `id` as the client shows it in `channel`, the channel open.
+fn shown_message(cache: &CacheStore, channel: u64, id: u64) -> Option<api::Message> {
+    use rekindle_plugin_host::backend::gateway::{convert, wire};
+    let read = (*SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    let (guild, open) = cache.selection()?;
+    if open != Some(channel) {
+        return None;
+    }
+    let (content, author) = read(id)?;
+    let m: wire::Message = serde_json::from_value(serde_json::json!({
+        "id": id.to_string(),
+        "channel_id": channel.to_string(),
+        "content": content,
+        "author": {"id": "0", "username": author},
+    }))
+    .ok()?;
+    Some(convert::message(
+        &m,
+        guild,
+        None,
+        &|_, _| author.clone(),
+        &|_, _| None,
+    ))
+}
+
 /// What the client shows as selected, read by the platform when a plugin
 /// asks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -562,7 +605,10 @@ impl ClientBackend for DetourBackend {
     }
 
     fn message(&self, channel: u64, id: u64) -> Option<api::Message> {
-        cache()?.message(channel, id)
+        let cache = cache()?;
+        cache
+            .message(channel, id)
+            .or_else(|| shown_message(&cache, channel, id))
     }
 
     fn loaded_messages(&self, channel: u64, before: Option<u64>, limit: u32) -> Vec<api::Message> {

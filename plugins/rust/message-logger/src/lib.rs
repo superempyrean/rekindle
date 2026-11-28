@@ -90,10 +90,15 @@ fn on_edited(m: &Message, before: Option<String>) {
     }
 }
 
-/// Ghost rows for what was kept in this channel (after a restart).
-fn restore(channel: u64) {
-    for key in storage::keys_with_prefix(&format!("del:{channel}:")) {
-        let Some(id) = key.rsplit(':').next().and_then(|i| i.parse().ok()) else {
+/// Ghost rows for everything kept, after a restart. The client draws a
+/// channel's rows once it shows that channel, so they go in for every
+/// channel at once: a phone starts the plugins before it shows any message.
+fn restore() {
+    for key in storage::keys_with_prefix("del:") {
+        let mut ids = key["del:".len()..]
+            .split(':')
+            .filter_map(|i| i.parse::<u64>().ok());
+        let (Some(channel), Some(id)) = (ids.next(), ids.next()) else {
             continue;
         };
         let Some(rec) = storage::get(&key) else {
@@ -114,9 +119,7 @@ fn restore(channel: u64) {
 impl Plugin for MessageLogger {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         events::subscribe(&[EventKind::Message]);
-        if let Some(ch) = messages::visible().first().map(|m| m.channel) {
-            restore(ch);
-        }
+        restore();
         ui::register_command("clear-log", "Message Logger: forget everything kept");
         Ok(MessageLogger)
     }

@@ -15,7 +15,7 @@
 
 use rekindle_ui_hook::render::Look;
 use rekindle_wire::a11y::ids as a11y;
-use rekindle_wire::{ElementKind, PropId, Tree, Value};
+use rekindle_wire::{ElementKind, NodeId, PropId, Tree, Value};
 use rekindle_wire_inject::{Cell, Selector, TEXT, Write};
 use serde::Deserialize;
 
@@ -38,6 +38,11 @@ pub(crate) struct MessageMap {
     /// where a ghost row's text starts.
     #[serde(default)]
     pub(crate) indent: f32,
+    /// The `accessibilityId` of a message's author's name, before the
+    /// message's id. The guest draws it on the first message of each
+    /// group. Without it a message read from the screen has no author.
+    #[serde(default)]
+    pub(crate) author_prefix: Option<String>,
 }
 
 impl MessageMap {
@@ -97,6 +102,71 @@ pub(crate) fn shown(tree: &Tree, map: &MessageMap) -> Vec<Shown> {
         }
     }
     out
+}
+
+/// Message `id` as `tree` shows it: its content, and its author's name
+/// from its row or, for a message grouped under an earlier one, from the
+/// nearest row before it that shows a name.
+pub(crate) fn on_screen(tree: &Tree, map: &MessageMap, id: u64) -> Option<(String, String)> {
+    let content = shown(tree, map).into_iter().find(|m| m.id == id)?.content;
+    let author = map
+        .author_prefix
+        .as_deref()
+        .and_then(|prefix| author_of(tree, map, id, prefix))
+        .unwrap_or_default();
+    Some((content, author))
+}
+
+fn author_of(tree: &Tree, map: &MessageMap, id: u64, prefix: &str) -> Option<String> {
+    let row = map.row.as_deref()?;
+    let aid = |n: NodeId| match tree.props().get(n, a11y::ID) {
+        Some(Value::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let mut parent = std::collections::BTreeMap::new();
+    for n in tree.nodes() {
+        for c in &n.children {
+            parent.insert(*c, n.id);
+        }
+    }
+    let wanted = format!("{}{id}", map.content_prefix);
+    let content = tree
+        .nodes()
+        .find(|n| aid(n.id) == Some(wanted.as_str()))?
+        .id;
+    let mut up = content;
+    while aid(up) != Some(row) {
+        up = *parent.get(&up)?;
+    }
+    // The name's text under a node, depth first.
+    let name_under = |start: NodeId| {
+        let mut stack = vec![start];
+        while let Some(n) = stack.pop() {
+            if aid(n).is_some_and(|a| a.starts_with(prefix))
+                && let Some(Value::Str(t)) = tree.props().get(n, TEXT)
+            {
+                return Some(t.clone());
+            }
+            stack.extend(
+                tree.node(n)
+                    .into_iter()
+                    .flat_map(|x| x.children.iter().rev()),
+            );
+        }
+        None
+    };
+    // The row's wrapper is one of the list's children; the rows before it
+    // are its earlier siblings.
+    let mut item = up;
+    while let Some(&p) = parent.get(&item) {
+        let siblings = &tree.node(p)?.children;
+        if siblings.len() > 1 {
+            let at = siblings.iter().position(|c| *c == item)?;
+            return siblings[..=at].iter().rev().find_map(|&s| name_under(s));
+        }
+        item = p;
+    }
+    name_under(up)
 }
 
 fn field(run: &Value, prop: PropId) -> Option<&Value> {
@@ -206,6 +276,25 @@ pub(crate) fn highlight(spans: &Value, ranges: &[(usize, usize, u32)]) -> Value 
     Value::Array(out)
 }
 
+/// The wire map's messages, for [`read_from_screen`].
+#[cfg(any(target_os = "android", target_os = "ios"))]
+static MAP: std::sync::OnceLock<MessageMap> = std::sync::OnceLock::new();
+
+/// Answer the plugins' queries for a message the store doesn't hold yet
+/// from the guest's tree.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn read_from_screen(map: &MessageMap) {
+    if MAP.set(map.clone()).is_ok() {
+        rekindle_extension::read_shown(screen);
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn screen(id: u64) -> Option<(String, String)> {
+    let map = MAP.get()?;
+    crate::app::try_with_engine(|e| on_screen(e.guest(), map, id)).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +396,78 @@ mod tests {
             tinted[0].cells[0].value,
             rekindle_wire_inject::rgba(0x112233ff)
         );
+    }
+
+    #[test]
+    fn a_message_on_screen_takes_its_groups_author() {
+        use rekindle_wire::{NodeOp, Turn};
+        let map: MessageMap = serde_json::from_str(
+            r#"{"content_prefix": "message.content:", "highlight": "f0b232ff",
+                "row": "message-row", "author_prefix": "message.author:"}"#,
+        )
+        .unwrap();
+        let view = |node, id: &str| NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props: vec![(a11y::ID, Value::Str(id.into()))],
+        };
+        let text = |node, props| NodeOp::Create {
+            node,
+            kind: ElementKind::TEXT,
+            props,
+        };
+        let children = |node, children| NodeOp::Children { node, children };
+        let mut tree = Tree::new();
+        // A list of two rows in their wrappers: the first with a name, the
+        // second grouped under it.
+        tree.apply(&Turn {
+            ops: vec![
+                NodeOp::Create {
+                    node: 1,
+                    kind: ElementKind::VIEW,
+                    props: vec![],
+                },
+                NodeOp::Create {
+                    node: 2,
+                    kind: ElementKind::VIEW,
+                    props: vec![],
+                },
+                NodeOp::Create {
+                    node: 3,
+                    kind: ElementKind::VIEW,
+                    props: vec![],
+                },
+                view(4, "message-row"),
+                view(5, "message-row"),
+                text(
+                    6,
+                    vec![
+                        (a11y::ID, Value::Str("message.author:7".into())),
+                        (TEXT, Value::Str("Ada".into())),
+                    ],
+                ),
+                view(7, "message.content:7"),
+                text(8, vec![(SPANS, Value::Array(vec![run("first", 0)]))]),
+                view(9, "message.content:9"),
+                text(10, vec![(SPANS, Value::Array(vec![run("second", 0)]))]),
+                children(1, vec![2, 3]),
+                children(2, vec![4]),
+                children(3, vec![5]),
+                children(4, vec![6, 7]),
+                children(7, vec![8]),
+                children(5, vec![9]),
+                children(9, vec![10]),
+                NodeOp::Root { node: 1 },
+            ],
+        });
+        assert_eq!(
+            on_screen(&tree, &map, 7),
+            Some(("first".into(), "Ada".into()))
+        );
+        assert_eq!(
+            on_screen(&tree, &map, 9),
+            Some(("second".into(), "Ada".into()))
+        );
+        assert_eq!(on_screen(&tree, &map, 11), None);
     }
 }

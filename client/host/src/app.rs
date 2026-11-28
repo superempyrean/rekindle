@@ -716,6 +716,21 @@ pub(crate) fn with_engine<T>(f: impl FnOnce(&mut Engine) -> T) -> Option<T> {
         .flatten()
 }
 
+/// [`with_engine`], or None at once when another thread holds the engine:
+/// for a read from a thread that may be inside a call that holds it.
+pub(crate) fn try_with_engine<T>(f: impl FnOnce(&mut Engine) -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = match ENGINE.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        guard.as_mut().map(f)
+    }))
+    .ok()
+    .flatten()
+}
+
 /// Hand `buf` to the guest: past the plugins' event filters, then the
 /// engine. The dispatches the guest received go to the runtime for their
 /// events.

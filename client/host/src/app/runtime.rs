@@ -935,6 +935,9 @@ fn up() -> anyhow::Result<(Driver, Home)> {
     // plugins start and ask.
     if let Some(m) = &map {
         crate::decor::offer(&m.decorations, m.messages.as_ref());
+        if let Some(messages) = &m.messages {
+            crate::messages::read_from_screen(messages);
+        }
         rekindle_ui_hook::set_platform_tokens(crate::drawn::tokens(&m.status_dots, &m.token_cells));
     }
     let profile = RecoveredProfile {
