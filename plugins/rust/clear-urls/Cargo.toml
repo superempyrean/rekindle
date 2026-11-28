@@ -1,0 +1,27 @@
+[package]
+name = "clear-urls"
+version = "0.1.0"
+edition = "2024"
+description = "Takes tracking parameters (utm_source, fbclid, si and the rest) out of the links in messages you send or edit."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.clear-urls"
+name = "Clear URLs"
+capabilities = ["read-messages", "intercept-http"]
+
+[[package.metadata.rekindle.settings]]
+key = "extra"
+type = "string-list"
+label = "Also remove these parameters"
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
