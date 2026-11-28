@@ -5,12 +5,15 @@
 //! The built-in kinds carry no files: [`Effect::Grain`] adds animated
 //! noise, [`Effect::Vignette`] darkens the edges, [`Effect::ColorMatrix`]
 //! shifts saturation, hue and sepia, and [`Effect::GradientOverlay`] blends
-//! a gradient over the whole window. A `shader` kind (a WGSL pass) is a
-//! later version; a theme that names one is read for its `fallback`, which
-//! is drawn instead.
+//! a gradient over the whole window. [`Effect::Shader`] is a custom WGSL
+//! pass, placed behind or over the UI or as a filter of what's under it,
+//! with a built-in `fallback` for a platform that can't run it.
 //!
-//! Desktop draws the list as passes of the client's own renderer. The
-//! phones draw the closest their compositor offers ([`effect_support`]).
+//! Desktop draws the list as passes of the client's own renderer, custom
+//! shaders included: the WGSL is translated to HLSL and compiled with the
+//! client's own `D3DCompile`. The phones draw the built-in kinds through
+//! their compositor and a shader's `fallback` in its place, until a later
+//! version translates WGSL to AGSL and MSL ([`effect_support`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +48,51 @@ impl Blend {
     }
 }
 
+/// Where a custom shader draws in the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShaderPlace {
+    /// Behind the UI, so the surfaces that are translucent show it.
+    #[default]
+    Behind,
+    /// Over the UI.
+    Over,
+    /// A filter of what is under it: the pass reads the frame so far and
+    /// replaces it.
+    Filter,
+}
+
+impl ShaderPlace {
+    fn parse(s: &str) -> Option<ShaderPlace> {
+        Some(match s {
+            "behind" => ShaderPlace::Behind,
+            "over" => ShaderPlace::Over,
+            "filter" => ShaderPlace::Filter,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShaderPlace::Behind => "behind",
+            ShaderPlace::Over => "over",
+            ShaderPlace::Filter => "filter",
+        }
+    }
+}
+
+/// A custom shader's code: WGSL the theme carries, or a built-in shader
+/// rekindle ships, by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShaderSource {
+    /// A WGSL fragment, either inline or an asset path the host resolves
+    /// against the theme's files when it draws.
+    Wgsl(String),
+    /// A built-in shader rekindle ships, by name.
+    Builtin(String),
+}
+
 /// One entry of a theme's `effects`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -71,6 +119,14 @@ pub enum Effect {
         stops: Vec<Color>,
         blend: Blend,
     },
+    /// A custom WGSL pass. `source` is the WGSL or a built-in's name,
+    /// `place` where it draws, and `fallback` a built-in effect a platform
+    /// draws when it can't run the shader.
+    Shader {
+        source: ShaderSource,
+        place: ShaderPlace,
+        fallback: Box<Effect>,
+    },
 }
 
 impl Effect {
@@ -81,14 +137,47 @@ impl Effect {
             Effect::Vignette { .. } => "vignette",
             Effect::ColorMatrix { .. } => "color-matrix",
             Effect::GradientOverlay { .. } => "gradient-overlay",
+            Effect::Shader { .. } => "shader",
+        }
+    }
+
+    /// Whether the effect is a built-in kind (not a custom shader). A
+    /// shader's `fallback` must be one.
+    pub fn is_builtin(&self) -> bool {
+        !matches!(self, Effect::Shader { .. })
+    }
+
+    /// The effect a `platform` draws for this one: the effect itself where
+    /// the platform runs it, else a shader's `fallback` (which is a built-in
+    /// kind, so it is drawn directly). A built-in effect is returned as is.
+    pub fn for_platform(&self, platform: Option<Platform>) -> &Effect {
+        match self {
+            Effect::Shader { fallback, .. }
+                if effect_support(platform, self).0 != Support::Full =>
+            {
+                fallback
+            }
+            e => e,
         }
     }
 }
 
-/// How much of `effect` `platform` draws. The kind doesn't change the
-/// answer yet; it is taken so it can.
-pub fn effect_support(platform: Option<Platform>, _effect: &Effect) -> (Support, &'static str) {
+/// How much of `effect` `platform` draws.
+pub fn effect_support(platform: Option<Platform>, effect: &Effect) -> (Support, &'static str) {
     use Platform::{Android, Desktop, Ios, Preview};
+    // A custom shader runs on desktop, where the WGSL is translated to HLSL
+    // and compiled with the client's own `D3DCompile`. The phones draw its
+    // `fallback` until a later version translates WGSL to AGSL and MSL.
+    if matches!(effect, Effect::Shader { .. }) {
+        return match platform {
+            Some(Desktop | Preview) => (Support::Full, ""),
+            Some(Android | Ios) => (
+                Support::None,
+                "A custom shader is drawn as its fallback effect on this device.",
+            ),
+            None => (Support::None, "This client draws no shaders."),
+        };
+    }
     match platform {
         Some(Desktop | Preview) => (Support::Full, ""),
         // The phones draw the closest their compositor's own filters offer:
@@ -213,15 +302,50 @@ fn effect(
             }))
         }
         "shader" => {
-            // A custom WGSL pass is a later version. The theme's `fallback`
-            // effect is drawn in its place.
-            warnings.push(format!(
-                "{at}: this version of rekindle doesn't draw a custom shader; its `fallback` is drawn"
-            ));
-            match obj.get("fallback") {
-                None => Ok(None),
-                Some(f) => effect(&format!("{at}.fallback"), f, warnings),
+            reject_extra(at, obj, &["kind", "wgsl", "builtin", "place", "fallback"])?;
+            let source = match (obj.get("wgsl"), obj.get("builtin")) {
+                (Some(_), Some(_)) => {
+                    return Err(format!("{at}: set `wgsl` or `builtin`, not both"));
+                }
+                (Some(w), None) => ShaderSource::Wgsl(
+                    w.as_str()
+                        .ok_or_else(|| format!("{at}.wgsl must be WGSL source or an asset path"))?
+                        .to_string(),
+                ),
+                (None, Some(b)) => ShaderSource::Builtin(
+                    b.as_str()
+                        .ok_or_else(|| format!("{at}.builtin must be a built-in shader's name"))?
+                        .to_string(),
+                ),
+                (None, None) => {
+                    return Err(format!("{at} has no `wgsl` or `builtin`"));
+                }
+            };
+            let place = match obj.get("place") {
+                None => ShaderPlace::Behind,
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| format!("{at}.place must be behind, over or filter"))?;
+                    ShaderPlace::parse(s)
+                        .ok_or_else(|| format!("{at}.place: `{s}` isn't behind, over or filter"))?
+                }
+            };
+            // The fallback is required and must be a built-in effect, so a
+            // platform that can't run the shader always has one to draw.
+            let fallback = obj
+                .get("fallback")
+                .ok_or_else(|| format!("{at} has no `fallback` (a built-in effect)"))?;
+            let fallback = effect(&format!("{at}.fallback"), fallback, warnings)?
+                .ok_or_else(|| format!("{at}.fallback isn't an effect this rekindle knows"))?;
+            if !fallback.is_builtin() {
+                return Err(format!("{at}.fallback can't be another shader"));
             }
+            Ok(Some(Effect::Shader {
+                source,
+                place,
+                fallback: Box::new(fallback),
+            }))
         }
         other => {
             warnings.push(format!(
@@ -292,16 +416,97 @@ mod tests {
     }
 
     #[test]
-    fn a_shader_falls_back_and_unknown_kinds_warn() {
+    fn a_shader_is_read_with_its_place_and_fallback() {
         let (r, w) = effects(
-            r#"[{"kind": "shader", "wgsl": "x.wgsl", "fallback": {"kind": "grain", "amount": 0.05}},
-                 {"kind": "sparkles", "amount": 1}]"#,
+            r##"[{"kind": "shader", "place": "behind", "wgsl": "assets/aurora.wgsl",
+                  "fallback": {"kind": "gradient-overlay", "radial": true,
+                               "stops": ["#8a6dff33", "#00000000"]}}]"##,
         );
         let r = r.unwrap();
-        assert_eq!(r, vec![Effect::Grain { amount: 0.05 }]);
-        assert_eq!(w.len(), 2, "{w:?}");
-        assert!(w[0].contains("custom shader"));
-        assert!(w[1].contains("no effect `sparkles`"));
+        assert!(w.is_empty(), "{w:?}");
+        let Effect::Shader {
+            source,
+            place,
+            fallback,
+        } = &r[0]
+        else {
+            panic!("not a shader: {:?}", r[0]);
+        };
+        assert_eq!(*source, ShaderSource::Wgsl("assets/aurora.wgsl".into()));
+        assert_eq!(*place, ShaderPlace::Behind);
+        assert!(matches!(**fallback, Effect::GradientOverlay { radial: true, .. }));
+        assert!(fallback.is_builtin());
+    }
+
+    #[test]
+    fn a_builtin_shader_names_a_shader() {
+        let (r, _) = effects(
+            r#"[{"kind": "shader", "builtin": "scanline", "place": "over",
+                 "fallback": {"kind": "grain", "amount": 0.05}}]"#,
+        );
+        let r = r.unwrap();
+        assert!(matches!(
+            &r[0],
+            Effect::Shader { source: ShaderSource::Builtin(n), place: ShaderPlace::Over, .. }
+                if n == "scanline"
+        ));
+    }
+
+    #[test]
+    fn a_shader_falls_back_off_desktop() {
+        let (r, _) = effects(
+            r#"[{"kind": "shader", "builtin": "scanline",
+                 "fallback": {"kind": "grain", "amount": 0.05}}]"#,
+        );
+        let shader = &r.unwrap()[0];
+        // Desktop runs the shader itself; the phones draw the fallback.
+        assert!(matches!(
+            shader.for_platform(Some(Platform::Desktop)),
+            Effect::Shader { .. }
+        ));
+        assert_eq!(
+            shader.for_platform(Some(Platform::Android)),
+            &Effect::Grain { amount: 0.05 }
+        );
+    }
+
+    #[test]
+    fn a_shader_needs_a_builtin_fallback_and_one_source() {
+        let err = |j: &str| effects(j).0.unwrap_err();
+        assert!(
+            err(r#"[{"kind": "shader", "wgsl": "x"}]"#).contains("no `fallback`"),
+            "missing fallback"
+        );
+        assert!(
+            err(r#"[{"kind": "shader", "fallback": {"kind": "grain", "amount": 0.1}}]"#)
+                .contains("no `wgsl` or `builtin`")
+        );
+        assert!(
+            err(r#"[{"kind": "shader", "wgsl": "x", "builtin": "y",
+                     "fallback": {"kind": "grain", "amount": 0.1}}]"#)
+                .contains("not both")
+        );
+        assert!(
+            err(
+                r#"[{"kind": "shader", "wgsl": "x",
+                     "fallback": {"kind": "shader", "wgsl": "y",
+                                  "fallback": {"kind": "grain", "amount": 0.1}}}]"#
+            )
+            .contains("can't be another shader")
+        );
+        assert!(
+            err(r#"[{"kind": "shader", "wgsl": "x", "place": "sideways",
+                     "fallback": {"kind": "grain", "amount": 0.1}}]"#)
+                .contains("isn't behind, over or filter")
+        );
+    }
+
+    #[test]
+    fn unknown_kinds_still_warn() {
+        let (r, w) = effects(r#"[{"kind": "sparkles", "amount": 1}]"#);
+        assert!(r.unwrap().is_empty());
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("no effect `sparkles`"));
     }
 
     #[test]
