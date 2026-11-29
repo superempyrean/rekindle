@@ -2944,7 +2944,12 @@ fn a_selected_style_follows_the_selection() {
         ..style::Style::default()
     };
     let (mut e, mut host) = engine(Work {
-        rows: style::state_rules(list, style::State::Selected, &style),
+        rows: style::state_rules(
+            list,
+            style::State::Selected,
+            &style,
+            style::Motion::default(),
+        ),
         ..Work::default()
     });
     send(&mut e, &mut host, &rows_with_states());
@@ -2975,7 +2980,19 @@ fn a_pressed_style_writes_the_active_cells_and_the_press_look() {
         ..style::Style::default()
     };
     let (mut e, mut host) = engine(Work {
-        rows: style::state_rules(list, style::State::Pressed, &style),
+        rows: style::state_rules(
+            list,
+            style::State::Pressed,
+            &style,
+            style::Motion {
+                press: Some(Ease::Curve {
+                    ms: 1500.0,
+                    easing: 0,
+                    bezier: [0.0; 4],
+                }),
+                release: None,
+            },
+        ),
         ..Work::default()
     });
     send(&mut e, &mut host, &rows_with_states());
@@ -2997,4 +3014,48 @@ fn a_pressed_style_writes_the_active_cells_and_the_press_look() {
         (w.looks[0].rest, w.looks[0].pressed),
         (0xffff_ffff, 0xff8a_6dff)
     );
+    // The theme's transition is the worklet's press, and its release eases
+    // the same way.
+    assert_eq!(
+        (w.press_transition.kind, w.press_transition.ms),
+        (2, 1500.0)
+    );
+    assert_eq!(w.release_transition.kind, 0);
+}
+
+#[test]
+fn a_map_rewrites_a_string_cell_by_its_value() {
+    let uri = PropId::from_name("uri").unwrap();
+    let (mut e, mut host) = engine(Work {
+        rows: vec![RowRule {
+            select: Selector::Prefix {
+                prop: uri,
+                prefix: "emoji://".into(),
+            },
+            action: RowAction::Map {
+                prop: uri,
+                to: [(
+                    "emoji://1f525".to_string(),
+                    "data:image/png;base64,AA".to_string(),
+                )]
+                .into_iter()
+                .collect(),
+            },
+        }],
+        ..Work::default()
+    });
+    let mut t = Turn::new();
+    for (node, u) in [(50, "emoji://1f525"), (51, "emoji://2764-fe0f")] {
+        t.push(NodeOp::Create {
+            node,
+            kind: ElementKind::IMAGE,
+            props: vec![(uri, str(u))],
+        });
+    }
+    send(&mut e, &mut host, &t);
+    assert_eq!(
+        host.props().get(50, uri),
+        Some(&str("data:image/png;base64,AA"))
+    );
+    assert_eq!(host.props().get(51, uri), Some(&str("emoji://2764-fe0f")));
 }

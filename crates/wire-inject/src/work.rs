@@ -213,6 +213,14 @@ pub enum RowAction {
     /// it is pressed, eased as the worklet eases its own. A node without
     /// one is left alone.
     Pressed(Pressed),
+    /// The node's `prop` string cell, when it holds one of `to`'s keys, is
+    /// written as that key's value: one rule for a table of images by
+    /// name.
+    Map {
+        #[serde(with = "crate::json::prop")]
+        prop: PropId,
+        to: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// What [`RowAction::Pressed`] draws while a node is pressed. `None` leaves
@@ -229,6 +237,63 @@ pub struct Pressed {
     /// 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
+    /// How the colours move in when the node is pressed. `None` keeps the
+    /// worklet's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<Ease>,
+    /// How they move back when it is let go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<Ease>,
+}
+
+/// How the motion engine moves a value: a timed curve or a spring.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Ease {
+    /// `ms` along `easing`, the engine's kind: 0 linear, 1 ease-in-out,
+    /// 2 ease-in, 3 ease-out (quadratic), 4 ease-out cubic, 5 the cubic
+    /// Bezier `bezier`.
+    Curve {
+        ms: f32,
+        easing: u32,
+        #[serde(default)]
+        bezier: [f32; 4],
+    },
+    /// A spring of `stiffness` and `damping` on `mass`.
+    Spring {
+        mass: f32,
+        stiffness: f32,
+        damping: f32,
+    },
+}
+
+impl Ease {
+    /// `base` moving this way. Its other half stays as it is, since the
+    /// engine reads both.
+    pub fn on(
+        self,
+        mut base: rekindle_wire::motion::worklet::Transition,
+    ) -> rekindle_wire::motion::worklet::Transition {
+        match self {
+            Ease::Curve { ms, easing, bezier } => {
+                base.kind = 2;
+                base.ms = ms.max(0.0);
+                base.easing = easing.min(5);
+                base.bezier = bezier;
+            }
+            Ease::Spring {
+                mass,
+                stiffness,
+                damping,
+            } => {
+                base.kind = 1;
+                base.mass = mass;
+                base.stiffness = stiffness;
+                base.damping = damping;
+            }
+        }
+        base
+    }
 }
 
 /// What happens to a press on a guest node `select` finds. The first rule

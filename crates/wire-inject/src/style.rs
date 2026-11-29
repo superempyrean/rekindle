@@ -34,7 +34,7 @@ use rekindle_wire::{PropId, Value};
 
 use rekindle_wire::{ElementKind, NodeId};
 
-use crate::{Cell, Mount, MountNode, Pressed, RowAction, RowRule, Selector};
+use crate::{Cell, Ease, Mount, MountNode, Pressed, RowAction, RowRule, Selector};
 
 /// A fill: `0xAARRGGBB` colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,9 +189,18 @@ impl Style {
     }
 }
 
+/// How a pressed style moves in and out where the guest eases it (a
+/// `press_look` button). `None` keeps the guest's own motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    pub press: Option<Ease>,
+    pub release: Option<Ease>,
+}
+
 /// The rules that draw `style` in `state` on the guest's nodes `select`
-/// finds (see [`State`]). Empty for a style that sets nothing a state draws.
-pub fn state_rules(select: Selector, state: State, style: &Style) -> Vec<RowRule> {
+/// finds (see [`State`]), a pressed one moving as `motion` says. Empty for
+/// a style that sets nothing a state draws.
+pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion) -> Vec<RowRule> {
     let in_surface = Selector::Any(vec![select.clone(), select.clone().within()]);
     match state {
         State::Selected => {
@@ -224,8 +233,12 @@ pub fn state_rules(select: Selector, state: State, style: &Style) -> Vec<RowRule
                 }),
                 border: style.border.map(|(_, c)| c),
                 opacity: style.opacity,
+                press: motion.press,
+                release: motion.release,
             };
-            if !style.hidden && pressed != Pressed::default() {
+            if !style.hidden
+                && (pressed.background, pressed.border, pressed.opacity) != (None, None, None)
+            {
                 out.push(RowRule {
                     select: Selector::All(vec![Selector::HasCell(prop("worklet")), in_surface]),
                     action: RowAction::Pressed(pressed),
@@ -496,14 +509,19 @@ mod tests {
                 "activeShadow"
             ]
         );
-        let rules = state_rules(Selector::Label("x".into()), State::Pressed, &style);
+        let rules = state_rules(
+            Selector::Label("x".into()),
+            State::Pressed,
+            &style,
+            Motion::default(),
+        );
         assert_eq!(rules.len(), 2);
         assert_eq!(
             rules[1].action,
             RowAction::Pressed(Pressed {
                 background: Some(0xff8a_6dff),
                 border: Some(0xff00_ff00),
-                opacity: None,
+                ..Pressed::default()
             })
         );
     }

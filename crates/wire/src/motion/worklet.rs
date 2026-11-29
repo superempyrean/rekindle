@@ -275,10 +275,15 @@ impl PressLook {
     /// Move `channel` to `pressed` while the view is pressed: the pressed
     /// value of its look, or a look of its own that eases from `rest` and
     /// is written only while pressed, so the view's own cell shows at rest.
-    /// False when the worklet has no value to ease its looks with.
+    /// A worklet with no value to ease its looks with (a button that only
+    /// shrinks) reads its looks from the press value instead, so the
+    /// colour changes at once. False when it has neither.
     pub fn set_pressed(&mut self, channel: Channel, rest: u32, pressed: u32) -> bool {
         if self.look == u32::MAX {
-            return false;
+            if self.press == u32::MAX {
+                return false;
+            }
+            self.look = self.press;
         }
         let id = channel as u32;
         match self.looks.iter_mut().find(|l| l.channel == id) {

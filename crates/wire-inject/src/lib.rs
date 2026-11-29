@@ -107,8 +107,9 @@ pub use pick::{Basis, Candidate, Pick};
 pub use select::{Selector, TEXT};
 pub use switches::{NodeCells, Switch, SwitchState, Switches};
 pub use work::{
-    Cell, ColorRole, Handler, LabelRule, Mount, MountNode, PluginPress, PluginText, PressAction,
-    PressRule, Pressed, PropRecolor, Recolor, RowAction, RowRule, Work, WorkError, Write,
+    Cell, ColorRole, Ease, Handler, LabelRule, Mount, MountNode, PluginPress, PluginText,
+    PressAction, PressRule, Pressed, PropRecolor, Recolor, RowAction, RowRule, Work, WorkError,
+    Write,
 };
 
 /// The first of the node ids rekindle takes for its own nodes.
@@ -957,7 +958,7 @@ impl Engine {
                     from,
                     to,
                 }),
-                RowAction::Cells(_) | RowAction::Pressed(_) => {}
+                RowAction::Cells(_) | RowAction::Pressed(_) | RowAction::Map { .. } => {}
             }
         }
         (drop, rewrites)
@@ -1470,6 +1471,18 @@ impl Engine {
                         }
                     }
                 }
+                RowAction::Map { prop, to } => {
+                    for n in guest.select(&rule.select) {
+                        if self.mirror.node(n).is_none() {
+                            continue;
+                        }
+                        if let Some(Value::Str(s)) = self.guest.props().get(n, *prop)
+                            && let Some(v) = to.get(s)
+                        {
+                            writes.push((n, vec![(*prop, Value::Str(v.clone()))]));
+                        }
+                    }
+                }
                 RowAction::Drop | RowAction::Replace { .. } => {}
             }
         }
@@ -1601,6 +1614,11 @@ impl Engine {
                 .and_then(Value::as_color)
                 .unwrap_or(c & 0x00ff_ffff)
         };
+        // A button that only shrinks has no value to ease its looks with,
+        // so the press value drives them and they change at once.
+        if look.look == u32::MAX {
+            look.look = look.press;
+        }
         let mut drawn = false;
         if let Some(c) = pressed.background {
             drawn |= look.set_pressed(
@@ -1621,6 +1639,20 @@ impl Engine {
         {
             look.opacity[1] = o.clamp(0.0, 1.0);
             drawn = true;
+        }
+        if drawn {
+            if let Some(e) = pressed.press {
+                look.press_transition = e.on(look.press_transition);
+            }
+            if let Some(e) = pressed.release {
+                // A releasing kind of 0 eases back as the press does.
+                let base = if look.release_transition.kind == 0 {
+                    look.press_transition
+                } else {
+                    look.release_transition
+                };
+                look.release_transition = e.on(base);
+            }
         }
         drawn.then(|| look.to_worklet().to_value())
     }
