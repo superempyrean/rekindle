@@ -250,7 +250,8 @@ pub enum EasedBy {
 /// What [`RowAction::Eased`] draws in its state, and how it moves there.
 /// `None` leaves a property alone. Each value of the look at rest that the
 /// rule leaves out is the node's own, as the guest last drew it outside the
-/// state, or the state's colour made clear when it has none.
+/// state (or when the node was first found, if it was in the state then),
+/// or the state's colour made clear when it has none.
 ///
 /// The node's own cell of each eased property is written at rest, so a
 /// change the guest draws at once in the state (a selected row's fill)

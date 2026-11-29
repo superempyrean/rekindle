@@ -273,6 +273,7 @@ impl Style {
         }
         if eases.color && self.color.is_some() {
             e.color = self.color;
+            at_once.color = None;
         }
         let any = (e.background, e.border, e.opacity, e.color) != (None, None, None, None);
         (any.then_some(e), at_once)
@@ -289,94 +290,115 @@ impl Style {
 /// on another pressable node through one of rekindle's. A text's colour
 /// eases on a text node, and changes at once on the text under another.
 pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion) -> Vec<RowRule> {
-    let in_surface = Selector::Any(vec![select.clone(), select.clone().within()]);
     match state {
-        State::Selected => {
-            let selected = Selector::Cell {
-                prop: prop("accessibilitySelected"),
-                value: Value::Bool(true),
-            };
-            let target = Selector::Any(vec![
-                Selector::All(vec![selected.clone(), in_surface.clone()]),
-                Selector::All(vec![selected.within(), select.clone()]),
-            ]);
-            let (eased, at_once) = style.eased(EasedBy::Selected, &motion);
-            let Some(eased) = eased else {
-                return rules(target, style);
-            };
-            let marked = Selector::HasCell(prop("accessibilitySelected"));
-            let mut out = vec![RowRule {
-                select: Selector::Any(vec![
-                    Selector::All(vec![marked.clone(), in_surface]),
-                    Selector::All(vec![marked.within(), select]),
-                ]),
-                action: RowAction::Eased(eased),
-            }];
-            out.extend(rules(target, &at_once));
-            out
-        }
-        State::Pressed => {
-            let pressable = Selector::Any(vec![
-                Selector::HasCell(prop("activeBackground")),
-                Selector::cell(prop("role"), "button"),
-            ]);
-            let worklet = Selector::HasCell(prop("worklet"));
-            let (eased, at_once) = style.eased(EasedBy::Pressed, &motion);
-            let mut out = Vec::new();
-            let cells = at_once.pressed_cells();
-            if !cells.is_empty() {
-                out.push(RowRule {
-                    select: Selector::All(vec![pressable.clone(), in_surface.clone()]),
-                    action: RowAction::Cells(cells),
-                });
-            }
-            if let Some(eased) = eased {
-                // A button keeps the `active` cells of what its own worklet
-                // eases.
-                let own = Style {
-                    background: eased.background.and(style.background),
-                    border: eased.border.and(style.border),
-                    opacity: eased.opacity,
-                    ..Style::default()
-                };
-                let cells = own.pressed_cells();
-                if !cells.is_empty() {
-                    out.push(RowRule {
-                        select: Selector::All(vec![
-                            pressable.clone(),
-                            worklet.clone(),
-                            in_surface.clone(),
-                        ]),
-                        action: RowAction::Cells(cells),
-                    });
-                }
-                out.push(RowRule {
-                    select: Selector::All(vec![
-                        pressable,
-                        Selector::Not(Box::new(worklet.clone())),
-                        in_surface.clone(),
-                    ]),
-                    action: RowAction::Eased(eased),
-                });
-            }
-            let pressed = Pressed {
-                background: style.fill_color(),
-                border: style.border.map(|(_, c)| c),
-                opacity: style.opacity,
-                press: motion.press,
-                release: motion.release,
-            };
-            if !style.hidden
-                && (pressed.background, pressed.border, pressed.opacity) != (None, None, None)
-            {
-                out.push(RowRule {
-                    select: Selector::All(vec![worklet, in_surface]),
-                    action: RowAction::Pressed(pressed),
-                });
-            }
-            out
-        }
+        State::Selected => selected_rules(select, style, &motion),
+        State::Pressed => pressed_rules(select, style, &motion),
     }
+}
+
+/// [`state_rules`] for [`State::Selected`].
+fn selected_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRule> {
+    let in_surface = Selector::Any(vec![select.clone(), select.clone().within()]);
+    let selected = Selector::Cell {
+        prop: prop("accessibilitySelected"),
+        value: Value::Bool(true),
+    };
+    let target = Selector::Any(vec![
+        Selector::All(vec![selected.clone(), in_surface.clone()]),
+        Selector::All(vec![selected.within(), select.clone()]),
+    ]);
+    let (eased, at_once) = style.eased(EasedBy::Selected, motion);
+    let Some(eased) = eased else {
+        return rules(target, style);
+    };
+    // A node with a worklet of the guest's keeps it, and changes at once.
+    let worklet = Selector::HasCell(prop("worklet"));
+    let plain = Selector::Not(Box::new(worklet.clone()));
+    let marked = Selector::HasCell(prop("accessibilitySelected"));
+    let mut out = vec![RowRule {
+        select: Selector::All(vec![
+            Selector::Any(vec![
+                Selector::All(vec![marked.clone(), in_surface]),
+                Selector::All(vec![marked.within(), select]),
+            ]),
+            plain.clone(),
+        ]),
+        action: RowAction::Eased(eased),
+    }];
+    let eased_target = Selector::All(vec![target.clone(), plain]);
+    // The text inside a row the state changes at once: its colour eases on
+    // a text node the rule selects.
+    if let Some(c) = eased.color {
+        out.push(RowRule {
+            select: Selector::All(vec![
+                Selector::Kind(ElementKind::TEXT),
+                eased_target.clone().within(),
+                Selector::Not(Box::new(eased_target.clone())),
+            ]),
+            action: RowAction::Cells(vec![Cell::new(prop("color"), Value::color(c))]),
+        });
+    }
+    out.extend(rules(eased_target, &at_once));
+    out.extend(rules(Selector::All(vec![target, worklet]), style));
+    out
+}
+
+/// [`state_rules`] for [`State::Pressed`].
+fn pressed_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRule> {
+    let in_surface = Selector::Any(vec![select.clone(), select.within()]);
+    let pressable = Selector::Any(vec![
+        Selector::HasCell(prop("activeBackground")),
+        Selector::cell(prop("role"), "button"),
+    ]);
+    let worklet = Selector::HasCell(prop("worklet"));
+    let (eased, at_once) = style.eased(EasedBy::Pressed, motion);
+    let mut out = Vec::new();
+    let cells = at_once.pressed_cells();
+    if !cells.is_empty() {
+        out.push(RowRule {
+            select: Selector::All(vec![pressable.clone(), in_surface.clone()]),
+            action: RowAction::Cells(cells),
+        });
+    }
+    if let Some(eased) = eased {
+        // A button keeps the `active` cells of what its own worklet eases.
+        let own = Style {
+            background: eased.background.and(style.background),
+            border: eased.border.and(style.border),
+            opacity: eased.opacity,
+            ..Style::default()
+        };
+        let cells = own.pressed_cells();
+        if !cells.is_empty() {
+            out.push(RowRule {
+                select: Selector::All(vec![pressable.clone(), worklet.clone(), in_surface.clone()]),
+                action: RowAction::Cells(cells),
+            });
+        }
+        out.push(RowRule {
+            select: Selector::All(vec![
+                pressable,
+                Selector::Not(Box::new(worklet.clone())),
+                in_surface.clone(),
+            ]),
+            action: RowAction::Eased(eased),
+        });
+    }
+    let pressed = Pressed {
+        background: style.fill_color(),
+        border: style.border.map(|(_, c)| c),
+        opacity: style.opacity,
+        press: motion.press,
+        release: motion.release,
+    };
+    if !style.hidden && (pressed.background, pressed.border, pressed.opacity) != (None, None, None)
+    {
+        out.push(RowRule {
+            select: Selector::All(vec![worklet, in_surface]),
+            action: RowAction::Pressed(pressed),
+        });
+    }
+    out
 }
 
 /// The rules that draw `style` on the guest's nodes `select` finds: drop

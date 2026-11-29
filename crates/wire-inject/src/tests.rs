@@ -3235,6 +3235,102 @@ fn a_pressed_row_eases_on_its_pressed_input_and_a_button_keeps_its_own() {
 }
 
 #[test]
+fn an_eased_text_colour_holds_its_cell_over_the_selected_rule() {
+    // The text in a selected row: its colour eases, so the rule that
+    // writes the selected colour at once leaves the text's cell to it.
+    let row = Selector::Prefix {
+        prop: a11y::ID,
+        prefix: "row:".into(),
+    };
+    let name = Selector::All(vec![Selector::Kind(ElementKind::TEXT), row.within()]);
+    let style = style::Style {
+        color: Some(0xffff_cc66),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(
+            name,
+            style::State::Selected,
+            &style,
+            eased_motion(style::Eases {
+                color: true,
+                ..style::Eases::default()
+            }),
+        ),
+        ..Work::default()
+    });
+    let mut t = Turn::new();
+    t.push(NodeOp::Create {
+        node: 1,
+        kind: ElementKind::VIEW,
+        props: vec![
+            (a11y::ID, str("row:1")),
+            (a11y::SELECTED, Value::Bool(true)),
+        ],
+    });
+    t.push(NodeOp::Create {
+        node: 2,
+        kind: ElementKind::TEXT,
+        props: vec![(ids::COLOR, Value::color(0xffdd_dddd))],
+    });
+    t.push(NodeOp::Children {
+        node: 1,
+        children: vec![2],
+    });
+    send(&mut e, &mut host, &t);
+    let look = press_look(&host, 2).unwrap();
+    assert_eq!(
+        (look.looks[0].rest, look.looks[0].pressed),
+        (0xffdd_dddd, 0xffff_cc66)
+    );
+    // The cell holds the look at rest, turn after turn.
+    let rest = Some(Value::color(look.looks[0].rest));
+    assert_eq!(host.props().get(2, ids::COLOR).cloned(), rest);
+    let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    assert!(!mentions(&applied, 2));
+    assert_eq!(host.props().get(2, ids::COLOR).cloned(), rest);
+}
+
+#[test]
+fn a_selected_node_with_the_guests_worklet_keeps_it() {
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        background: Some(style::Fill::Solid(0x33ff_cc66)),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(
+            list,
+            style::State::Selected,
+            &style,
+            eased_motion(style::Eases {
+                background: true,
+                ..style::Eases::default()
+            }),
+        ),
+        ..Work::default()
+    });
+    let mut t = rows_with_states();
+    let words = Value::words(&[0x3753_2b2c, 183, 184]);
+    t.push(NodeOp::Update {
+        node: 3,
+        props: vec![(rekindle_wire::motion::ids::WORKLET, words.clone())],
+    });
+    send(&mut e, &mut host, &t);
+    // The selected row has a worklet of the guest's: its fill changes at
+    // once, and the other rows ease.
+    assert_eq!(
+        host.props().get(3, rekindle_wire::motion::ids::WORKLET),
+        Some(&words)
+    );
+    assert_eq!(
+        host.props().get(3, ids::BACKGROUND),
+        Some(&Value::color(0x33ff_cc66))
+    );
+    assert!(press_look(&host, 2).is_some());
+}
+
+#[test]
 fn a_map_rewrites_a_string_cell_by_its_value() {
     let uri = PropId::from_name("uri").unwrap();
     let (mut e, mut host) = engine(Work {

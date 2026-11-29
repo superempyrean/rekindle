@@ -1643,6 +1643,11 @@ impl Engine {
         }
         for f in found {
             if let Some(cells) = self.eased_node(&f, &mut words) {
+                // The eased look holds the cells it writes, over another
+                // rule's in the state.
+                for (_, earlier) in ruled.iter_mut().filter(|(n, _)| *n == f.node) {
+                    earlier.retain(|(p, _)| !cells.iter().any(|(q, _)| q == p));
+                }
                 ruled.push((f.node, cells));
             }
         }
@@ -1741,7 +1746,7 @@ impl Engine {
                 EasedNode {
                     values,
                     on: state,
-                    own: EasedRest::default(),
+                    own: f.own,
                 },
             );
         }
@@ -1750,7 +1755,9 @@ impl Engine {
             words.extend([code::SET, node.values, bits(state)]);
             node.on = state;
         }
-        // Outside the state, the guest's own look is the look at rest.
+        // Outside the state, the guest's own look is the look at rest. A
+        // node first found in its state keeps the look it had then until it
+        // leaves.
         if !state {
             node.own = f.own;
         }
