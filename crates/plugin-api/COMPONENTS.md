@@ -113,7 +113,7 @@ Events: `change`. `change` carries index.
 | `options` | texts | The choices. |
 | `selected` | number | The index of the chosen one. |
 
-Desktop: A box with the chosen option that shows the options under it when clicked, as `Div`s in the client's tokens. Drawing it as the client's own `SelectView`, an entity the client makes per select, isn't built yet.
+Desktop: The client's own select, which draws its own menu of options. A build without it draws a box with the chosen option that shows the options under it when clicked.
 
 Phones: A row of chips, as `tabs` draws them.
 

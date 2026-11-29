@@ -592,8 +592,8 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
             "`:selected` is drawn on channel.name, the open channel's name, and on no other surface.",
         ),
         (Some(Desktop), State::Focused) => (
-            Support::None,
-            "Rules for `:focused` aren't drawn on desktop; the surface keeps the client's look.",
+            Support::Approximate,
+            "`:focused` is drawn while the keyboard focus is in the surface. A focused part with more than two children, such as a list, isn't seen.",
         ),
         _ => none,
     }
@@ -1097,14 +1097,10 @@ mod tests {
             })
         );
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
-        // Focus rules are dropped; selected is approximate and kept, and so
-        // is the opacity transition.
-        assert_eq!(desktop.len(), 4);
-        assert!(
-            desktop
-                .iter()
-                .all(|d| d.select.state != Some(State::Focused))
-        );
+        // Every rule is kept: hover, selected and focus are approximate,
+        // and so is the opacity transition.
+        assert_eq!(desktop.len(), 5);
+        assert_eq!(desktop[3].select.state, Some(State::Focused));
         assert_eq!(desktop[0].transition.as_ref().unwrap().properties.len(), 5);
         // Opacity's transition, hover, selected, focus and the HTML text's
         // colour.
