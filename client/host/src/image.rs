@@ -107,7 +107,18 @@ pub(crate) fn image_path() -> anyhow::Result<std::path::PathBuf> {
     }
     let p = crate::android::config_file(DEFAULT_IMAGE);
     if p.exists() {
-        return Ok(p);
+        // An update of the app maps a new library, and the copy an earlier
+        // build left resolves the anchors to that build's addresses.
+        let copy = copy_build_id(&p);
+        let loaded = loaded_image().and_then(|l| l.build_id);
+        match (copy, loaded) {
+            (Some(copy), Some(loaded)) if copy != loaded => crate::android::log(&format!(
+                "image: the copy in the config dir is build {}, the loaded library {}; copying it again",
+                crate::hex(&copy),
+                crate::hex(&loaded)
+            )),
+            _ => return Ok(p),
+        }
     }
     // No adb-seeded copy: on a one-tap install the library is mapped straight
     // from the APK and has no extracted file, so copy it out of the APK once.
@@ -117,6 +128,19 @@ pub(crate) fn image_path() -> anyhow::Result<std::path::PathBuf> {
         anyhow::anyhow!("{IMAGE_ENV} is not set and {} is missing: {e}", p.display())
     })?;
     Ok(p)
+}
+
+/// The GNU build ID of the library copy at `path`, from its first page.
+#[cfg(target_os = "android")]
+fn copy_build_id(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    rekindle_hook::elf::file_build_id(&head).map(<[u8]>::to_vec)
 }
 
 /// The file name of the client's library: [`IMAGE_ENV`]'s, or the default

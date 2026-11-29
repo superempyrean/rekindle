@@ -110,6 +110,37 @@ pub fn gnu_build_id(notes: &[u8]) -> Option<&[u8]> {
     None
 }
 
+/// The GNU build ID of a 64-bit little-endian ELF file, from `head`, the
+/// file's first bytes: its `PT_NOTE` segments, read through the program
+/// headers. `None` if `head` is too short to hold them, or no note holds a
+/// build ID. The notes of a linked shared object follow its program headers
+/// within the first page.
+pub fn file_build_id(head: &[u8]) -> Option<&[u8]> {
+    const PT_NOTE: u32 = 4;
+    let u16_at = |at: usize| Some(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let u64_at = |at: usize| {
+        let v = u64::from_le_bytes(head.get(at..at + 8)?.try_into().ok()?);
+        usize::try_from(v).ok()
+    };
+    // ELFCLASS64, ELFDATA2LSB.
+    if head.get(..6)? != b"\x7fELF\x02\x01" {
+        return None;
+    }
+    let (phoff, phentsize, phnum) = (u64_at(0x20)?, usize::from(u16_at(0x36)?), u16_at(0x38)?);
+    for i in 0..usize::from(phnum) {
+        let ph = phoff.checked_add(i.checked_mul(phentsize)?)?;
+        if u32_at(ph)? != PT_NOTE {
+            continue;
+        }
+        let (offset, size) = (u64_at(ph + 8)?, u64_at(ph + 0x20)?);
+        if let Some(id) = gnu_build_id(head.get(offset..offset.checked_add(size)?)?) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +167,44 @@ mod tests {
         assert_eq!(gnu_build_id(&note(b"Go\0\0", 3, &id)), None);
         assert_eq!(gnu_build_id(&notes[..notes.len() - 4]), None);
         assert_eq!(gnu_build_id(&[]), None);
+    }
+
+    /// An ELF64 header and two program headers, a `PT_LOAD` and a
+    /// `PT_NOTE`, then the notes.
+    fn elf_with_notes(notes: &[u8]) -> Vec<u8> {
+        let (phoff, phentsize) = (0x40usize, 0x38usize);
+        let notes_at = phoff + 2 * phentsize;
+        let mut f = vec![0u8; notes_at];
+        f[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        f[0x20..0x28].copy_from_slice(&(phoff as u64).to_le_bytes());
+        f[0x36..0x38].copy_from_slice(&(phentsize as u16).to_le_bytes());
+        f[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+        let ph = |f: &mut Vec<u8>, i: usize, kind: u32, offset: usize, size: usize| {
+            let at = phoff + i * phentsize;
+            f[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            f[at + 8..at + 16].copy_from_slice(&(offset as u64).to_le_bytes());
+            f[at + 0x20..at + 0x28].copy_from_slice(&(size as u64).to_le_bytes());
+        };
+        ph(&mut f, 0, 1, 0, 0x1000);
+        ph(&mut f, 1, 4, notes_at, notes.len());
+        f.extend_from_slice(notes);
+        f
+    }
+
+    #[test]
+    fn a_files_build_id_is_read_from_its_note_segment() {
+        let id = [0x0b, 0xad, 0xf0, 0x0d, 0x11];
+        let mut notes = note(b"Android\0", 1, &[0x18, 0, 0, 0]);
+        notes.extend(note(b"GNU\0", 3, &id));
+        let elf = elf_with_notes(&notes);
+        assert_eq!(file_build_id(&elf), Some(&id[..]));
+        // The notes cut off, or no ELF.
+        assert_eq!(file_build_id(&elf[..elf.len() - 4]), None);
+        assert_eq!(file_build_id(b"MZ not an elf"), None);
+        assert_eq!(
+            file_build_id(&elf_with_notes(&note(b"Android\0", 1, &[1]))),
+            None
+        );
     }
 
     #[test]

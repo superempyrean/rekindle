@@ -7,8 +7,9 @@
 //! the central directory, and copies out the entries the host needs:
 //!
 //! - [`seed_config`] mirrors `assets/rekindle/` into the config dir on first
-//!   run (anchors, the plugin home, themes), and [`seed_missing`] adds the
-//!   top-level files an update bundles that the dir doesn't have.
+//!   run (anchors, the plugin home, themes), and [`seed_update`] copies the
+//!   top-level files an update bundles that the dir lacks or that changed
+//!   since they were seeded.
 //! - [`extract_library`] copies the client library out so the anchors have a
 //!   file to resolve against ([`crate::image`]), since a library mapped with
 //!   `extractNativeLibs=false` has no extracted file of its own.
@@ -35,6 +36,7 @@ pub(crate) fn seed_config(dest: &Path) -> Result<usize> {
         let Ok(entries) = central_directory(&apk) else {
             continue;
         };
+        let mut seeded = Seeded::default();
         for e in &entries {
             let Some(rel) = e.name.strip_prefix(ASSET_PREFIX) else {
                 continue;
@@ -50,45 +52,100 @@ pub(crate) fn seed_config(dest: &Path) -> Result<usize> {
                 std::fs::create_dir_all(parent)?;
             }
             let bytes = read_entry(&apk, e)?;
+            if !rel.contains('/') {
+                seeded.0.insert(rel.to_string(), sha256(&bytes));
+            }
             std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
             written += 1;
         }
         if written > 0 {
+            seeded.save(dest)?;
             break;
         }
     }
     Ok(written)
 }
 
-/// Copy each top-level file of `assets/rekindle/` that `dest` doesn't have
-/// yet, returning how many were written. Plugins and files the user changed
-/// stay as they are.
-pub(crate) fn seed_missing(dest: &Path) -> Result<usize> {
+/// Copy each top-level file of `assets/rekindle/` that `dest` doesn't have,
+/// or whose bundled copy changed since it was last seeded, returning how many
+/// were written. An update of the app bundles the anchors and the wire map
+/// of its own build. A file the APK bundles unchanged stays as it is, edited
+/// or not, and so do the plugins and the home's own config.
+pub(crate) fn seed_update(dest: &Path) -> Result<usize> {
     for apk in apk_paths() {
         let Ok(entries) = central_directory(&apk) else {
             continue;
         };
+        let mut seeded = Seeded::load(dest);
+        let before = seeded.clone();
         let mut written = 0;
         for e in &entries {
             let Some(rel) = e.name.strip_prefix(ASSET_PREFIX) else {
                 continue;
             };
-            if rel.is_empty() || rel.contains('/') || dest.join(rel).exists() {
+            if rel.is_empty() || rel.contains('/') {
+                continue;
+            }
+            let out = dest.join(rel);
+            let exists = out.exists();
+            if exists && rel == rekindle_plugin_host::home::CONFIG_FILE {
                 continue;
             }
             if e.method != STORED {
                 bail!("{} in {} is not stored", e.name, apk.display());
             }
-            let out = dest.join(rel);
-            std::fs::write(&out, read_entry(&apk, e)?)
-                .with_context(|| format!("writing {}", out.display()))?;
-            written += 1;
+            let bytes = read_entry(&apk, e)?;
+            let bundled = sha256(&bytes);
+            let last = match seeded.0.get(rel) {
+                Some(sha) => Some(sha.clone()),
+                // An install seeded before the record was kept: what's in
+                // the dir stands for what was seeded.
+                None if exists => std::fs::read(&out).ok().map(|b| sha256(&b)),
+                None => None,
+            };
+            if !exists || last.as_ref() != Some(&bundled) {
+                std::fs::write(&out, bytes)
+                    .with_context(|| format!("writing {}", out.display()))?;
+                written += 1;
+            }
+            seeded.0.insert(rel.to_string(), bundled);
+        }
+        if seeded != before {
+            seeded.save(dest)?;
         }
         if entries.iter().any(|e| e.name.starts_with(ASSET_PREFIX)) {
             return Ok(written);
         }
     }
     Ok(0)
+}
+
+/// The record of the top-level files last seeded into the config dir, by
+/// name, as the SHA-256 of the APK's copy.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Seeded(std::collections::BTreeMap<String, String>);
+
+impl Seeded {
+    /// The record's file in the config dir.
+    const FILE: &'static str = "seeded.json";
+
+    fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join(Self::FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, dir: &Path) -> Result<()> {
+        let path = dir.join(Self::FILE);
+        std::fs::write(&path, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    crate::hex(&sha2::Sha256::digest(bytes))
 }
 
 /// Copy the client library named `file` (found in any `lib/<abi>/` of the

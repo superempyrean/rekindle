@@ -112,12 +112,13 @@ fn resolve_config_dir() -> PathBuf {
             Err(e) => log(&format!("config: no bundled config seeded: {e}")),
         }
     } else {
-        // An update can bundle a file an earlier install didn't, such as
-        // the look (`panel.json`).
-        match apk::seed_missing(&app) {
+        // An update bundles its own build's anchors and wire map, and can
+        // bundle a file an earlier install didn't, such as the look
+        // (`panel.json`).
+        match apk::seed_update(&app) {
             Ok(0) => {}
             Ok(n) => log(&format!(
-                "config: {n} files new in the APK seeded into {}",
+                "config: {n} files new or changed in the APK seeded into {}",
                 app.display()
             )),
             Err(e) => log(&format!("config: new bundled files not seeded: {e}")),

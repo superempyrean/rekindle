@@ -60,6 +60,9 @@ use crate::theme;
 /// What an installed component is called (`plugins/<id>/plugin.wasm`).
 const WASM_FILE: &str = "plugin.wasm";
 
+/// The home's own settings ([`Config`]), at its root.
+pub const CONFIG_FILE: &str = "config.json";
+
 /// Shown before developer mode is turned on.
 pub const DEVELOPER_MODE_WARNING: &str = "\
 Developer mode lets you install plugins that are not part of rekindle and
@@ -471,7 +474,7 @@ impl Home {
     }
 
     fn config_path(&self) -> PathBuf {
-        self.root.join("config.json")
+        self.root.join(CONFIG_FILE)
     }
 
     fn record_path(&self, id: &str) -> PathBuf {
