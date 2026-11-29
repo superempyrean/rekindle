@@ -642,9 +642,23 @@ pub(crate) fn assets(
                 Fit::Contain => "fit",
                 Fit::Fill => "fill",
             };
+            let uri = data_uri(image);
             drawn
                 .mounts
-                .push(background(under, &data_uri(image), fit, b.opacity, b.dim));
+                .push(background(under, &uri, fit, b.opacity, b.dim));
+            // The phones stack the chat's panel over the channel list's,
+            // so under translucent fills the list shows through the chat.
+            // The picture goes under the chat's panel too, and covers it.
+            if let (Under::App, Some(panel)) = (b.under, map.get("chat-panel")) {
+                drawn.mounts.push(style::backdrop(
+                    panel.clone(),
+                    BACKDROP_IDS + 0x10,
+                    &uri,
+                    fit,
+                    b.opacity,
+                    b.dim,
+                ));
+            }
         }
     }
 }
