@@ -40,6 +40,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub use rekindle_extension::LiveSelection;
+/// Plugins' keybinds, for a platform that offers them.
+pub use rekindle_extension::keybinds;
 /// A platform that reaches the client's cache store hands it to the
 /// plugins' `client-state` queries with [`read_cache`].
 pub use rekindle_extension::read_cache;
@@ -47,9 +49,6 @@ use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
 /// The first-run page, for a platform that can tell a first launch.
 pub use rekindle_extension::welcome;
-/// Plugins' keybinds and channel-header buttons, for a platform that
-/// offers them.
-pub use rekindle_extension::{keybinds, toolbar};
 /// What a platform reports of the client build (`Options::health`).
 pub use rekindle_plugin_host::health;
 
@@ -76,7 +75,7 @@ pub mod styles {
     pub use rekindle_plugin_host::model::{Color, SurfaceStyle};
 }
 use rekindle_extension::{Driver, ExtArgs, RecoveredProfile};
-pub use rekindle_extension::{OwnSettings, draw_user_area, own_settings};
+pub use rekindle_extension::{OwnSettings, draw_channel_toolbar, draw_user_area, own_settings};
 pub use rekindle_plugin_host::backend::cache::{CacheStore, StoreReader};
 use rekindle_plugin_host::manager;
 use rekindle_ui_hook::Widget;
@@ -131,6 +130,8 @@ pub struct Snapshot {
     pub chat_bar: Vec<ChatBarButton>,
     /// The plugins' buttons in the user area, beside mute and deafen.
     pub user_area: Vec<ChatBarButton>,
+    /// The plugins' buttons in the channel header.
+    pub channel_toolbar: Vec<ChatBarButton>,
     pub toasts: Vec<String>,
     /// Each plugin panel, as `plugin/panel`.
     pub panels: Vec<String>,
@@ -525,6 +526,11 @@ fn take(driver: &mut Driver) -> Snapshot {
     };
     let chat_bar = driver.chat_bar_buttons().into_iter().map(button).collect();
     let user_area = driver.user_area_buttons().into_iter().map(button).collect();
+    let channel_toolbar = driver
+        .channel_toolbar_buttons()
+        .into_iter()
+        .map(button)
+        .collect();
     let theme = driver
         .theme_overrides()
         .into_iter()
@@ -543,6 +549,7 @@ fn take(driver: &mut Driver) -> Snapshot {
         plugins,
         chat_bar,
         user_area,
+        channel_toolbar,
         toasts: rekindle_ui_hook::live_toasts()
             .into_iter()
             .map(|t| t.text)

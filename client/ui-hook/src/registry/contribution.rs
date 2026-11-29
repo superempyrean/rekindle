@@ -20,13 +20,15 @@ pub struct Command {
     pub detail: String,
 }
 
-/// A button rekindle contributes, in the chat bar or the user area.
+/// A button rekindle contributes, in the chat bar, the user area or the
+/// channel header.
 #[derive(Clone, Default)]
 pub struct Button {
     pub key: String,
     pub glyph: String,
     pub tooltip: String,
-    /// The slot it is in: `chat-bar.button` or `user-area.button`.
+    /// The slot it is in: `chat-bar.button`, `user-area.button` or
+    /// `channel.toolbar`.
     pub slot: String,
     /// Its icon's contract name, for a platform that draws the client's
     /// own icons.

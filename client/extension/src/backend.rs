@@ -296,6 +296,20 @@ fn user_area_drawn() -> bool {
     USER_AREA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static CHANNEL_TOOLBAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The platform draws `channel.toolbar` items
+/// (`Driver::channel_toolbar_buttons`) and reports their clicks as
+/// `Click::Slot`, whose target is the channel open. Before the plugins
+/// start.
+pub fn draw_channel_toolbar(on: bool) {
+    CHANNEL_TOOLBAR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn channel_toolbar_drawn() -> bool {
+    CHANNEL_TOOLBAR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The platform's reader of the selection, when it has one.
 static SELECTION: Mutex<Option<fn() -> LiveSelection>> = Mutex::new(None);
 
@@ -400,16 +414,23 @@ impl DetourBackend {
         tooltip: &str,
         active: bool,
     ) {
+        // The channel header's button shows the client's own tooltip,
+        // which names no plugin.
+        let tooltip = if slot == SLOT_CHANNEL_TOOLBAR {
+            tooltip.to_string()
+        } else {
+            format!("{tooltip} · {plugin}")
+        };
         let button = Button {
             key: key(plugin, id),
             glyph: glyph(icon).to_string(),
-            tooltip: format!("{tooltip} · {plugin}"),
+            tooltip,
             slot: slot.to_string(),
             icon: crate::convert::icon_name(icon).to_string(),
             active,
         };
         let mut b = self.shared.buttons.lock().unwrap();
-        b.retain(|(p, x)| !(p == plugin && x.key == button.key));
+        b.retain(|(p, x)| !(p == plugin && x.key == button.key && x.slot == button.slot));
         b.push((plugin.to_string(), button));
     }
 
@@ -761,13 +782,12 @@ impl ClientBackend for DetourBackend {
         if self.shared.picker_tabs.lock().unwrap().is_some() {
             slots.push(SLOT_EXPRESSION_PICKER_TAB.to_string());
         }
-        if crate::toolbar::offered() {
+        if channel_toolbar_drawn() {
             slots.push(SLOT_CHANNEL_TOOLBAR.to_string());
         }
         slots
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm for each slot")]
     fn add_slot_item(&mut self, plugin: &str, slot: &str, item: SlotItem) -> Result<(), SlotError> {
         match (slot, item) {
             (
@@ -805,24 +825,11 @@ impl ClientBackend for DetourBackend {
                     active,
                     ..
                 },
-            ) => {
-                let icon = serde_json::to_value(icon)
-                    .ok()
-                    .and_then(|v| v.as_str().map(String::from))
-                    .unwrap_or_default();
-                let put = crate::toolbar::put(crate::toolbar::ToolbarButton {
-                    plugin: plugin.to_string(),
-                    id,
-                    icon,
-                    tooltip,
-                    active,
-                });
-                if put {
-                    Ok(())
-                } else {
-                    Err(SlotError::Unavailable)
-                }
+            ) if channel_toolbar_drawn() => {
+                self.add_button(plugin, slot, &id, icon, &tooltip, active);
+                Ok(())
             }
+            (SLOT_CHANNEL_TOOLBAR, SlotItem::IconButton { .. }) => Err(SlotError::Unavailable),
             (SLOT_PROFILE_SECTION, SlotItem::ListItem { .. }) if !self.profiles_available => {
                 Err(SlotError::Unavailable)
             }
@@ -886,10 +893,6 @@ impl ClientBackend for DetourBackend {
 
     fn remove_slot_item(&mut self, plugin: &str, slot: &str, id: &str) {
         crate::trees::remove_item(plugin, slot, id);
-        if slot == SLOT_CHANNEL_TOOLBAR {
-            crate::toolbar::remove(plugin, id);
-            return;
-        }
         if slot == SLOT_EXPRESSION_PICKER_TAB {
             if let Some(tabs) = self.shared.picker_tabs.lock().unwrap().as_mut() {
                 tabs.retain(|t| !(t.plugin == plugin && t.id == id));
@@ -901,7 +904,16 @@ impl ClientBackend for DetourBackend {
             .buttons
             .lock()
             .unwrap()
-            .retain(|(_, b)| b.key != key);
+            .retain(|(_, b)| !(b.key == key && b.slot == slot));
+        let menu = [
+            SLOT_MESSAGE_MENU,
+            SLOT_USER_MENU,
+            SLOT_CHANNEL_MENU,
+            SLOT_GUILD_MENU,
+        ];
+        if !menu.contains(&slot) {
+            return;
+        }
         let kind = self.menu_kind(slot);
         if let Some(menus) = &mut self.menus {
             menus.retain(|(_, r)| (&r.key, r.kind) != (&key, kind));
@@ -1049,7 +1061,6 @@ impl ClientBackend for DetourBackend {
         self.shared.elements.lock().unwrap().set_raw(plugin, work)
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm for each operation")]
     fn ui_update(&mut self, plugin: &str, op: UiOp) -> Result<(), UiError> {
         match op {
             UiOp::RegisterSlashCommand { command } => {
@@ -1122,13 +1133,6 @@ impl ClientBackend for DetourBackend {
                 rekindle_ui_hook::decor::put_ghost(plugin, channel, id, None);
                 Ok(())
             }
-            UiOp::SetActive { slot, id, active } if slot == SLOT_CHANNEL_TOOLBAR => {
-                if crate::toolbar::set_active(plugin, &id, active) {
-                    Ok(())
-                } else {
-                    Err(UiError::NotFound)
-                }
-            }
             UiOp::RegisterKeybind { id, label, default } => {
                 if crate::keybinds::register(plugin, &id, &label, default.as_deref()) {
                     Ok(())
@@ -1181,7 +1185,6 @@ impl ClientBackend for DetourBackend {
     fn plugin_unloaded(&mut self, plugin: &str) {
         crate::trees::unloaded(plugin);
         crate::keybinds::plugin_unloaded(plugin);
-        crate::toolbar::plugin_unloaded(plugin);
         rekindle_ui_hook::decor::plugin_unloaded(plugin);
         self.shared.surfaces.lock().unwrap().plugin_unloaded(plugin);
         self.shared.elements.lock().unwrap().plugin_unloaded(plugin);
@@ -1502,6 +1505,64 @@ mod tests {
         .unwrap();
         assert!(shown(&b)[0].2);
         draw_user_area(false);
+    }
+
+    /// A channel header button is offered only where the platform draws it
+    /// and keeps the plugin's tooltip. Taking it away leaves the plugin's
+    /// chat-bar button with the same id.
+    #[test]
+    fn channel_toolbar_buttons_follow_the_platform() {
+        let mut b = backend();
+        let button = || SlotItem::IconButton {
+            id: "hide".into(),
+            icon: Icon::EyeOff,
+            image: None,
+            tooltip: "Hide the channel".into(),
+            active: false,
+        };
+        draw_channel_toolbar(false);
+        assert_eq!(
+            b.add_slot_item("p", SLOT_CHANNEL_TOOLBAR, button()),
+            Err(SlotError::Unavailable)
+        );
+        draw_channel_toolbar(true);
+        assert!(
+            b.available_slots()
+                .iter()
+                .any(|s| s == SLOT_CHANNEL_TOOLBAR)
+        );
+        b.add_slot_item("p", SLOT_CHANNEL_TOOLBAR, button())
+            .unwrap();
+        b.add_slot_item("p", SLOT_CHAT_BAR_BUTTON, button())
+            .unwrap();
+        let shown = |b: &DetourBackend| {
+            let all = b.shared.buttons.lock().unwrap();
+            all.iter()
+                .map(|(_, x)| (x.slot.clone(), x.tooltip.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&b),
+            [
+                (
+                    "channel.toolbar".to_string(),
+                    "Hide the channel".to_string()
+                ),
+                (
+                    "chat-bar.button".to_string(),
+                    "Hide the channel · p".to_string()
+                ),
+            ]
+        );
+        b.remove_slot_item("p", SLOT_CHANNEL_TOOLBAR, "hide");
+        assert_eq!(
+            shown(&b),
+            [(
+                "chat-bar.button".to_string(),
+                "Hide the channel · p".to_string()
+            )]
+        );
+        draw_channel_toolbar(false);
     }
 
     /// An icon decoration carries the icon's name, and its tooltip isn't

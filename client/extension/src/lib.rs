@@ -26,7 +26,6 @@ mod rekindle;
 pub mod self_update;
 pub mod slash;
 pub mod theme;
-pub mod toolbar;
 pub mod trees;
 pub mod tweaks;
 
@@ -45,8 +44,8 @@ use rekindle_ui_hook::{
 
 use backend::{DetourBackend, Shared};
 pub use backend::{
-    LiveSelection, OwnSettings, PickerTab, ShownMessage, draw_user_area, own_settings, read_cache,
-    read_selection, read_shown,
+    LiveSelection, OwnSettings, PickerTab, ShownMessage, draw_channel_toolbar, draw_user_area,
+    own_settings, read_cache, read_selection, read_shown,
 };
 use overlay::OverlayState;
 pub use rekindle::Rekindle;
@@ -523,6 +522,12 @@ impl Driver {
         self.slot_buttons(rekindle_plugin_host::model::SLOT_USER_AREA_BUTTON)
     }
 
+    /// The plugins' channel header buttons, as (plugin, button), in the
+    /// order the plugins added them.
+    pub fn channel_toolbar_buttons(&self) -> Vec<(String, Button)> {
+        self.slot_buttons(SLOT_CHANNEL_TOOLBAR)
+    }
+
     fn slot_buttons(&self, slot: &str) -> Vec<(String, Button)> {
         let all = self.shared.buttons.lock().unwrap();
         all.iter()
@@ -687,6 +692,7 @@ impl Driver {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(_, b)| b.slot == SLOT_CHAT_BAR_BUTTON)
             .map(|(_, b)| b.clone())
             .collect();
         if self.wire_buttons {
