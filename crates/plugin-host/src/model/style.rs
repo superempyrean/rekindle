@@ -159,6 +159,56 @@ pub struct StyleProps {
     /// translucent `background` lets it show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop_blur: Option<f32>,
+    /// The surface's width in logical pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// The surface's place among its siblings, lowest first, as CSS's
+    /// `order`. A sibling without one is 0, and siblings with the same
+    /// order keep the client's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i32>,
+    /// Where the surface is drawn instead of its own place: one of the
+    /// [`MOVES`] for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<Place>,
+}
+
+/// A place a surface can move to (`move-to`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Left,
+    Top,
+}
+
+impl Place {
+    pub const ALL: [Place; 2] = [Place::Left, Place::Top];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Place::Left => "left",
+            Place::Top => "top",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Place> {
+        Place::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
+
+/// The moves a theme can make, each a surface and the place it goes. A
+/// move moves the whole region, its input and its keyboard focus order
+/// with it.
+///
+/// - `member-list` to `left`: the member list on the left side of the
+///   chat, between the channel list and the messages.
+/// - `guild-list` to `top`: the server list as a row across the top of
+///   the window, above the channel list and the chat.
+pub const MOVES: &[(&str, Place)] = &[("member-list", Place::Left), ("guild-list", Place::Top)];
+
+/// Whether `surface` can move to `place`.
+pub fn is_move(surface: &str, place: Place) -> bool {
+    MOVES.iter().any(|(s, p)| *s == surface && *p == place)
 }
 
 impl StyleProps {
@@ -193,6 +243,15 @@ impl StyleProps {
         if self.backdrop_blur.is_some() {
             out.push(Property::BackdropBlur);
         }
+        if self.width.is_some() {
+            out.push(Property::Width);
+        }
+        if self.order.is_some() {
+            out.push(Property::Order);
+        }
+        if self.move_to.is_some() {
+            out.push(Property::MoveTo);
+        }
         out
     }
 
@@ -206,6 +265,9 @@ impl StyleProps {
             Property::Hidden => self.hidden = false,
             Property::Color => self.color = None,
             Property::BackdropBlur => self.backdrop_blur = None,
+            Property::Width => self.width = None,
+            Property::Order => self.order = None,
+            Property::MoveTo => self.move_to = None,
         }
     }
 
@@ -220,6 +282,21 @@ impl StyleProps {
             Property::Hidden => self.hidden = other.hidden,
             Property::Color => self.color = other.color,
             Property::BackdropBlur => self.backdrop_blur = other.backdrop_blur,
+            Property::Width => self.width = other.width,
+            Property::Order => self.order = other.order,
+            Property::MoveTo => self.move_to = other.move_to,
+        }
+    }
+
+    /// `over`'s properties over these: each one it sets wins, and `hidden`
+    /// stays once either sets it.
+    pub fn merge(&mut self, over: &StyleProps) {
+        for p in over.properties() {
+            if p == Property::Hidden {
+                self.hidden = true;
+            } else {
+                self.take(p, over);
+            }
         }
     }
 }
@@ -249,10 +326,13 @@ pub enum Property {
     Hidden,
     Color,
     BackdropBlur,
+    Width,
+    Order,
+    MoveTo,
 }
 
 impl Property {
-    pub const ALL: [Property; 8] = [
+    pub const ALL: [Property; 11] = [
         Property::Background,
         Property::Border,
         Property::Radius,
@@ -261,6 +341,9 @@ impl Property {
         Property::Hidden,
         Property::Color,
         Property::BackdropBlur,
+        Property::Width,
+        Property::Order,
+        Property::MoveTo,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -273,7 +356,16 @@ impl Property {
             Property::Hidden => "hidden",
             Property::Color => "color",
             Property::BackdropBlur => "backdrop-blur",
+            Property::Width => "width",
+            Property::Order => "order",
+            Property::MoveTo => "move-to",
         }
+    }
+
+    /// Whether it changes where the surface is or how much room it takes,
+    /// not how it looks.
+    pub fn is_layout(self) -> bool {
+        matches!(self, Property::Width | Property::Order | Property::MoveTo)
     }
 }
 
@@ -384,7 +476,84 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
         // The phones draw the guest's own shadow cell, which has an offset,
         // a blur and a colour but no spread.
         (Android | Ios, Shadow) => (Approximate, "Shadows are drawn without their spread."),
+        (Platform::Preview, p) if p.is_layout() => {
+            (Support::None, "The preview keeps the client's layout.")
+        }
+        // The regions that take a width are each a view of the client's,
+        // which sizes it from its own style; the parts of a row and the
+        // buttons are sized by what they hold.
+        (Desktop, Property::Width) => (
+            Support::None,
+            "Desktop keeps the client's widths: the server, channel and member lists are each drawn at the size the client gives them.",
+        ),
+        // The width is the guest's own `width` cell on the surface's node;
+        // a region its parent sizes can keep the parent's size.
+        (Android | Ios, Property::Width) => (
+            Approximate,
+            "Width is written on the surface's own node; a region the screen around it sizes may keep its size.",
+        ),
+        // Only the composer's buttons are siblings of each other.
+        (Desktop, Property::Order) => (
+            Approximate,
+            "`order` places the composer's buttons among each other; other surfaces keep their place.",
+        ),
+        (Android | Ios, Property::Order) => (
+            Approximate,
+            "`order` places the composer's gift and emoji buttons among each other; other surfaces keep their place.",
+        ),
+        // Each move has its own entry, `move-to:<surface>:<place>`.
+        (Android | Ios, Property::MoveTo) => {
+            (Approximate, "Only the moves this device lists are made.")
+        }
         _ => (Full, ""),
+    }
+}
+
+/// What `platform` draws of moving `surface` to `place`. A pair that isn't
+/// one of the [`MOVES`] is never made.
+pub fn move_support(
+    platform: Option<Platform>,
+    surface: &str,
+    place: Place,
+) -> (Support, &'static str) {
+    use Platform::{Android, Desktop, Ios, Preview};
+    if !is_move(surface, place) {
+        return (Support::None, "rekindle doesn't make this move.");
+    }
+    match (platform, surface) {
+        // The desktop client's server list is a list that lays its icons
+        // out down its height as it scrolls; no style turns it into a row.
+        (Some(Desktop), "guild-list") => (
+            Support::None,
+            "The server list stays a column on desktop: the client lays its servers out down the list.",
+        ),
+        (Some(Desktop), _) => (Support::Full, ""),
+        // The phones show the members on their own screen, not beside the
+        // chat.
+        (Some(Android | Ios), "member-list") => (
+            Support::None,
+            "The member list has a screen of its own on this device, so it stays there.",
+        ),
+        (Some(Android | Ios), _) => (
+            Support::None,
+            "The server list stays in the side drawer on this device.",
+        ),
+        (Some(Preview), _) => (Support::None, "The preview keeps the client's layout."),
+        (None, _) => (Support::None, "This client draws no style rules."),
+    }
+}
+
+/// What `platform` draws of property `p` of a rule on `surface` that sets
+/// `props`: a move is looked up as the move it makes.
+fn rule_support(
+    platform: Option<Platform>,
+    surface: &str,
+    props: &StyleProps,
+    p: Property,
+) -> (Support, &'static str) {
+    match (p, props.move_to) {
+        (Property::MoveTo, Some(place)) => move_support(platform, surface, place),
+        _ => property_support(platform, p),
     }
 }
 
@@ -446,7 +615,8 @@ pub fn radius_scale_support(platform: Option<Platform>) -> (Support, &'static st
 /// The support table of `platform`: every property, then every state, then
 /// each property a transition animates (`transition:background` and the
 /// rest), then every kind of asset (`asset:background` and the rest), then
-/// `radius-scale`.
+/// `radius-scale`, then each of the [`MOVES`]
+/// (`move-to:member-list:left`).
 pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
     let props = Property::ALL.into_iter().map(|p| {
         let (level, fallback) = property_support(platform, p);
@@ -468,11 +638,20 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
         let (level, fallback) = radius_scale_support(platform);
         ("radius-scale".to_string(), level, fallback)
     });
+    let moves = MOVES.iter().map(|(surface, place)| {
+        let (level, fallback) = move_support(platform, surface, *place);
+        (
+            format!("move-to:{surface}:{}", place.as_str()),
+            level,
+            fallback,
+        )
+    });
     props
         .chain(states)
         .chain(transitions)
         .chain(assets)
         .chain(scale)
+        .chain(moves)
         .map(|(property, level, fallback)| PropertySupport {
             property,
             level,
@@ -531,12 +710,13 @@ pub fn for_platform(
                 timing: t.timing,
             })
         });
+        let surface = r.select.surface.as_str();
         let mut props = r.props;
         let degraded = r
             .props
             .properties()
             .into_iter()
-            .any(|p| property_support(platform, p).0 != Support::Full);
+            .any(|p| rule_support(platform, surface, &r.props, p).0 != Support::Full);
         let chosen = if degraded {
             r.fallback.properties()
         } else {
@@ -546,7 +726,7 @@ pub fn for_platform(
             props.take(*p, &r.fallback);
         }
         for p in props.properties() {
-            let (level, why) = property_support(platform, p);
+            let (level, why) = rule_support(platform, surface, &props, p);
             if level == Support::Full {
                 continue;
             }
@@ -607,14 +787,24 @@ pub fn parse_rules(
             ));
             continue;
         }
-        let set = props(&here, obj, true, warnings)?;
+        let surface = select.surface.as_str();
+        let mut set = props(&here, surface, obj, true, warnings)?;
+        if select.state.is_some() {
+            for p in set.properties().into_iter().filter(|p| p.is_layout()) {
+                warnings.push(format!(
+                    "{here}: `{}` applies to a surface, not to one of its states; it is skipped",
+                    p.as_str()
+                ));
+                set.clear(p);
+            }
+        }
         let fallback = match obj.get("fallback") {
             None => StyleProps::default(),
             Some(f) => {
                 let f = f
                     .as_object()
                     .ok_or_else(|| format!("{here}.fallback must be an object"))?;
-                props(&format!("{here}.fallback"), f, false, warnings)?
+                props(&format!("{here}.fallback"), surface, f, false, warnings)?
             }
         };
         let transition = obj
@@ -634,8 +824,14 @@ pub fn parse_rules(
 /// Properties of later format versions, skipped with a warning.
 const LATER: &[&str] = &["keyframes", "font", "text"];
 
+/// The widest surface a rule sets, in logical pixels.
+pub const MAX_WIDTH: f32 = 2000.0;
+/// The largest `order`, either way.
+pub const MAX_ORDER: i64 = 99;
+
 fn props(
     at: &str,
+    surface: &str,
     obj: &serde_json::Map<String, serde_json::Value>,
     top: bool,
     warnings: &mut Vec<String>,
@@ -680,6 +876,29 @@ fn props(
                     .ok_or_else(|| format!("{here} must be true or false"))?;
             }
             "color" => p.color = Some(color(&here, Some(v))?),
+            "width" => p.width = Some(number(&here, Some(v), 0.0, MAX_WIDTH)?),
+            "order" => {
+                let n = v.as_i64().filter(|n| n.abs() <= MAX_ORDER).ok_or_else(|| {
+                    format!("{here} must be a whole number from -{MAX_ORDER} to {MAX_ORDER}")
+                })?;
+                p.order = Some(n as i32);
+            }
+            "move-to" => {
+                let name = v
+                    .as_str()
+                    .ok_or_else(|| format!("{here} must be a place, such as \"left\""))?;
+                match Place::parse(name) {
+                    Some(place) if is_move(surface, place) => p.move_to = Some(place),
+                    _ => warnings.push(format!(
+                        "{here}: rekindle doesn't move `{surface}` to `{name}` (it moves {}); the move is skipped",
+                        MOVES
+                            .iter()
+                            .map(|(s, p)| format!("{s} to {}", p.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(" and ")
+                    )),
+                }
+            }
             k if LATER.contains(&k) => warnings.push(format!(
                 "{here}: this version of rekindle doesn't draw `{k}`; it is skipped"
             )),
@@ -904,9 +1123,70 @@ mod tests {
     }
 
     #[test]
+    fn layout_properties_and_the_fixed_moves() {
+        let (r, w) = rules(
+            r#"[{"select": "member-list", "move-to": "left", "width": 220},
+                 {"select": "guild-list", "move-to": "top"},
+                 {"select": "chat.emoji-button", "order": -1},
+                 {"select": "channel-list", "move-to": "top"},
+                 {"select": "member-list:hover", "width": 300, "opacity": 0.5}]"#,
+        );
+        let r = r.unwrap();
+        assert_eq!(r[0].props.move_to, Some(Place::Left));
+        assert_eq!(r[0].props.width, Some(220.0));
+        assert_eq!(r[1].props.move_to, Some(Place::Top));
+        assert_eq!(r[2].props.order, Some(-1));
+        // A move that isn't on the list, and a width in a state, are
+        // skipped with a warning; the rest of the rule stays.
+        assert_eq!(r[3].props.move_to, None);
+        assert_eq!(r[4].props.width, None);
+        assert_eq!(r[4].props.opacity, Some(0.5));
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("member-list to left"), "{w:?}");
+        let err = |j: &str| rules(j).0.unwrap_err();
+        assert!(err(r#"[{"select": "chat.gif-button", "order": 1.5}]"#).contains("whole number"));
+        assert!(err(r#"[{"select": "member-list", "width": -4}]"#).contains("between"));
+
+        // Desktop moves the member list but not the server list.
+        let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
+        assert_eq!(desktop[0].props.move_to, Some(Place::Left));
+        assert!(
+            desktop
+                .iter()
+                .all(|r| r.select.surface != "guild-list" || r.props.move_to.is_none())
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("stays a column")),
+            "{notes:?}"
+        );
+        let (ios, notes) = for_platform(Some(Platform::Ios), &r);
+        assert_eq!(ios[0].props.move_to, None);
+        assert_eq!(ios[0].props.width, Some(220.0));
+        assert!(ios.iter().all(|r| r.props.move_to.is_none()));
+        assert!(
+            notes.iter().any(|n| n.contains("screen of its own")),
+            "{notes:?}"
+        );
+        let emoji = ios
+            .iter()
+            .find(|r| r.select.surface == "chat.emoji-button")
+            .unwrap();
+        assert_eq!(emoji.props.order, Some(-1));
+    }
+
+    #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 23);
+        assert_eq!(t.len(), 28);
+        assert!(
+            t.iter()
+                .any(|s| s.property == "move-to:member-list:left" && s.level == Support::None)
+        );
+        assert!(
+            support(Some(Platform::Desktop))
+                .iter()
+                .any(|s| s.property == "move-to:member-list:left" && s.level == Support::Full)
+        );
         assert!(
             t.iter()
                 .any(|s| s.property == "transition:radius" && s.level == Support::None)

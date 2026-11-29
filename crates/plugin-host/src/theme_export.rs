@@ -109,6 +109,12 @@ fn css_props(p: &StyleProps) -> Vec<String> {
     if let Some(r) = p.backdrop_blur {
         out.push(format!("backdrop-filter: blur({r}px)"));
     }
+    if let Some(w) = p.width {
+        out.push(format!("width: {w}px"));
+    }
+    if let Some(o) = p.order {
+        out.push(format!("order: {o}"));
+    }
     if p.hidden {
         out.push("display: none".into());
     }
@@ -153,6 +159,12 @@ fn not_in_css(theme: &Theme, l: &Layer) -> Vec<String> {
         std::iter::once(l)
             .chain(l.modes.values())
             .any(|m| m.styles.iter().any(|r| !r.fallback.is_empty())),
+    );
+    lacks(
+        "moves (`move-to`)",
+        std::iter::once(l)
+            .chain(l.modes.values())
+            .any(|m| m.styles.iter().any(|r| r.props.move_to.is_some())),
     );
     lacks("`updates`", theme.updates.is_some());
     if !missing.is_empty() {

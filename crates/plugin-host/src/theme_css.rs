@@ -31,8 +31,8 @@
 //!   `var(--name, fallback)`.
 //! - Any other selector is a style rule on a named surface, alone or after
 //!   `.theme-dark` or `.theme-light`. Its properties are `background`,
-//!   `border`, `border-radius`, `box-shadow`, `opacity` and `display:
-//!   none`.
+//!   `border`, `border-radius`, `box-shadow`, `opacity`, `display: none`,
+//!   `width` and `order`.
 //!
 //! Colours are `#rrggbb` or `#rrggbbaa`, lengths numbers with or without
 //! `px`.
@@ -316,6 +316,15 @@ fn property(k: &str, v: &str) -> Result<(&'static str, Json)> {
         "opacity" => ("opacity", num(v)?),
         "color" => ("color", json!(v)),
         "display" if v == "none" => ("hidden", json!(true)),
+        "width" => ("width", num(v)?),
+        "order" => (
+            "order",
+            json!(
+                v.trim()
+                    .parse::<i64>()
+                    .with_context(|| format!("`{v}` isn't a whole number"))?
+            ),
+        ),
         _ => bail!("rekindle doesn't draw `{k}: {v}`"),
     })
 }
