@@ -356,7 +356,8 @@ fn report_event_hook(hooks: &Hooks, early: Option<usize>, out: &mut String) {
             if early.is_some() {
                 restore(&EVENT);
             }
-            match swap_in(&EVENT, r, hooked_dispatch as *const () as usize) {
+            let checked = check_holds(&EVENT, r, hooks.addr("wire_event_dispatch").ok());
+            match checked.and_then(|()| swap_in(&EVENT, r, hooked_dispatch as *const () as usize)) {
                 Ok(()) => crate::field(out, "event_hook", format_args!("{r:#x}")),
                 Err(e) => crate::field(out, "event_hook", crate::err(&e)),
             }
@@ -514,8 +515,28 @@ fn early_swap(which: &'static Slot, bias: usize, recorded: (u64, u64), hook: usi
 /// slot's address.
 pub(crate) fn install(hooks: &Hooks) -> anyhow::Result<usize> {
     let slot = hooks.addr(EMIT_SLOT)?;
+    check_holds(&EMIT, slot, hooks.addr("wire_transport_emit").ok())?;
     swap_in(&EMIT, slot, hooked_emit as *const () as usize)?;
     Ok(slot)
+}
+
+/// Fail if the slot at `slot` doesn't hold `method`, the method the anchors
+/// found for it, as the early swap checks the method it recorded. An anchor
+/// that matched the wrong code then leaves the slot as it is.
+fn check_holds(which: &Slot, slot: usize, method: Option<usize>) -> anyhow::Result<()> {
+    let Some(method) = method else {
+        return Ok(());
+    };
+    // SAFETY: the anchors found the slot in this process's image: a mapped,
+    // aligned pointer in the vtable's read-only data.
+    let held = unsafe { std::ptr::read_volatile(slot as *const usize) };
+    if held != method {
+        anyhow::bail!(
+            "the {} slot at {slot:#x} holds {held:#x}, not the method the anchors found at {method:#x}",
+            which.what
+        );
+    }
+    Ok(())
 }
 
 /// Swap the slot at `slot` to `hook`, which has the signature of the method
