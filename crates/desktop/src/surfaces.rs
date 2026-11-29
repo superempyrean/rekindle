@@ -95,24 +95,54 @@ const TABLE: &[(&str, &str, bool)] = &[
     ("channel.name", "ch-name[*]", false),
 ];
 
+/// The elements a theme's background image is drawn under, by the theme
+/// format's `under`: the window's content and the chat pane. Each one's
+/// fill is under every surface inside it.
+const PLACES: &[(&str, &str)] = &[
+    ("app", "root > workspace"),
+    ("chat", "app-body > chat-pane"),
+];
+
 /// The surfaces whose ids are all in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<Vec<Surface>> {
     Ok(TABLE
         .iter()
-        .filter(|(_, path, _)| {
-            path.split('>')
-                .map(str::trim)
-                .flat_map(|id| id.split('*'))
-                .map(|part| part.trim_end_matches('[').trim_start_matches(']'))
-                .filter(|part| part.len() >= 3 && !part.starts_with(['{', '.', '~']))
-                .all(|part| !image.find(part.as_bytes()).is_empty())
-        })
+        .filter(|(_, path, _)| has_ids(image, path))
         .map(|(name, path, removable)| Surface {
             name: (*name).to_string(),
             path: (*path).to_string(),
             removable: *removable,
         })
         .collect())
+}
+
+/// The background's places whose ids are all in `image`, named `app` and
+/// `chat`.
+pub fn resolve_places(image: &Image<'_>) -> Vec<Surface> {
+    PLACES
+        .iter()
+        .filter(|(_, path)| has_ids(image, path))
+        .map(|(name, path)| Surface {
+            name: (*name).to_string(),
+            path: (*path).to_string(),
+            removable: false,
+        })
+        .collect()
+}
+
+/// Every place's name and path, whether the build has it or not.
+pub fn places() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PLACES.iter().copied()
+}
+
+/// Whether every id of `path` is a string of `image`.
+fn has_ids(image: &Image<'_>, path: &str) -> bool {
+    path.split('>')
+        .map(str::trim)
+        .flat_map(|id| id.split('*'))
+        .map(|part| part.trim_end_matches('[').trim_start_matches(']'))
+        .filter(|part| part.len() >= 3 && !part.starts_with(['{', '.', '~']))
+        .all(|part| !image.find(part.as_bytes()).is_empty())
 }
 
 #[cfg(test)]
@@ -156,5 +186,12 @@ mod tests {
             assert!(SURFACES.contains(name), "{name}");
             assert!(!path.contains("root"), "{path}");
         }
+    }
+
+    /// The places are named by the theme format's `under` values.
+    #[test]
+    fn the_places_are_the_formats_under_values() {
+        let names: Vec<&str> = places().map(|p| p.0).collect();
+        assert_eq!(names, ["app", "chat"]);
     }
 }
