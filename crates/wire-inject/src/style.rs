@@ -585,12 +585,14 @@ pub struct Placed {
 /// and not what is behind it: a copy of the [`backdrop`]'s picture, placed
 /// where it lines up with the picture under the surface and blurred by
 /// `blur` logical pixels, the guest's `contentBlur` at twice that. It shows
-/// once it is `placed`.
+/// once it is `placed`. The copy covers the surface's own fill, so `veil`,
+/// that fill, is drawn again over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
     pub picture: Picture,
     pub blur: f32,
     pub placed: Option<Placed>,
+    pub veil: Option<u32>,
 }
 
 /// Frosted glass at the back of the surface `under` finds: a layer the
@@ -598,7 +600,7 @@ pub struct Glass {
 /// that screen readers skip. Its fill is `tag`, a colour of alpha 1 the
 /// platform's own drawing finds the layer by, to put its blur there. With
 /// `copy`, it holds a copy of the picture, clipped to the layer. The ids
-/// are `root` and the three after it.
+/// are `root` and the four after it.
 pub fn glass(under: Selector, root: NodeId, tag: u32, copy: Option<&Glass>) -> Mount {
     let mut nodes = vec![layer(
         root,
@@ -642,6 +644,15 @@ pub fn glass(under: Selector, root: NodeId, tag: u32, copy: Option<&Glass>) -> M
         });
         nodes.push(image);
         nodes.push(dim);
+        if let Some(veil) = copy.veil {
+            nodes[0].children.push(root + 4);
+            nodes.push(layer(
+                root + 4,
+                ElementKind::VIEW,
+                vec![Cell::new(prop("background"), Value::color(veil))],
+                Vec::new(),
+            ));
+        }
     }
     Mount {
         under,
@@ -761,6 +772,7 @@ mod tests {
             picture,
             blur: 14.0,
             placed: None,
+            veil: None,
         };
         let at = crate::RESERVED + 0x40;
         let bare = glass(Selector::Label("x".into()), at, 0x0152_4b01, None);
@@ -797,6 +809,14 @@ mod tests {
         assert_eq!(cell(&placed, "translateX"), Some(num(-72.0)));
         assert_eq!(cell(&placed, "width"), Some(num(390.0)));
         assert_eq!(cell(&placed, "opacity"), Some(num(1.0)));
+        // The surface's fill, drawn again over the copy.
+        copy.veil = Some(0x660f_0f1a);
+        let veiled = glass(Selector::Label("x".into()), at, 0x0152_4b01, Some(&copy));
+        assert_eq!(veiled.nodes[0].children, [at + 1, at + 4]);
+        assert_eq!(
+            veiled.nodes[4].cells.last().unwrap().value,
+            Value::color(0x660f_0f1a)
+        );
     }
 
     #[test]
