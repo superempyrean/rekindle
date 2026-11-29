@@ -5,14 +5,18 @@
 //! platform's support table, and a format-1 `surfaces` style is the same
 //! thing with fewer properties. Both become `rekindle_wire_inject::style`
 //! rules, which write the guest's own cells, so Android and the iPhone draw
-//! one set of rules. A rule for a surface the map lacks, or for a state,
-//! is left out: the phones draw no states yet.
+//! one set of rules. A rule for a surface the map lacks is left out. A
+//! rule for `pressed` or `selected` is drawn in the state the guest marks
+//! (`rekindle_wire_inject::style::state_rules`), after every rule without
+//! a state so it wins on the same cell. The phones have no pointer and
+//! draw no `hover`, and no `focused`.
 
 use std::collections::BTreeMap;
 
+use rekindle_plugin_host::model::effects::Effect;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use rekindle_plugin_host::model::style::Platform;
-use rekindle_plugin_host::model::style::{Fill, StyleRule};
+use rekindle_plugin_host::model::style::{Fill, State, StyleRule};
 use rekindle_plugin_host::model::{Color, SurfaceStyle};
 use rekindle_wire_inject::style::{self, Shadow, Style};
 use rekindle_wire_inject::{RowRule, Selector};
@@ -51,6 +55,29 @@ fn of_surface(s: &SurfaceStyle) -> Style {
     }
 }
 
+/// The phones blur behind a sheet only, so a rule's `backdrop-blur` makes
+/// its translucent fill denser instead: half of what shows through is
+/// covered at a blur of 20 or more, less below.
+fn denser(f: style::Fill, blur: Option<f32>) -> style::Fill {
+    let Some(b) = blur.filter(|b| *b > 0.0) else {
+        return f;
+    };
+    let k = (b / 20.0).min(1.0) * 0.5;
+    let up = |c: u32| {
+        let a = (c >> 24) as f32;
+        let a = (a + (255.0 - a) * k).round() as u32;
+        (a.min(255) << 24) | (c & 0x00ff_ffff)
+    };
+    match f {
+        style::Fill::Solid(c) => style::Fill::Solid(up(c)),
+        style::Fill::Linear { angle, from, to } => style::Fill::Linear {
+            angle,
+            from: up(from),
+            to: up(to),
+        },
+    }
+}
+
 /// A format-2 rule's properties.
 fn of_rule(r: &StyleRule) -> Style {
     let p = &r.props;
@@ -81,6 +108,9 @@ fn merge(base: &mut Style, over: Style) {
     base.hidden |= over.hidden;
 }
 
+/// A style and the blur its rules ask for behind the surface.
+type Blurred = (Style, Option<f32>);
+
 /// The row rules for the plugins' surface styles (`surfaces`, the style
 /// that applies per surface) and style rules (`rules`, each plugin's in the
 /// order they were set), on the nodes `map` finds. The format-2 rules go
@@ -91,26 +121,43 @@ pub(crate) fn rows(
     rules: &[(String, Vec<StyleRule>)],
     map: &BTreeMap<String, Selector>,
 ) -> Vec<RowRule> {
-    let mut by_surface: BTreeMap<&str, Style> = BTreeMap::new();
+    // Each surface's style, and the blur its rules ask for behind it.
+    let mut by_surface: BTreeMap<(&str, Option<State>), Blurred> = BTreeMap::new();
     for (name, s) in surfaces {
-        merge(by_surface.entry(name).or_default(), of_surface(s));
+        merge(
+            &mut by_surface.entry((name, None)).or_default().0,
+            of_surface(s),
+        );
     }
     for r in rules.iter().flat_map(|(_, r)| r) {
-        if r.select.state.is_some() {
-            continue;
-        }
-        merge(by_surface.entry(&r.select.surface).or_default(), of_rule(r));
+        let (style, blur) = by_surface
+            .entry((&r.select.surface, r.select.state))
+            .or_default();
+        merge(style, of_rule(r));
+        *blur = r.props.backdrop_blur.or(*blur);
     }
     let mut out = Vec::new();
-    for (name, s) in by_surface {
+    let mut states = Vec::new();
+    for ((name, state), (mut s, blur)) in by_surface {
         let Some(select) = map.get(name) else {
             continue;
         };
-        if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
-            out.push(stack_opacity(select, o));
-        }
-        out.extend(style::rules(select.clone(), &s));
+        s.background = s.background.map(|f| denser(f, blur));
+        let state = match state {
+            None => {
+                if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
+                    out.push(stack_opacity(select, o));
+                }
+                out.extend(style::rules(select.clone(), &s));
+                continue;
+            }
+            Some(State::Pressed) => style::State::Pressed,
+            Some(State::Selected) => style::State::Selected,
+            Some(State::Hover | State::Focused) => continue,
+        };
+        states.extend(style::state_rules(select.clone(), state, &s));
     }
+    out.extend(states);
     out
 }
 
@@ -147,6 +194,55 @@ mod tests {
             fallback: StyleProps::default(),
             transition: None,
         }
+    }
+
+    #[test]
+    fn a_state_rule_comes_after_every_rule_without_one() {
+        let map: BTreeMap<String, Selector> = [
+            ("channel-list", Selector::Label("a".into())),
+            ("channel.name", Selector::Label("b".into())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let white = Color {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        };
+        let mut selected = rule(
+            "channel-list",
+            StyleProps {
+                color: Some(white),
+                ..StyleProps::default()
+            },
+        );
+        selected.select.state = Some(State::Selected);
+        let mut hover = selected.clone();
+        hover.select.state = Some(State::Hover);
+        let base = rule(
+            "channel.name",
+            StyleProps {
+                color: Some(Color { r: 0, ..white }),
+                ..StyleProps::default()
+            },
+        );
+        let out = rows(
+            &[],
+            &[("dev.x".to_string(), vec![selected, hover, base])],
+            &map,
+        );
+        // channel.name's colour (its text, then the node), then the
+        // selected row's (its text, then the node): hover draws nothing.
+        assert_eq!(out.len(), 4);
+        assert!(
+            matches!(&out[2].select, Selector::All(s) if s[0] == Selector::Kind(rekindle_wire::ElementKind::TEXT))
+        );
+        let Selector::All(parts) = &out[2].select else {
+            unreachable!()
+        };
+        assert!(matches!(&parts[1], Selector::Within(w) if matches!(**w, Selector::Any(_))));
     }
 
     #[test]
@@ -220,6 +316,57 @@ mod tests {
         );
         assert_eq!(out[1].action, RowAction::Drop);
     }
+}
+
+/// The first node of the themes' effect overlays, one node each.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const EFFECT_IDS: rekindle_wire::NodeId = rekindle_wire_inject::RESERVED + 0x0C01_0000;
+
+/// The overlay a phone draws for `effect`: a gradient overlay as itself,
+/// without its blend mode, and a vignette as a radial gradient out to its
+/// colour. `None` for grain and a colour matrix, which aren't drawn.
+fn overlay_of(effect: &Effect) -> Option<style::Overlay> {
+    match effect {
+        Effect::GradientOverlay {
+            angle,
+            radial,
+            stops,
+            ..
+        } => Some(style::Overlay {
+            colors: stops.iter().map(|c| argb(*c)).collect(),
+            angle: *angle,
+            radial: *radial,
+        }),
+        Effect::Vignette { amount, color } => {
+            let rgb = argb(*color) & 0x00ff_ffff;
+            let alpha = (amount.clamp(0.0, 1.0) * 255.0).round() as u32;
+            Some(style::Overlay {
+                colors: vec![rgb, (alpha << 24) | rgb],
+                angle: 0.0,
+                radial: true,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The themes' effects as overlays over the `app` surface, each as this
+/// phone draws it: a shader as its fallback.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn effects(
+    effects: &[(String, Vec<Effect>)],
+    map: &BTreeMap<String, Selector>,
+) -> Vec<rekindle_wire_inject::Mount> {
+    let Some(app) = map.get("app") else {
+        return Vec::new();
+    };
+    effects
+        .iter()
+        .flat_map(|(_, e)| e)
+        .filter_map(|e| overlay_of(e.for_platform(Some(PLATFORM))))
+        .zip(0..)
+        .map(|(o, i)| style::overlay(app.clone(), EFFECT_IDS + i, &o))
+        .collect()
 }
 
 /// The first node of the theme's background mount.
@@ -394,6 +541,38 @@ pub(crate) fn assets(
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[test]
+    fn a_blur_makes_a_fill_denser_and_effects_become_overlays() {
+        let f = denser(style::Fill::Solid(0x8000_0000), Some(20.0));
+        assert_eq!(f, style::Fill::Solid(0xc000_0000));
+        assert_eq!(
+            denser(style::Fill::Solid(0x8000_0000), None),
+            style::Fill::Solid(0x8000_0000)
+        );
+        let c = |a: u8| Color {
+            r: 0x8a,
+            g: 0x6d,
+            b: 0xff,
+            a,
+        };
+        let radial = overlay_of(&Effect::GradientOverlay {
+            angle: 0.0,
+            radial: true,
+            stops: vec![c(0x26), c(0)],
+            blend: rekindle_plugin_host::model::effects::Blend::Screen,
+        })
+        .unwrap();
+        assert_eq!(radial.colors, [0x268a_6dff, 0x008a_6dff]);
+        assert!(radial.radial);
+        let vignette = overlay_of(&Effect::Vignette {
+            amount: 0.5,
+            color: c(255),
+        })
+        .unwrap();
+        assert_eq!(vignette.colors, [0x008a_6dff, 0x808a_6dff]);
+        assert!(overlay_of(&Effect::Grain { amount: 0.1 }).is_none());
+    }
 
     #[test]
     fn icon_names_follow_the_phones_spelling() {

@@ -1626,6 +1626,10 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         surfaces.fonts = Some((faces, files.len()));
     }
     mounts.extend(surfaces.assets.mounts.iter().cloned());
+    mounts.extend(crate::styles::effects(
+        &driver.theme_effects(),
+        &surfaces.named,
+    ));
     let mut presses = drawn.presses;
     presses.extend(named.presses);
     let state = State {
