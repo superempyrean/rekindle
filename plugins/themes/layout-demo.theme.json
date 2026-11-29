@@ -1,0 +1,14 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.layout-demo",
+  "name": "Layout Demo",
+  "version": "1.0.0",
+  "description": "The member list on the left of the chat, a narrower server list, and the emoji button first among the composer's buttons, the gift button last.",
+  "authors": ["rekindle"],
+  "styles": [
+    { "select": "guild-list", "width": 60 },
+    { "select": "member-list", "move-to": "left" },
+    { "select": "chat.emoji-button", "order": -1 },
+    { "select": "chat.gift-button", "order": 1 }
+  ]
+}
