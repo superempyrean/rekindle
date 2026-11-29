@@ -127,6 +127,10 @@ pub fn engine() -> Result<Engine> {
     {
         config.target("pulley64")?;
         config.signals_based_traps(false);
+        // A plugin compiles on the runtime's thread alone. The compiler's
+        // pool has a thread for every core, which on a phone took the CPU
+        // and memory from the client while it started.
+        config.parallel_compilation(false);
     }
     // An iOS app's address space is a fraction of Android's, and the
     // default 4 GiB reserved for each plugin's memory runs out of it after a
