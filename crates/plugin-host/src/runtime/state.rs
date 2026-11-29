@@ -160,8 +160,8 @@ pub(crate) struct PluginState {
     pub pending_invalidate: Vec<Option<u64>>,
     /// The client's locale (for `host.tr`).
     pub locale: String,
-    /// `Some` while a call with a wall-clock limit runs (an event handler).
-    pub wall: Option<WallClock>,
+    /// `Some` while a call with a time limit runs (an event handler).
+    pub clock: Option<EventClock>,
     /// Slots the plugin added to that this client build can't show.
     pub missing_slots: BTreeSet<String>,
     /// What the plugin's `theming.set-layer` has set in the backend.
@@ -198,17 +198,69 @@ pub(crate) struct Composing {
     pub split: Option<Vec<String>>,
 }
 
-/// The wall-clock limit of one call. Time the plugin spends waiting on the
-/// host (an HTTP request, or a read the client answers late) doesn't count
-/// against it.
+/// The time limit of one call: the CPU time the call's thread runs for. A
+/// thread the system takes off the CPU, or one waiting on the host (an
+/// HTTP request, a read the client answers late), uses none, so only a
+/// plugin that keeps the CPU busy runs out. On a platform that doesn't
+/// count a thread's CPU time it is the wall time, less the waits.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WallClock {
+pub(crate) struct EventClock {
     pub started: Instant,
     pub limit: std::time::Duration,
+    /// [`thread_cpu`] when the call started.
+    pub cpu: Option<std::time::Duration>,
     /// Time spent inside host calls that wait (HTTP).
     pub waited: std::time::Duration,
     /// [`host_waited`] when the call started.
     pub host_waited: std::time::Duration,
+}
+
+/// The CPU time the calling thread has run for.
+#[cfg(unix)]
+fn thread_cpu() -> Option<std::time::Duration> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid timespec for the call to fill.
+    let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut ts) } == 0;
+    ok.then(|| {
+        std::time::Duration::new(
+            u64::try_from(ts.tv_sec).unwrap_or(0),
+            u32::try_from(ts.tv_nsec).unwrap_or(0),
+        )
+    })
+}
+
+/// The CPU time the calling thread has run for, kernel and user, to the
+/// scheduler's tick (about 16 ms).
+#[cfg(windows)]
+fn thread_cpu() -> Option<std::time::Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the current thread's pseudo-handle, and four FILETIMEs to fill.
+    let ok = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    } != 0;
+    let units = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    // FILETIME counts 100 ns units.
+    ok.then(|| std::time::Duration::from_nanos((units(kernel) + units(user)) * 100))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn thread_cpu() -> Option<std::time::Duration> {
+    None
 }
 
 thread_local! {
@@ -228,18 +280,29 @@ fn host_waited() -> std::time::Duration {
     HOST_WAITED.with(std::cell::Cell::get)
 }
 
-impl WallClock {
+impl EventClock {
+    /// Start the clock, on the thread that makes the call.
     pub(crate) fn new(limit: std::time::Duration) -> Self {
         Self {
             started: Instant::now(),
             limit,
+            cpu: thread_cpu(),
             waited: std::time::Duration::ZERO,
             host_waited: host_waited(),
         }
     }
 
-    /// The plugin's own time so far is over the limit.
+    /// The plugin's own time so far is over the limit. Ask on the thread
+    /// that makes the call, as wasmtime's epoch callback does.
     pub(crate) fn over(&self) -> bool {
+        match (self.cpu, thread_cpu()) {
+            (Some(start), Some(now)) => now.saturating_sub(start) > self.limit,
+            _ => self.wall_over(),
+        }
+    }
+
+    /// [`Self::over`] by the wall clock, less the waits.
+    fn wall_over(&self) -> bool {
         let host = host_waited().saturating_sub(self.host_waited);
         self.started
             .elapsed()
@@ -357,18 +420,39 @@ pub(crate) fn valid_id(id: &str) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use super::{WallClock, note_host_wait};
+    use super::{EventClock, note_host_wait};
+
+    /// A thread off the CPU, as a starved device leaves one, or blocked in
+    /// a read that reports no wait, uses no CPU time.
+    #[test]
+    fn a_thread_that_isnt_running_uses_no_time() {
+        let w = EventClock::new(Duration::from_millis(20));
+        assert!(w.cpu.is_some(), "this platform counts a thread's CPU time");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!w.over());
+    }
 
     #[test]
-    fn a_wait_on_the_client_is_not_the_plugins_time() {
-        let w = WallClock::new(Duration::from_millis(20));
+    fn a_plugin_that_keeps_the_cpu_busy_runs_out() {
+        let w = EventClock::new(Duration::from_millis(20));
+        let start = std::time::Instant::now();
+        let mut n = 0u64;
+        while start.elapsed() < Duration::from_millis(150) {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+        assert!(w.over(), "{n} turns");
+    }
+
+    #[test]
+    fn by_the_wall_clock_a_wait_on_the_client_is_not_the_plugins_time() {
+        let w = EventClock::new(Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(40));
-        assert!(w.over());
+        assert!(w.wall_over());
         note_host_wait(Duration::from_millis(40));
-        assert!(!w.over());
+        assert!(!w.wall_over());
         // A wait before the call started isn't the call's.
-        let later = WallClock::new(Duration::from_millis(20));
+        let later = EventClock::new(Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(40));
-        assert!(later.over());
+        assert!(later.wall_over());
     }
 }

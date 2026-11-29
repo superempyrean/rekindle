@@ -146,12 +146,12 @@ impl Runtime {
                 continue;
             }
             let limit = self.config.limits.event_time;
-            self.plugins[idx].store.data_mut().wall = Some(state::WallClock::new(limit));
+            self.plugins[idx].store.data_mut().clock = Some(state::EventClock::new(limit));
             self.call(idx, |h, store| match &h.events {
                 Some(e) => e.call_on_events(store, &batch),
                 None => Ok(()),
             });
-            self.plugins[idx].store.data_mut().wall = None;
+            self.plugins[idx].store.data_mut().clock = None;
         }
     }
 

@@ -601,7 +601,7 @@ impl wit::http::Host for PluginState {
                 );
                 let t = std::time::Instant::now();
                 let sent = self.net.send(&req, &self.net_limits);
-                if let Some(w) = &mut self.wall {
+                if let Some(w) = &mut self.clock {
                     w.waited += t.elapsed();
                 }
                 sent

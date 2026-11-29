@@ -39,13 +39,13 @@ struct Prepared {
     pre: InstancePre<PluginState>,
 }
 
-/// A new store whose wasm stops when a call's wall-clock limit
-/// ([`state::WallClock`]) runs out. Calls without one aren't interrupted.
+/// A new store whose wasm stops when a call's time limit
+/// ([`state::EventClock`]) runs out. Calls without one aren't interrupted.
 pub(super) fn new_store(engine: &Engine, state: PluginState) -> Store<PluginState> {
     let mut store = Store::new(engine, state);
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(|s| {
-        Ok(if s.data().wall.is_some_and(|w| w.over()) {
+        Ok(if s.data().clock.is_some_and(|w| w.over()) {
             wasmtime::UpdateDeadline::Interrupt
         } else {
             wasmtime::UpdateDeadline::Continue(1)
@@ -238,7 +238,7 @@ impl Runtime {
             pending_settings: Vec::new(),
             pending_invalidate: Vec::new(),
             locale,
-            wall: None,
+            clock: None,
             missing_slots: BTreeSet::new(),
             layer: crate::theme::Applied::default(),
             layer_want: crate::theme::Layer::default(),

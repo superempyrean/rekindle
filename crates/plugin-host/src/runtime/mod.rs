@@ -119,11 +119,12 @@ pub struct Limits {
     /// Fuel per message in an `on-render` batch, and per `on-autocomplete`
     /// / `on-notification` call (design doc §3.5: a few ms).
     pub fuel_per_render: u64,
-    /// Wall-clock time per `on-events` call, less time waiting on HTTP or
-    /// the client. A plugin that takes longer is stopped and turned off, so
-    /// a slow one can't hold up the others (design doc §3.5). Android and
-    /// iOS run plugins on wasmtime's interpreter, about ten times slower,
-    /// and allow ten times as long.
+    /// CPU time per `on-events` call, as the call's thread runs it, so time
+    /// the system keeps the thread off the CPU and time waiting on HTTP or
+    /// the client don't count. A plugin that takes longer is stopped and
+    /// turned off, so a slow one can't hold up the others (design doc
+    /// §3.5). Android and iOS run plugins on wasmtime's interpreter, about
+    /// ten times slower, and allow ten times as long.
     pub event_time: std::time::Duration,
     /// Max linear memory per plugin instance, in bytes.
     pub memory_bytes: usize,

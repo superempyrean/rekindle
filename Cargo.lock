@@ -2975,6 +2975,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "libc",
  "prost",
  "rekindle-release",
  "rekindle-wire-inject",
@@ -2990,6 +2991,7 @@ dependencies = [
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
  "wasmtime",
+ "windows-sys 0.61.2",
  "wit-component 0.262.0",
  "wit-parser 0.262.0",
 ]
