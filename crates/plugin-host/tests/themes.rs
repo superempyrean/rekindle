@@ -473,6 +473,22 @@ fn the_backdrop_demo_has_a_still_and_a_video() {
     assert!(bytes.len() < 300 * 1024, "{} bytes", bytes.len());
 }
 
+/// The emoji example: a pack of six, each named by its codepoints.
+#[test]
+fn the_emoji_demo_replaces_six_emoji() {
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/themes/emoji-pack-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let emoji = t.resolved(None).theme_assets().emoji;
+    let names: Vec<&str> = emoji.keys().map(String::as_str).collect();
+    assert_eq!(names, ["1f3af", "1f44d", "1f44f", "1f525", "1f639", "2764"]);
+    assert!(emoji.values().all(|svg| svg.starts_with(b"<svg")));
+}
+
 /// The format 2 example: style rules using every style property on several
 /// surfaces, a palette, light values, effects and a window backdrop.
 #[test]

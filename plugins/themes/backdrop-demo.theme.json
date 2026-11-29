@@ -3,7 +3,7 @@
   "id": "dev.rekindle.backdrop-demo",
   "name": "Backdrop Demo",
   "version": "1.0.0",
-  "description": "A nebula behind glass surfaces: a still image, or the same field as a six-second video loop on desktop. The phones draw the image.",
+  "description": "A nebula behind glass surfaces: a still image, or the same field as a six-second video loop on desktop, blurred under the server and channel lists. The phones draw the image.",
   "authors": [
     "rekindle"
   ],
@@ -18,6 +18,16 @@
     "background-surface-high": "#16162480",
     "channeltextarea-background": "#191926b3"
   },
+  "styles": [
+    {
+      "select": "channel-list",
+      "backdrop-blur": 14
+    },
+    {
+      "select": "guild-list",
+      "backdrop-blur": 14
+    }
+  ],
   "background": {
     "image": "images/nebula.jpg",
     "under": "app",
