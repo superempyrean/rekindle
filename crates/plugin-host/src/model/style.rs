@@ -489,12 +489,13 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
         (Platform::Preview, p) if p.is_layout() => {
             (Support::None, "The preview keeps the client's layout.")
         }
-        // The regions that take a width are each a view of the client's,
-        // which sizes it from its own style; the parts of a row and the
-        // buttons are sized by what they hold.
+        // The host writes the server list's width into its view's cached
+        // style. The channel and member lists are sized by their own roots
+        // inside views the client renders in place, before any hook sees
+        // them; the parts of a row and the buttons by what they hold.
         (Desktop, Property::Width) => (
-            Support::None,
-            "Desktop keeps the client's widths: the server, channel and member lists are each drawn at the size the client gives them.",
+            Approximate,
+            "Width is drawn on the server list; the channel and member lists and other surfaces keep the client's sizes.",
         ),
         // The width is the guest's own `width` cell on the surface's node;
         // a region its parent sizes can keep the parent's size.
@@ -532,10 +533,11 @@ pub fn move_support(
     }
     match (platform, surface) {
         // The desktop client's server list is a list that lays its icons
-        // out down its height as it scrolls; no style turns it into a row.
+        // out down its height as it scrolls, so no style turns it into a
+        // row. The host takes it out and draws a row of its own.
         (Some(Desktop), "guild-list") => (
-            Support::None,
-            "The server list stays a column on desktop: the client lays its servers out down the list.",
+            Support::Approximate,
+            "The server list becomes a row of rekindle's own across the top: Home, then each server by its initials in the user's order, folders flattened, without unread or mention badges.",
         ),
         (Some(Desktop), _) => (Support::Full, ""),
         // The phones show the members on their own screen, not beside the
@@ -544,9 +546,10 @@ pub fn move_support(
             Support::None,
             "The member list has a screen of its own on this device, so it stays there.",
         ),
+        // Nothing on the phones draws a row of servers across the top.
         (Some(Android | Ios), _) => (
             Support::None,
-            "The server list stays in the side drawer on this device.",
+            "The server list stays in the side drawer on this device, which has no row across the top for it.",
         ),
         (Some(Preview), _) => (Support::None, "The preview keeps the client's layout."),
         (None, _) => (Support::None, "This client draws no style rules."),
@@ -1160,16 +1163,17 @@ mod tests {
         assert!(err(r#"[{"select": "chat.gif-button", "order": 1.5}]"#).contains("whole number"));
         assert!(err(r#"[{"select": "member-list", "width": -4}]"#).contains("between"));
 
-        // Desktop moves the member list but not the server list.
+        // Desktop moves the member list, and draws the server list as a
+        // row of its own.
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
         assert_eq!(desktop[0].props.move_to, Some(Place::Left));
         assert!(
             desktop
                 .iter()
-                .all(|r| r.select.surface != "guild-list" || r.props.move_to.is_none())
+                .any(|r| r.select.surface == "guild-list" && r.props.move_to == Some(Place::Top))
         );
         assert!(
-            notes.iter().any(|n| n.contains("stays a column")),
+            notes.iter().any(|n| n.contains("row of rekindle's own")),
             "{notes:?}"
         );
         let (ios, notes) = for_platform(Some(Platform::Ios), &r);

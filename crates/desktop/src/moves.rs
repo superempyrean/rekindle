@@ -12,8 +12,9 @@ use rekindle_ui::GpuiLen;
 /// A move of a surface on this client: the parents whose children it
 /// sorts, each with the children's places, and the layout it writes on
 /// children. A parent is named as a mount's target is, and a child by its
-/// own id, or `~` for each child without one. A child's layout is written
-/// from its parent's child loop, before the child lays out.
+/// own id, `~` for each child without one, or `@root` for the cached view
+/// that lays out `root`. A child's layout is written from its parent's
+/// child loop, before the child lays out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
     pub surface: &'static str,
@@ -21,7 +22,13 @@ pub struct Move {
     pub place: &'static str,
     pub arrange: &'static [(&'static str, &'static [(&'static str, i32)])],
     pub relayout: &'static [(&'static str, &'static str, LayoutStyle)],
+    /// A bar the host draws in the surface's place, across the top of
+    /// this element, [`BAR_HEIGHT`] tall.
+    pub bar: Option<&'static str>,
 }
+
+/// The height of a move's bar, which the relayouts make room for.
+pub const BAR_HEIGHT: f32 = 54.0;
 
 /// The chat and the member list are the children of one element in the
 /// chat's view, the chat first. The member list is two of them:
@@ -41,17 +48,108 @@ const MEMBERS_LEFT: Move = Move {
             ..LayoutStyle::NONE
         },
     )],
+    bar: None,
 };
 
 /// The element whose children are the chat and the member list.
 const MEMBERS_ROW: &str = "app-body > ~(side-panel-members)";
 
-// The server list (`guild-list` to `top`) has no move here. Its icons are
-// a list that lays its items out down its height itself, as it scrolls,
-// not a `Div` whose direction a style turns into a row.
+/// The server list is a view the client caches (`rail-nav` is its root),
+/// and its icons a list that places them down its height itself, so no
+/// style turns it into a row. `app-body` holds that view, the column of
+/// the channel list and the chat (the one child without an id), and the
+/// view of the user panels, which lies over the bottom of the server and
+/// channel lists and is as wide as both. The move takes the server list's
+/// view out of the layout, narrows `user-panels` by its width, and moves
+/// the column down by the bar, which the host draws across the top of
+/// `app-body`.
+const GUILDS_TOP: Move = Move {
+    surface: "guild-list",
+    place: "top",
+    arrange: &[],
+    relayout: &[
+        (
+            "app-body",
+            "@rail-nav",
+            LayoutStyle {
+                hidden: true,
+                gives_room: true,
+                ..LayoutStyle::NONE
+            },
+        ),
+        (
+            "app-body > ~(user-panels)",
+            "user-panels",
+            LayoutStyle {
+                narrow_by_room: true,
+                ..LayoutStyle::NONE
+            },
+        ),
+        (
+            "app-body",
+            "~",
+            LayoutStyle {
+                margin: [Some(GpuiLen::Px(BAR_HEIGHT)), None, None, None],
+                ..LayoutStyle::NONE
+            },
+        ),
+    ],
+    bar: Some("app-body"),
+};
 
 /// Every move this table knows, whether the build has its ids or not.
-const MOVES: &[Move] = &[MEMBERS_LEFT];
+const MOVES: &[Move] = &[MEMBERS_LEFT, GUILDS_TOP];
+
+/// Where a surface's `width` is laid out: relayouts written from the
+/// parents' child loops, `true` for each one the theme's width is written
+/// into. The server list is a view the client caches with a style its
+/// `AnyView` element holds, so the width goes there, and on `rail-nav`,
+/// which the view lays out inside that box. The user panels are as wide as
+/// the server and channel lists and narrow with them.
+///
+/// The channel and member lists aren't here. Each one's width is the style
+/// of its own root, `sidebar-nav` (the width the resize handle sets) and
+/// `member-list-aside`, inside a view the client renders in place with an
+/// element that isn't a `Div`, so no child loop sees them before they lay
+/// out. The elements around them can be resized, but the lists would be
+/// cut off, not narrowed.
+pub struct Width {
+    pub surface: &'static str,
+    pub relayout: &'static [(&'static str, &'static str, bool, LayoutStyle)],
+}
+
+/// A relayout that takes the theme's width and gives room.
+const ROOM: LayoutStyle = LayoutStyle {
+    gives_room: true,
+    ..LayoutStyle::NONE
+};
+
+const WIDTHS: &[Width] = &[Width {
+    surface: "guild-list",
+    relayout: &[
+        ("app-body", "@rail-nav", true, ROOM),
+        (
+            "app-body > ~(rail-nav)",
+            "rail-nav",
+            true,
+            LayoutStyle::NONE,
+        ),
+        (
+            "app-body > ~(user-panels)",
+            "user-panels",
+            false,
+            LayoutStyle {
+                narrow_by_room: true,
+                ..LayoutStyle::NONE
+            },
+        ),
+    ],
+}];
+
+/// Where `surface`'s `width` is laid out, if this table knows.
+pub fn width(surface: &str) -> Option<&'static Width> {
+    WIDTHS.iter().find(|w| w.surface == surface)
+}
 
 /// The surfaces placed among each other by `order`: their parent, as a
 /// mount's target, and the part of each surface's path its parent's own
@@ -82,7 +180,14 @@ pub(crate) fn moves_in(
                 .iter()
                 .map(|(p, _)| *p)
                 .chain(m.relayout.iter().flat_map(|(p, c, _)| [*p, *c]))
-                .all(|p| has_ids(image, &p.replace("~(", "").replace(')', "")))
+                .chain(m.bar)
+                .filter(|p| *p != "~")
+                .all(|p| {
+                    has_ids(
+                        image,
+                        &p.replace("~(", "").replace(')', "").replace('@', ""),
+                    )
+                })
         })
         .map(|m| m.place.to_string())
         .collect()
@@ -119,6 +224,9 @@ mod tests {
     fn the_moves_are_the_contracts_and_the_siblings_have_keys() {
         let contract = [("member-list", "left"), ("guild-list", "top")];
         assert!(recipe("member-list", "left").is_some());
+        let top = recipe("guild-list", "top").unwrap();
+        assert_eq!(top.bar, Some("app-body"));
+        assert!(top.relayout[0].2.hidden);
         for m in moves() {
             assert!(contract.contains(&m), "{m:?}");
         }

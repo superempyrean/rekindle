@@ -601,10 +601,32 @@ fn layout_demo_moves_and_orders() {
         desktop.iter().filter(|r| r.props.order.is_some()).count(),
         2
     );
-    // Desktop draws no width; the phones draw it and move nothing.
-    assert!(desktop.iter().all(|r| r.props.width.is_none()));
+    // Both draw the width; the phones move nothing.
+    assert!(desktop.iter().any(|r| r.props.width == Some(60.0)));
     assert!(!notes.is_empty());
     let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
     assert!(android.iter().all(|r| r.props.move_to.is_none()));
     assert!(android.iter().any(|r| r.props.width == Some(60.0)));
+}
+
+/// The server list moved to a row across the top: desktop draws it as a
+/// bar of its own, and the phones keep their drawer and say so.
+#[test]
+fn server_bar_demo_moves_the_server_list_on_desktop_only() {
+    use rekindle_plugin_host::model::style::{Place, Platform, for_platform};
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/themes/server-bar-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let layer = t.resolved(None);
+    let (desktop, _) = for_platform(Some(Platform::Desktop), &layer.styles);
+    assert_eq!(desktop[0].props.move_to, Some(Place::Top));
+    for phone in [Platform::Android, Platform::Ios] {
+        let (rules, notes) = for_platform(Some(phone), &layer.styles);
+        assert!(rules.iter().all(|r| r.props.move_to.is_none()));
+        assert!(notes.iter().any(|n| n.contains("side drawer")), "{notes:?}");
+    }
 }

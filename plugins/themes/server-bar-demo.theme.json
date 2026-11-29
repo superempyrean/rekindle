@@ -1,0 +1,11 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.server-bar-demo",
+  "name": "Server Bar Demo",
+  "version": "1.0.0",
+  "description": "The server list as a row across the top of the window, above the channel list and the chat.",
+  "authors": ["rekindle"],
+  "styles": [
+    { "select": "guild-list", "move-to": "top" }
+  ]
+}
