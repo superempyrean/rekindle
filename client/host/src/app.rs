@@ -60,7 +60,7 @@
 
 mod database;
 mod db_resolve;
-mod fonts;
+pub(crate) mod fonts;
 mod menus;
 mod player;
 mod runtime;

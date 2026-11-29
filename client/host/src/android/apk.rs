@@ -121,6 +121,36 @@ pub(crate) fn extract_library(file: &str, out: &Path) -> Result<()> {
     bail!("{file} not found in any mapped APK");
 }
 
+/// The base APK's dex files (`classes.dex`, `classes2.dex` and on), stored
+/// or deflated. Empty when no APK is mapped.
+pub(crate) fn dex_files() -> Vec<Vec<u8>> {
+    let Some(apk) = apk_paths().into_iter().next() else {
+        return Vec::new();
+    };
+    let Ok(entries) = central_directory(&apk) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|e| e.name.starts_with("classes") && e.name.ends_with(".dex"))
+        .filter_map(|e| {
+            let raw = read_entry(&apk, e).ok()?;
+            match e.method {
+                STORED => Some(raw),
+                DEFLATED => miniz_oxide::inflate::decompress_to_vec(&raw).ok(),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The base APK's path and size.
+pub(crate) fn base_apk() -> Option<(PathBuf, u64)> {
+    let path = apk_paths().into_iter().next()?;
+    let len = std::fs::metadata(&path).ok()?.len();
+    Some((path, len))
+}
+
 /// The APKs mapped into this process (base and the config splits), from
 /// `/proc/self/maps`: `/data/app/.../*.apk`, de-duplicated, base first.
 // APK paths from the kernel are lowercase, so a plain extension match is right.
@@ -144,6 +174,7 @@ fn apk_paths() -> Vec<PathBuf> {
 }
 
 const STORED: u16 = 0;
+const DEFLATED: u16 = 8;
 const EOCD_SIG: u32 = 0x0605_4b50;
 const CDH_SIG: u32 = 0x0201_4b50;
 const LFH_SIG: u32 = 0x0403_4b50;

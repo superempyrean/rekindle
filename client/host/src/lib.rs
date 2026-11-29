@@ -34,6 +34,8 @@ pub mod app;
 mod debug;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod decor;
+#[cfg(any(target_os = "android", test))]
+mod dex;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod drawn;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
@@ -109,7 +111,11 @@ extern "C" fn host_ctor() {
     // The initializer runs when the app maps this library. The first log
     // line proves the loader reached rekindle, before any other work.
     #[cfg(target_os = "android")]
-    android::log(&format!("host .init_array: pid={}", std::process::id()));
+    {
+        android::log(&format!("host .init_array: pid={}", std::process::id()));
+        android::watch_main();
+        android::on_main(Box::new(app::fonts::early));
+    }
     // SAFETY: the initializer runs before the client's `main`, on its only
     // thread.
     #[cfg(target_os = "linux")]

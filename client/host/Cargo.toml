@@ -53,6 +53,10 @@ sha2 = { workspace = true }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"
 
+# An APK stores its dex files deflated; the font resolver is found in them.
+[target.'cfg(target_os = "android")'.dependencies]
+miniz_oxide = "0.8"
+
 [dev-dependencies]
 # The ui-tree conformance suite the phones' drawing is checked against.
 rekindle-conformance = { workspace = true }

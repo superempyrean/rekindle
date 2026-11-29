@@ -4580,6 +4580,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "libc",
+ "miniz_oxide 0.8.9",
  "rekindle-anchor",
  "rekindle-conformance",
  "rekindle-extension",

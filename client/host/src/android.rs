@@ -37,6 +37,7 @@
 //! app has no console.
 
 pub(crate) mod apk;
+pub(crate) mod jni;
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
@@ -589,7 +590,7 @@ unsafe extern "C" fn hooked_dispatch(
         unsafe { std::mem::transmute::<usize, EventFn>(EVENT.original.load(Ordering::SeqCst)) };
     // SAFETY: the host passes `len` readable bytes.
     let buf = unsafe { std::slice::from_raw_parts(bytes, len) };
-    WAKER.get_or_init(Waker::on_this_thread);
+    WAKER.get_or_init(|| Waker::on_this_thread(woken));
     app::dispatch(buf, |b| match b {
         // SAFETY: the host's own handle, with its event or one the guest
         // decodes as it decodes the host's, read within the call.
@@ -599,7 +600,8 @@ unsafe extern "C" fn hooked_dispatch(
     })
 }
 
-/// The guest's thread's looper, where [`wake`] has [`app::woken`] run.
+/// A pipe on a thread's looper: the guest's, where [`wake`] has
+/// [`app::woken`] run, or the main thread's, where [`on_main`] runs work.
 struct Waker {
     /// The write end of a pipe the looper watches.
     fd: i32,
@@ -626,17 +628,15 @@ const ALOOPER_POLL_CALLBACK: i32 = -2;
 const ALOOPER_EVENT_INPUT: i32 = 1;
 
 impl Waker {
-    /// Watch a pipe on the looper of the thread the guest's events arrive
-    /// on: the platform's, which dispatches one event at a time. `None`
-    /// when that thread has no looper.
-    fn on_this_thread() -> Option<Waker> {
+    /// Watch a pipe on the calling thread's looper, which runs `callback`
+    /// when the pipe has bytes. `None` when the thread has no looper.
+    fn on_this_thread(
+        callback: unsafe extern "C" fn(i32, i32, *mut c_void) -> i32,
+    ) -> Option<Waker> {
         // SAFETY: returns the calling thread's looper, or null.
         let looper = unsafe { ALooper_forThread() };
         if looper.is_null() {
-            log(&format!(
-                "wake: the guest's thread {} has no looper",
-                gettid()
-            ));
+            log(&format!("wake: thread {} has no looper", gettid()));
             return None;
         }
         let mut fds = [0i32; 2];
@@ -654,7 +654,7 @@ impl Waker {
                 fds[0],
                 ALOOPER_POLL_CALLBACK,
                 ALOOPER_EVENT_INPUT,
-                Some(woken),
+                Some(callback),
                 std::ptr::null_mut(),
             )
         };
@@ -665,23 +665,83 @@ impl Waker {
         log(&format!("wake: on the looper of thread {}", gettid()));
         Some(Waker { fd: fds[1] })
     }
+
+    fn wake(&self) {
+        // SAFETY: one byte from a live buffer to the pipe's write end. A
+        // full pipe already has the looper woken.
+        let _ = unsafe { libc::write(self.fd, [1u8].as_ptr().cast(), 1) };
+    }
 }
 
 /// Have [`app::woken`] run on the guest's thread's looper. Any thread.
 fn wake() {
     if let Some(Some(w)) = WAKER.get() {
-        // SAFETY: one byte from a live buffer to the pipe's write end. A
-        // full pipe already has the looper woken.
-        let _ = unsafe { libc::write(w.fd, [1u8].as_ptr().cast(), 1) };
+        w.wake();
     }
+}
+
+/// Empty a waker's pipe.
+fn drain(fd: i32) {
+    let mut buf = [0u8; 64];
+    // SAFETY: reads into a live buffer from the pipe's non-blocking read end.
+    while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
 }
 
 /// The looper's callback: empty the pipe and run what woke it.
 unsafe extern "C" fn woken(fd: i32, _events: i32, _data: *mut c_void) -> i32 {
-    let mut buf = [0u8; 64];
-    // SAFETY: reads into a live buffer from the pipe's non-blocking read end.
-    while unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    drain(fd);
     app::woken();
+    1
+}
+
+/// The main thread's looper, where [`on_main`] runs its work.
+static MAIN: OnceLock<Option<Waker>> = OnceLock::new();
+
+type MainWork = Box<dyn FnOnce() + Send>;
+
+/// The work [`on_main`] queued, in order.
+static MAIN_WORK: Mutex<Vec<MainWork>> = Mutex::new(Vec::new());
+
+/// Watch the main thread's looper. The library's initializer calls it,
+/// on the thread that loads the app's libraries, which is the main thread.
+pub(crate) fn watch_main() {
+    MAIN.get_or_init(|| {
+        if i64::from(std::process::id()) != gettid() {
+            log("wake: the initializer isn't on the main thread");
+            return None;
+        }
+        Waker::on_this_thread(main_woken)
+    });
+}
+
+/// Run `work` on the app's main thread, where the platform's views live
+/// and a call through JNI may change them. False when the main thread's
+/// looper isn't watched, and `work` is dropped.
+pub(crate) fn on_main(work: MainWork) -> bool {
+    let Some(Some(w)) = MAIN.get() else {
+        return false;
+    };
+    MAIN_WORK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(work);
+    w.wake();
+    true
+}
+
+unsafe extern "C" fn main_woken(fd: i32, _events: i32, _data: *mut c_void) -> i32 {
+    drain(fd);
+    let work = std::mem::take(
+        &mut *MAIN_WORK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for w in work {
+        // A panic can't unwind into the platform's frame.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(w)).is_err() {
+            log("main: work panicked");
+        }
+    }
     1
 }
 
