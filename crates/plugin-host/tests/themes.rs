@@ -489,8 +489,9 @@ fn the_emoji_demo_replaces_six_emoji() {
     assert!(emoji.values().all(|svg| svg.starts_with(b"<svg")));
 }
 
-/// The format 2 example: style rules using every style property on several
-/// surfaces, a palette, light values, effects and a window backdrop.
+/// The format 2 example: style rules using every property of a surface's
+/// look on several surfaces, a palette, light values, effects and a window
+/// backdrop. The Layout Demo has the properties that move a surface.
 #[test]
 fn nebula_uses_every_style_property() {
     use rekindle_plugin_host::model::style::{Mode, Property};
@@ -508,7 +509,11 @@ fn nebula_uses_every_style_property() {
         .collect();
     used.sort();
     used.dedup();
-    assert_eq!(used, Property::ALL);
+    let look: Vec<Property> = Property::ALL
+        .into_iter()
+        .filter(|p| !p.is_layout())
+        .collect();
+    assert_eq!(used, look);
     let surfaces: std::collections::BTreeSet<&str> = layer
         .styles
         .iter()
@@ -571,4 +576,34 @@ fn motion_demo_has_states_and_transitions() {
             .iter()
             .any(|r| r.select.state == Some(State::Selected))
     );
+}
+
+/// The layout example: a move, orders and a width, and what each client
+/// keeps of them.
+#[test]
+fn layout_demo_moves_and_orders() {
+    use rekindle_plugin_host::model::style::{Place, Platform, for_platform};
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/layout-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let layer = t.resolved(None);
+    let (desktop, notes) = for_platform(Some(Platform::Desktop), &layer.styles);
+    let members = desktop
+        .iter()
+        .find(|r| r.select.surface == "member-list")
+        .unwrap();
+    assert_eq!(members.props.move_to, Some(Place::Left));
+    assert_eq!(
+        desktop.iter().filter(|r| r.props.order.is_some()).count(),
+        2
+    );
+    // Desktop draws no width; the phones draw it and move nothing.
+    assert!(desktop.iter().all(|r| r.props.width.is_none()));
+    assert!(!notes.is_empty());
+    let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
+    assert!(android.iter().all(|r| r.props.move_to.is_none()));
+    assert!(android.iter().any(|r| r.props.width == Some(60.0)));
 }
