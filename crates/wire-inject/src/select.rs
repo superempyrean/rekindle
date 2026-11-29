@@ -30,6 +30,9 @@ pub enum Selector {
         prop: PropId,
         prefix: String,
     },
+    /// A node with a `prop` cell, whatever it holds: the guest's pressed
+    /// look (`activeBackground`) marks a node it draws pressed.
+    HasCell(#[serde(with = "crate::json::prop")] PropId),
     /// A node of this kind.
     Kind(#[serde(with = "crate::json::kind")] ElementKind),
     /// A node whose `accessibilityLabel` (11) is this string.
@@ -215,6 +218,11 @@ impl<'t> View<'t> {
                 self.tree.props().get(node, *prop),
                 Some(Value::Str(s)) if s.starts_with(prefix.as_str())
             ),
+            Selector::HasCell(prop) => self
+                .tree
+                .props()
+                .get(node, *prop)
+                .is_some_and(|v| *v != Value::Null),
             Selector::Kind(kind) => self.tree.node(node).is_some_and(|n| n.kind == *kind),
             Selector::Label(label) => {
                 matches!(self.tree.props().get(node, a11y::LABEL), Some(Value::Str(s)) if s == label)

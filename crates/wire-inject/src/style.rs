@@ -22,12 +22,19 @@
 //! - opacity is `opacity`.
 //!
 //! The host's support table says what each platform draws of them.
+//!
+//! [`state_rules`] draws a style in a [`State`] the guest marks on its own
+//! nodes: pressed, through the `active` mirror of each cell
+//! (`activeBackground` and the rest), which the host draws while the node
+//! is pressed, and through the pressed colours of a `press_look` worklet,
+//! which the guest's motion engine eases; selected, on the nodes the guest
+//! marks `accessibilitySelected`.
 
 use rekindle_wire::{PropId, Value};
 
 use rekindle_wire::{ElementKind, NodeId};
 
-use crate::{Cell, Mount, MountNode, RowAction, RowRule, Selector};
+use crate::{Cell, Mount, MountNode, Pressed, RowAction, RowRule, Selector};
 
 /// A fill: `0xAARRGGBB` colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,6 +154,88 @@ impl Style {
     }
 }
 
+/// A state a style can apply in, as the guest marks it on its nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// While the node is pressed: on the surface's node and the pressable
+    /// nodes in it, those with the guest's pressed look
+    /// (`activeBackground`) or the `button` role.
+    Pressed,
+    /// While the node is `accessibilitySelected`: the surface's node, the
+    /// surface's nodes inside a selected one (the name in a selected
+    /// channel row), and the selected nodes in the surface (the selected
+    /// row in a list).
+    Selected,
+}
+
+impl Style {
+    /// The `active` mirror of [`Style::cells`], which the host draws while
+    /// the node is pressed. A text colour and `shadowOutset` have no
+    /// mirror, and a hidden style hides the node while it is pressed.
+    pub fn pressed_cells(&self) -> Vec<Cell> {
+        if self.hidden {
+            return vec![Cell::new(prop("activeHidden"), Value::Bool(true))];
+        }
+        self.cells()
+            .into_iter()
+            .filter_map(|c| {
+                let name = c.prop.name()?;
+                let mut chars = name.chars();
+                let first = chars.next()?.to_ascii_uppercase();
+                let mirror = PropId::from_name(&format!("active{first}{}", chars.as_str()))?;
+                Some(Cell::new(mirror, c.value))
+            })
+            .collect()
+    }
+}
+
+/// The rules that draw `style` in `state` on the guest's nodes `select`
+/// finds (see [`State`]). Empty for a style that sets nothing a state draws.
+pub fn state_rules(select: Selector, state: State, style: &Style) -> Vec<RowRule> {
+    let in_surface = Selector::Any(vec![select.clone(), select.clone().within()]);
+    match state {
+        State::Selected => {
+            let selected = Selector::Cell {
+                prop: prop("accessibilitySelected"),
+                value: Value::Bool(true),
+            };
+            let target = Selector::Any(vec![
+                Selector::All(vec![selected.clone(), in_surface]),
+                Selector::All(vec![selected.within(), select]),
+            ]);
+            rules(target, style)
+        }
+        State::Pressed => {
+            let pressable = Selector::Any(vec![
+                Selector::HasCell(prop("activeBackground")),
+                Selector::cell(prop("role"), "button"),
+            ]);
+            let mut out = Vec::new();
+            let cells = style.pressed_cells();
+            if !cells.is_empty() {
+                out.push(RowRule {
+                    select: Selector::All(vec![pressable, in_surface.clone()]),
+                    action: RowAction::Cells(cells),
+                });
+            }
+            let pressed = Pressed {
+                background: style.background.map(|f| match f {
+                    Fill::Solid(c) | Fill::Linear { from: c, .. } => c,
+                }),
+                border: style.border.map(|(_, c)| c),
+                opacity: style.opacity,
+            };
+            if !style.hidden && pressed != Pressed::default() {
+                out.push(RowRule {
+                    select: Selector::All(vec![Selector::HasCell(prop("worklet")), in_surface]),
+                    action: RowAction::Pressed(pressed),
+                });
+            }
+            out
+        }
+    }
+}
+
 /// The rules that draw `style` on the guest's nodes `select` finds: drop
 /// them when hidden, else write the style's cells, and the text colour on
 /// the text under them too. Empty for a style that sets nothing.
@@ -175,6 +264,56 @@ pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
         });
     }
     out
+}
+
+/// A gradient over the client's own nodes: `colors` spread evenly, along
+/// `angle` (CSS degrees) or, when `radial`, from the centre out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub colors: Vec<u32>,
+    pub angle: f32,
+    pub radial: bool,
+}
+
+/// A layer the size of `under`'s node, put after its last child so it
+/// draws over them, holding `overlay`'s gradient. It takes no touches
+/// (`pointerEvents` `none`). Its id is `root`.
+pub fn overlay(under: Selector, root: NodeId, overlay: &Overlay) -> Mount {
+    let n = overlay.colors.len().max(2);
+    let positions = (0..overlay.colors.len())
+        .map(|i| num(i as f32 / (n - 1) as f32))
+        .collect();
+    let mut fields = vec![
+        (
+            "colors",
+            Value::Array(overlay.colors.iter().map(|c| Value::color(*c)).collect()),
+        ),
+        ("positions", Value::Array(positions)),
+    ];
+    if overlay.radial {
+        fields.push(("radial", Value::Bool(true)));
+    } else {
+        fields.insert(0, ("angle", num(overlay.angle)));
+    }
+    Mount {
+        under,
+        after: None,
+        before: None,
+        root,
+        nodes: vec![MountNode {
+            id: root,
+            kind: ElementKind::VIEW,
+            cells: vec![
+                Cell::new(prop("absolute"), Value::Bool(true)),
+                Cell::new(prop("width"), Value::Str("fill".into())),
+                Cell::new(prop("height"), Value::Str("fill".into())),
+                Cell::new(prop("pointerEvents"), Value::Str("none".into())),
+                Cell::new(prop("backgroundGradient"), record(&fields)),
+            ],
+            children: Vec::new(),
+            on_press: None,
+        }],
+    }
 }
 
 /// A picture behind the client's own nodes: a layer the size of `under`'s
@@ -331,6 +470,68 @@ mod tests {
             m.nodes[2].cells.last().unwrap().value,
             Value::color(0x5900_0000)
         );
+    }
+
+    #[test]
+    fn a_pressed_style_is_the_active_mirror_and_the_press_look() {
+        let style = Style {
+            background: Some(Fill::Solid(0xff8a_6dff)),
+            border: Some((1.0, 0xff00_ff00)),
+            shadow: Some(Shadow {
+                x: 0.0,
+                y: 2.0,
+                blur: 4.0,
+                color: 0x8000_0000,
+            }),
+            color: Some(0xffff_ffff),
+            ..Style::default()
+        };
+        assert_eq!(
+            names(&style.pressed_cells()),
+            [
+                "activeBackground",
+                "activeBackgroundGradient",
+                "activeBorderColor",
+                "activeBorderWidth",
+                "activeShadow"
+            ]
+        );
+        let rules = state_rules(Selector::Label("x".into()), State::Pressed, &style);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            rules[1].action,
+            RowAction::Pressed(Pressed {
+                background: Some(0xff8a_6dff),
+                border: Some(0xff00_ff00),
+                opacity: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_overlay_is_a_gradient_that_takes_no_touches() {
+        let m = overlay(
+            Selector::Label("x".into()),
+            crate::RESERVED + 0x20,
+            &Overlay {
+                colors: vec![0x268a_6dff, 0],
+                angle: 0.0,
+                radial: true,
+            },
+        );
+        let work = crate::Work {
+            mounts: vec![m.clone()],
+            ..crate::Work::default()
+        };
+        work.check().unwrap();
+        assert_eq!(m.before, None);
+        let cells = &m.nodes[0].cells;
+        assert!(cells.contains(&Cell::new(prop("pointerEvents"), Value::Str("none".into()))));
+        let Value::Object(g) = &cells[4].value else {
+            panic!("a gradient is a record")
+        };
+        assert_eq!(g[2], (prop("radial"), Value::Bool(true)));
+        assert_eq!(g[1].1, Value::Array(vec![num(0.0), num(1.0)]));
     }
 
     #[test]

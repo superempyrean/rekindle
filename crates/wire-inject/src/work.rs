@@ -209,6 +209,26 @@ pub enum RowAction {
     },
     /// Write cells on the node, as a [`Write`] does.
     Cells(Vec<Cell>),
+    /// Colours a node with the guest's `press_look` worklet moves to while
+    /// it is pressed, eased as the worklet eases its own. A node without
+    /// one is left alone.
+    Pressed(Pressed),
+}
+
+/// What [`RowAction::Pressed`] draws while a node is pressed. `None` leaves
+/// the worklet's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pressed {
+    /// The fill, `0xAARRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<u32>,
+    /// The border's colour, `0xAARRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<u32>,
+    /// 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
 }
 
 /// What happens to a press on a guest node `select` finds. The first rule

@@ -108,7 +108,7 @@ pub use select::{Selector, TEXT};
 pub use switches::{NodeCells, Switch, SwitchState, Switches};
 pub use work::{
     Cell, ColorRole, Handler, LabelRule, Mount, MountNode, PluginPress, PluginText, PressAction,
-    PressRule, PropRecolor, Recolor, RowAction, RowRule, Work, WorkError, Write,
+    PressRule, Pressed, PropRecolor, Recolor, RowAction, RowRule, Work, WorkError, Write,
 };
 
 /// The first of the node ids rekindle takes for its own nodes.
@@ -216,6 +216,10 @@ pub struct Engine {
     /// Cells an earlier work wrote, to set back to the guest's values unless
     /// the current work writes them.
     restore: BTreeSet<(NodeId, PropId)>,
+    /// The cells the rules wrote in the last turn. One a rule no longer
+    /// writes, because its node stopped matching (a row that is no longer
+    /// selected), goes back to the guest's value.
+    ruled: BTreeSet<(NodeId, PropId)>,
     /// The guest's text fields.
     fields: compose::Fields,
     /// Ops of rekindle's own on the guest's nodes, for the next turn.
@@ -256,6 +260,7 @@ impl Engine {
             cells: BTreeMap::new(),
             counts: BTreeMap::new(),
             restore: BTreeSet::new(),
+            ruled: BTreeSet::new(),
             fields: compose::Fields::default(),
             pending: Vec::new(),
             composer: Composer::default(),
@@ -952,7 +957,7 @@ impl Engine {
                     from,
                     to,
                 }),
-                RowAction::Cells(_) => {}
+                RowAction::Cells(_) | RowAction::Pressed(_) => {}
             }
         }
         (drop, rewrites)
@@ -1311,7 +1316,14 @@ impl Engine {
                 }
             }
         }
-        writes.append(&mut self.rule_writes());
+        let ruled = self.rule_writes();
+        let now: BTreeSet<(NodeId, PropId)> = ruled
+            .iter()
+            .flat_map(|(n, cells)| cells.iter().map(move |(p, _)| (*n, *p)))
+            .collect();
+        self.restore.extend(self.ruled.difference(&now));
+        self.ruled = now;
+        writes.extend(ruled);
         let written: BTreeSet<(NodeId, PropId)> = writes
             .iter()
             .flat_map(|(n, cells)| cells.iter().map(move |(p, _)| (*n, *p)))
@@ -1440,13 +1452,25 @@ impl Engine {
             }
         }
         for rule in &self.work.rows {
-            let RowAction::Cells(cells) = &rule.action else {
-                continue;
-            };
-            for n in guest.select(&rule.select) {
-                if self.mirror.node(n).is_some() {
-                    writes.push((n, pairs(cells)));
+            match &rule.action {
+                RowAction::Cells(cells) => {
+                    for n in guest.select(&rule.select) {
+                        if self.mirror.node(n).is_some() {
+                            writes.push((n, pairs(cells)));
+                        }
+                    }
                 }
+                RowAction::Pressed(pressed) => {
+                    let to = self.recolor_map();
+                    for n in guest.select(&rule.select) {
+                        if self.mirror.node(n).is_some()
+                            && let Some(w) = self.pressed_worklet(n, pressed, &to)
+                        {
+                            writes.push((n, vec![(WORKLET, w)]));
+                        }
+                    }
+                }
+                RowAction::Drop | RowAction::Replace { .. } => {}
             }
         }
         let ruled: BTreeSet<(NodeId, PropId)> = writes
@@ -1558,6 +1582,47 @@ impl Engine {
                 .map(|r| ((r.from & 0x00ff_ffff, r.role), r.to))
                 .collect(),
         )
+    }
+
+    /// The node's `press_look` worklet with the recolours applied and
+    /// `pressed`'s colours drawn while it is pressed. `None` for a node
+    /// without one, or one whose looks don't ease.
+    fn pressed_worklet(&self, node: NodeId, pressed: &Pressed, to: &RecolorMap) -> Option<Value> {
+        use rekindle_wire::motion::Channel;
+        let cell = self.guest.props().get(node, WORKLET)?;
+        let mut look = PressLook::from_worklet(&Worklet::from_value(cell)?)?;
+        look.recolor(|c| to.get(c, ColorRole::Fill).map(|t| recolored(c >> 24, t)));
+        // A look of rekindle's eases from the node's own colour, or from
+        // the pressed colour made clear.
+        let rest = |prop: PropId, c: u32| {
+            self.guest
+                .props()
+                .get(node, prop)
+                .and_then(Value::as_color)
+                .unwrap_or(c & 0x00ff_ffff)
+        };
+        let mut drawn = false;
+        if let Some(c) = pressed.background {
+            drawn |= look.set_pressed(
+                Channel::Background,
+                rest(rekindle_wire::ids::BACKGROUND, c),
+                c,
+            );
+        }
+        if let Some(c) = pressed.border {
+            drawn |= look.set_pressed(
+                Channel::BorderColor,
+                rest(rekindle_wire::ids::BORDER_COLOR, c),
+                c,
+            );
+        }
+        if let Some(o) = pressed.opacity
+            && look.look != u32::MAX
+        {
+            look.opacity[1] = o.clamp(0.0, 1.0);
+            drawn = true;
+        }
+        drawn.then(|| look.to_worklet().to_value())
     }
 
     /// The node's `worklet` cell with the recolours applied to its colours,

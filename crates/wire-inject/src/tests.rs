@@ -2863,3 +2863,138 @@ fn a_radius_scale_multiplies_the_guests_radii() {
     assert_eq!(host.props().get(PAGE, corner), Some(&Value::F64(6.0)));
     assert_eq!(e.guest().props().get(PAGE, radius), Some(&Value::F64(8.0)));
 }
+
+/// A list of three rows, the second one selected, each with the guest's
+/// pressed look, and a button with a `press_look` worklet.
+fn rows_with_states() -> Turn {
+    let mut t = Turn::new();
+    t.push(NodeOp::Create {
+        node: 1,
+        kind: ElementKind::VIEW,
+        props: vec![(a11y::ID, str("list"))],
+    });
+    for (node, selected) in [(2, false), (3, true), (4, false)] {
+        t.push(NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props: vec![
+                (a11y::SELECTED, Value::Bool(selected)),
+                (
+                    PropId::from_name("activeBackground").unwrap(),
+                    Value::color(0x12ff_ffff),
+                ),
+            ],
+        });
+    }
+    // Register's worklet from the real guest: a fill look and a look value.
+    let words = [
+        0x3b9f_a1cc,
+        9,
+        10,
+        11,
+        0x7000_000f,
+        8.0f32.to_bits(),
+        1.0f32.to_bits(),
+        1,
+        1.0f32.to_bits(),
+        300.0f32.to_bits(),
+        27.0f32.to_bits(),
+        1,
+        0.01f32.to_bits(),
+        2.0f32.to_bits(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        8,
+        0xffff_ffff,
+        0xffc2_c2c7,
+        0,
+        f32::NAN.to_bits(),
+        f32::NAN.to_bits(),
+    ];
+    let transition = [2u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut cell: Vec<u32> = words.to_vec();
+    cell.extend(transition);
+    cell.extend([0u32; 13]);
+    t.push(NodeOp::Create {
+        node: 5,
+        kind: ElementKind::VIEW,
+        props: vec![
+            (a11y::ROLE, str("button")),
+            (rekindle_wire::motion::ids::WORKLET, Value::words(&cell)),
+        ],
+    });
+    t.push(NodeOp::Children {
+        node: 1,
+        children: vec![2, 3, 4, 5],
+    });
+    t
+}
+
+#[test]
+fn a_selected_style_follows_the_selection() {
+    let list = Selector::Label("x".into());
+    let list = Selector::Any(vec![list, Selector::cell(a11y::ID, "list")]);
+    let style = style::Style {
+        background: Some(style::Fill::Solid(0xff8a_6dff)),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(list, style::State::Selected, &style),
+        ..Work::default()
+    });
+    send(&mut e, &mut host, &rows_with_states());
+    let fill = |host: &Tree, n: NodeId| host.props().get(n, ids::BACKGROUND).cloned();
+    assert_eq!(fill(&host, 3), Some(Value::color(0xff8a_6dff)));
+    assert_eq!(fill(&host, 2), None);
+    // The selection moves to the first row: the third loses the fill.
+    let mut t = Turn::new();
+    t.push(NodeOp::Update {
+        node: 3,
+        props: vec![(a11y::SELECTED, Value::Bool(false))],
+    });
+    t.push(NodeOp::Update {
+        node: 2,
+        props: vec![(a11y::SELECTED, Value::Bool(true))],
+    });
+    send(&mut e, &mut host, &t);
+    assert_eq!(fill(&host, 2), Some(Value::color(0xff8a_6dff)));
+    assert!(matches!(fill(&host, 3), None | Some(Value::Null)));
+}
+
+#[test]
+fn a_pressed_style_writes_the_active_cells_and_the_press_look() {
+    use rekindle_wire::motion::worklet::{PressLook, Worklet};
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        background: Some(style::Fill::Solid(0xff8a_6dff)),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(list, style::State::Pressed, &style),
+        ..Work::default()
+    });
+    send(&mut e, &mut host, &rows_with_states());
+    let active = PropId::from_name("activeBackground").unwrap();
+    for n in [2, 3, 4, 5] {
+        assert_eq!(
+            host.props().get(n, active),
+            Some(&Value::color(0xff8a_6dff)),
+            "{n}"
+        );
+    }
+    let w = host
+        .props()
+        .get(5, rekindle_wire::motion::ids::WORKLET)
+        .and_then(Worklet::from_value)
+        .and_then(|w| PressLook::from_worklet(&w))
+        .unwrap();
+    assert_eq!(
+        (w.looks[0].rest, w.looks[0].pressed),
+        (0xffff_ffff, 0xff8a_6dff)
+    );
+}

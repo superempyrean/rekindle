@@ -272,6 +272,27 @@ impl PressLook {
         }
     }
 
+    /// Move `channel` to `pressed` while the view is pressed: the pressed
+    /// value of its look, or a look of its own that eases from `rest` and
+    /// is written only while pressed, so the view's own cell shows at rest.
+    /// False when the worklet has no value to ease its looks with.
+    pub fn set_pressed(&mut self, channel: Channel, rest: u32, pressed: u32) -> bool {
+        if self.look == u32::MAX {
+            return false;
+        }
+        let id = channel as u32;
+        match self.looks.iter_mut().find(|l| l.channel == id) {
+            Some(l) => l.pressed = pressed,
+            None => self.looks.push(Look {
+                channel: id,
+                rest,
+                pressed,
+                only_pressed: 1,
+            }),
+        }
+        true
+    }
+
     /// Replace the colours of the colour looks with `f`'s answer, where it
     /// has one. True if any changed.
     pub fn recolor(&mut self, mut f: impl FnMut(u32) -> Option<u32>) -> bool {

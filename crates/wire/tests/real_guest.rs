@@ -287,6 +287,33 @@ fn the_buttons_worklets_are_press_looks() {
 }
 
 #[test]
+fn a_pressed_colour_moves_a_look_or_adds_one() {
+    // Register has a fill look: its pressed colour changes.
+    let (_, _, mut register) = press_look(REGISTER);
+    assert!(register.set_pressed(Channel::Background, 0, 0xff8a_6dff));
+    assert_eq!(register.looks.len(), 1);
+    assert_eq!(register.looks[0].pressed, 0xff8a_6dff);
+    assert_eq!(register.looks[0].rest, 0xffff_ffff);
+    // The text button has none: a look of its own, drawn only pressed.
+    let (_, _, mut view_password) = press_look(VIEW_PASSWORD);
+    assert!(view_password.set_pressed(Channel::BorderColor, 0x0000_0000, 0xffff_0000));
+    assert_eq!(
+        view_password.looks,
+        [Look {
+            channel: Channel::BorderColor as u32,
+            rest: 0,
+            pressed: 0xffff_0000,
+            only_pressed: 1,
+        }]
+    );
+    // It still reads back as the same worklet (by its words: some of its
+    // floats are NaN).
+    let again = PressLook::from_worklet(&view_password.to_worklet()).unwrap();
+    assert_eq!(again.to_worklet(), view_password.to_worklet());
+    assert_eq!(again.looks, view_password.looks);
+}
+
+#[test]
 fn a_recolour_rewrites_the_press_looks_fill() {
     let (_, _, mut register) = press_look(REGISTER);
     assert!(register.recolor(|c| (c == 0xffff_ffff).then_some(0xff1e_1f22)));
