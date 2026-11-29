@@ -237,13 +237,19 @@ pub fn effect_support(platform: Option<Platform>, effect: &Effect) -> (Support, 
     }
     match platform {
         Some(Desktop | Preview) => (Support::Full, ""),
-        // The phones draw the closest their compositor's own filters offer:
-        // grain and gradients as drawn layers, a colour matrix and vignette
-        // through a render effect.
-        Some(Android | Ios) => (
-            Support::Approximate,
-            "Effects are drawn with the platform's own filters, which may differ a little.",
-        ),
+        // The phones draw a gradient over the app as a layer of the
+        // client's own, which has no blend mode, and a vignette as a radial
+        // one.
+        Some(Android | Ios) => match effect {
+            Effect::GradientOverlay { .. } | Effect::Vignette { .. } => (
+                Support::Approximate,
+                "Gradients and vignettes are drawn as a layer over the app, without a blend mode.",
+            ),
+            _ => (
+                Support::None,
+                "Grain and colour shifts aren't drawn on this device.",
+            ),
+        },
         None => (Support::None, "This client draws no effects."),
     }
 }
@@ -696,8 +702,15 @@ mod tests {
     fn support_is_full_on_desktop() {
         let e = Effect::Grain { amount: 0.1 };
         assert_eq!(effect_support(Some(Platform::Desktop), &e).0, Support::Full);
+        assert_eq!(effect_support(Some(Platform::Android), &e).0, Support::None);
+        let g = Effect::GradientOverlay {
+            angle: 0.0,
+            radial: true,
+            stops: Vec::new(),
+            blend: Blend::Screen,
+        };
         assert_eq!(
-            effect_support(Some(Platform::Android), &e).0,
+            effect_support(Some(Platform::Ios), &g).0,
             Support::Approximate
         );
         assert_eq!(effect_support(None, &e).0, Support::None);

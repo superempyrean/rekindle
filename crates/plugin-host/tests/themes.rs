@@ -547,13 +547,19 @@ fn motion_demo_has_states_and_transitions() {
         .collect();
     assert!(timings.iter().any(|t| matches!(t, Timing::Spring { .. })));
     assert!(timings.iter().any(|t| matches!(t, Timing::Curve { .. })));
-    // Desktop keeps every rule; the phones keep the plain ones only.
+    // Desktop keeps every rule; the phones keep all but hover, with no
+    // transition.
     let (desktop, _) = for_platform(Some(Platform::Desktop), &layer.styles);
     assert_eq!(desktop.len(), layer.styles.len());
     let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
     assert!(
         android
             .iter()
-            .all(|r| r.select.state.is_none() && r.transition.is_none())
+            .all(|r| r.select.state != Some(State::Hover) && r.transition.is_none())
+    );
+    assert!(
+        android
+            .iter()
+            .any(|r| r.select.state == Some(State::Selected))
     );
 }

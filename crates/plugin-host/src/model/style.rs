@@ -390,13 +390,23 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
 
 /// What `platform` draws of rules in `state`.
 pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'static str) {
-    use Platform::{Desktop, Preview};
+    use Platform::{Android, Desktop, Ios, Preview};
     let none = (
         Support::None,
         "Rules for a state aren't drawn; the surface keeps the client's look in it.",
     );
     match (platform, state) {
-        (Some(Preview), _) => (Support::Full, ""),
+        // The phones draw the client's own selection, and its pressed look
+        // on the buttons and rows in the surface.
+        (Some(Preview), _) | (Some(Android | Ios), State::Selected) => (Support::Full, ""),
+        (Some(Android | Ios), State::Pressed) => (
+            Support::Approximate,
+            "A pressed style is drawn on the surface's buttons and rows, without its text colour.",
+        ),
+        (Some(Android | Ios), State::Hover) => (
+            Support::None,
+            "A phone has no pointer, so a hover style isn't drawn.",
+        ),
         // The client keeps an element's hovered state by its element id,
         // and a message's time has none. In a channel's name and the help
         // button, a part of the client's own takes the pointer.
@@ -839,6 +849,15 @@ mod tests {
         let (none, notes) = for_platform(None, &r);
         assert!(none.is_empty());
         assert_eq!(notes.len(), 1, "{notes:?}");
+
+        // The phones draw pressed and selected, pressed with a note.
+        let (r, _) = rules(
+            r##"[{"select": "channel-list:pressed", "background": "#ffffff"},
+                 {"select": "channel-list:selected", "background": "#000000"}]"##,
+        );
+        let (android, notes) = for_platform(Some(Platform::Android), &r.unwrap());
+        assert_eq!(android.len(), 2);
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]
@@ -872,11 +891,13 @@ mod tests {
         // Opacity's transition, hover, selected, focus and the HTML text's
         // colour.
         assert_eq!(notes.len(), 5, "{notes:?}");
-        // The phones draw no states and change at once.
+        // The phones draw selected but no hover or focus, and change at
+        // once.
         let (android, notes) = for_platform(Some(Platform::Android), &r);
-        assert_eq!(android.len(), 2);
+        assert_eq!(android.len(), 3);
+        assert_eq!(android[1].select.state, Some(State::Selected));
         assert!(android.iter().all(|a| a.transition.is_none()));
-        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes.len(), 3, "{notes:?}");
     }
 
     #[test]
@@ -898,7 +919,11 @@ mod tests {
         assert!(!shadow.fallback.is_empty());
         assert!(
             t.iter()
-                .any(|s| s.property == "state:pressed" && s.level == Support::None)
+                .any(|s| s.property == "state:pressed" && s.level == Support::Approximate)
+        );
+        assert!(
+            t.iter()
+                .any(|s| s.property == "state:hover" && s.level == Support::None)
         );
         assert!(support(None).iter().all(|s| s.level == Support::None));
     }
