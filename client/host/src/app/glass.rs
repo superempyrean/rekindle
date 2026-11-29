@@ -13,7 +13,9 @@
 //!   picture, which the guest blurs with its own `contentBlur` (a
 //!   `RenderEffect`). rekindle measures the layer and the picture's layer
 //!   on the main thread and places the copy where it lines up with the
-//!   picture under the surface. The copy shows once it is placed.
+//!   picture under the surface. The copy shows once it is placed. It
+//!   covers the surface's own fill, so the layer draws that fill again over
+//!   it, as the host's tree holds it.
 //!
 //! Without a picture under the app, and before Android 12, the surface's
 //! fill is made denser instead (`styles::denser`).
@@ -55,11 +57,13 @@ fn kind() -> Option<Kind> {
     (imp::api_level() >= 31).then_some(Kind::Copy)
 }
 
-/// A layer the theme wants: its tag and its blur in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A layer the theme wants: its tag, its blur in logical pixels, and the
+/// surface whose fill it draws again over a copy.
+#[derive(Clone, Debug, PartialEq)]
 struct Want {
     tag: u32,
     blur: f32,
+    veiled: Option<Selector>,
 }
 
 static WANTED: Mutex<Vec<Want>> = Mutex::new(Vec::new());
@@ -86,6 +90,8 @@ fn walked(all: bool) {
 }
 /// Where each layer sits on the picture's layer, by tag, as measured.
 static PLACED: Mutex<BTreeMap<u32, Placed>> = Mutex::new(BTreeMap::new());
+/// The fill of each layer's surface in the host's tree, by tag.
+static VEILS: Mutex<BTreeMap<u32, u32>> = Mutex::new(BTreeMap::new());
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -105,6 +111,7 @@ pub(crate) fn mounts(
     let mut real = BTreeSet::new();
     let mut wanted = Vec::new();
     let placed = lock(&PLACED).clone();
+    let veils = lock(&VEILS).clone();
     for ((name, blur), i) in blurs.iter().zip(0u32..) {
         let Some(under) = map.get(name) else {
             continue;
@@ -116,6 +123,7 @@ pub(crate) fn mounts(
                 picture: p.clone(),
                 blur: *blur,
                 placed: placed.get(&tag).copied(),
+                veil: veils.get(&tag).copied(),
             }),
             _ => continue,
         };
@@ -126,7 +134,12 @@ pub(crate) fn mounts(
             copy.as_ref(),
         ));
         real.insert(name.clone());
-        wanted.push(Want { tag, blur: *blur });
+        wanted.push(Want {
+            tag,
+            blur: *blur,
+            // A list's glass is in its parent, under the list's own fill.
+            veiled: copy.is_some().then(|| under.clone()),
+        });
     }
     *lock(&WANTED) = wanted;
     (mounts, real)
@@ -150,7 +163,33 @@ pub(crate) fn poll() {
     if wanted.is_empty() {
         return;
     }
+    veils(&wanted);
     imp::poll(wanted);
+}
+
+/// The fill each surface under a copy has in the host's tree, kept for the
+/// next work. A list's fill draws over its glass, so it has none.
+fn veils(wanted: &[Want]) {
+    use rekindle_wire::ElementKind;
+    let now: BTreeMap<u32, u32> = super::with_engine(|e| {
+        wanted
+            .iter()
+            .filter_map(|w| {
+                let n = e.find(w.veiled.as_ref()?)?;
+                if e.guest().node(n)?.kind == ElementKind::LIST {
+                    return None;
+                }
+                let fill = e
+                    .mirror()
+                    .props()
+                    .get(n, rekindle_wire::ids::BACKGROUND)?
+                    .as_color()?;
+                Some((w.tag, fill))
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    *lock(&VEILS) = now;
 }
 
 /// The layers measured on the main thread: keep what changed for the next
