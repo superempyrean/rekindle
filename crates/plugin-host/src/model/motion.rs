@@ -2,11 +2,12 @@
 //! format 2's `transition`), and the curves they follow.
 //!
 //! A rule's `transition` animates the surface into the rule's state: the
-//! selector's state, or the surface's plain look for a rule without one.
-//! Changing back out of a state uses the plain rule's transition, and the
-//! state's own where the plain rule has none. A curve maps the time since
-//! the change to the progress from the old value to the new one, 0 to 1. A
-//! spring can overshoot past 1 before it settles.
+//! selector's state, or the surface's plain look for a rule without one. A
+//! state whose rules have none uses the plain rule's. Changing back out of
+//! a state uses the plain rule's transition, and the state's own where the
+//! plain rule has none. A curve maps the time since the change to the
+//! progress from the old value to the new one, 0 to 1. A spring can
+//! overshoot past 1 before it settles.
 
 use serde::{Deserialize, Serialize};
 

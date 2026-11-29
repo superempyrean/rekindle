@@ -389,15 +389,16 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
     );
     match (platform, state) {
         (Some(Preview), _) => (Support::Full, ""),
-        // The client keeps an element's hovered and pressed state by its
-        // element id, and a message's time has none.
+        // The client keeps an element's hovered state by its element id,
+        // and a message's time has none. In a channel's name and the help
+        // button, a part of the client's own takes the pointer.
         (Some(Desktop), State::Hover) => (
             Support::Approximate,
-            "`:hover` isn't drawn on message.timestamp, which has no element id to keep the state by.",
+            "`:hover` isn't drawn on message.timestamp, channel.name or title-bar.help.",
         ),
         (Some(Desktop), State::Pressed) => (
             Support::Approximate,
-            "`:pressed` isn't drawn on message.timestamp, which has no element id to keep the state by.",
+            "`:pressed` isn't drawn on message.timestamp, channel.name or title-bar.help.",
         ),
         // Only the channel list says which of its rows is open.
         (Some(Desktop), State::Selected) => (

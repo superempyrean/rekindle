@@ -1,0 +1,57 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.motion-demo",
+  "name": "Motion Demo",
+  "version": "1.0.0",
+  "description": "States and transitions: the server list lights up under the pointer, the channel list rounds its corners on a spring and darkens while pressed, messages glow, member names turn gold, the emoji button fades in and the open channel's name is lit gold.",
+  "authors": ["rekindle"],
+  "styles": [
+    {
+      "select": "guild-list",
+      "background": "#101018",
+      "border": { "width": 1, "color": "#8a6dff00" },
+      "transition": { "ms": 320, "easing": "ease-out" }
+    },
+    {
+      "select": "guild-list:hover",
+      "background": "#2a2150",
+      "border": { "width": 2, "color": "#8a6dffdd" }
+    },
+    { "select": "guild-list:pressed", "background": "#4a3890" },
+    {
+      "select": "channel-list",
+      "radius": 0,
+      "transition": { "properties": ["radius", "background"], "spring": "bouncy" }
+    },
+    { "select": "channel-list:hover", "radius": 22, "background": "#1c1834" },
+    {
+      "select": "channel-list:pressed",
+      "background": "#3a2c70",
+      "transition": { "ms": 90, "easing": "linear" }
+    },
+    {
+      "select": "message",
+      "background": "#8a6dff00",
+      "radius": 0,
+      "transition": { "ms": 220, "easing": "ease-out" }
+    },
+    { "select": "message:hover", "background": "#8a6dff30", "radius": 12 },
+    {
+      "select": "member.name",
+      "transition": { "properties": ["color"], "ms": 260, "easing": "ease-in-out" }
+    },
+    { "select": "member.name:hover", "color": "#ffcc66" },
+    {
+      "select": "channel.name",
+      "transition": { "properties": ["background"], "ms": 300, "easing": "ease-out" }
+    },
+    { "select": "channel.name:selected", "background": "#ffcc6633", "radius": 6, "color": "#ffcc66" },
+    {
+      "select": "chat.emoji-button",
+      "opacity": 0.35,
+      "transition": { "properties": ["opacity", "background", "radius"], "ms": 400, "easing": "ease-in-out" }
+    },
+    { "select": "chat.emoji-button:hover", "opacity": 1 },
+    { "select": "chat.emoji-button:pressed", "background": "#8a6dff66", "radius": 8 }
+  ]
+}

@@ -504,3 +504,40 @@ fn nebula_uses_every_style_property() {
         layer.for_mode(Mode::Light).tokens["background-base-low"]
     );
 }
+
+/// The states and transitions example: a rule in each state desktop draws,
+/// and curves of both kinds.
+#[test]
+fn motion_demo_has_states_and_transitions() {
+    use rekindle_plugin_host::model::motion::Timing;
+    use rekindle_plugin_host::model::style::{Platform, State, for_platform};
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/motion-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let layer = t.resolved(None);
+    for state in [State::Hover, State::Pressed, State::Selected] {
+        assert!(
+            layer.styles.iter().any(|r| r.select.state == Some(state)),
+            "{state:?}"
+        );
+    }
+    let timings: Vec<Timing> = layer
+        .styles
+        .iter()
+        .filter_map(|r| r.transition.as_ref().map(|t| t.timing))
+        .collect();
+    assert!(timings.iter().any(|t| matches!(t, Timing::Spring { .. })));
+    assert!(timings.iter().any(|t| matches!(t, Timing::Curve { .. })));
+    // Desktop keeps every rule; the phones keep the plain ones only.
+    let (desktop, _) = for_platform(Some(Platform::Desktop), &layer.styles);
+    assert_eq!(desktop.len(), layer.styles.len());
+    let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
+    assert!(
+        android
+            .iter()
+            .all(|r| r.select.state.is_none() && r.transition.is_none())
+    );
+}
