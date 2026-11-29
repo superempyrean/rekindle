@@ -4,12 +4,14 @@
 //! A theme's format-2 `styles` reach the host already reduced to this
 //! platform's support table, and a format-1 `surfaces` style is the same
 //! thing with fewer properties. Both become `rekindle_wire_inject::style`
-//! rules, which write the guest's own cells, so Android and the iPhone draw
-//! one set of rules. A rule for a surface the map lacks is left out. A
-//! rule for `pressed` or `selected` is drawn in the state the guest marks
+//! rules, which write the guest's own cells and place the guest's nodes
+//! among their siblings, so Android and the iPhone draw one set of rules.
+//! A rule for a surface the map lacks is left out. A rule for `pressed` or
+//! `selected` is drawn in the state the guest marks
 //! (`rekindle_wire_inject::style::state_rules`), after every rule without
 //! a state so it wins on the same cell. The phones have no pointer and
-//! draw no `hover`, and no `focused`.
+//! draw no `hover`, and no `focused`. The moves (`move-to`) don't reach the
+//! phones: the support table has none for them.
 
 use std::collections::BTreeMap;
 
@@ -134,6 +136,8 @@ fn of_rule(r: &StyleRule) -> Style {
         opacity: p.opacity,
         color: p.color.map(argb),
         hidden: p.hidden,
+        width: p.width,
+        order: p.order,
     }
 }
 
@@ -146,6 +150,8 @@ fn merge(base: &mut Style, over: Style) {
     base.opacity = over.opacity.or(base.opacity);
     base.color = over.color.or(base.color);
     base.hidden |= over.hidden;
+    base.width = over.width.or(base.width);
+    base.order = over.order.or(base.order);
 }
 
 /// A style and the blur its rules ask for behind the surface.
