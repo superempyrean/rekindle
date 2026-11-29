@@ -177,9 +177,7 @@ mod imp {
 
     /// The running app: its base APK's path and size.
     fn apk() -> String {
-        crate::android::apk::base_apk()
-            .map(|(p, n)| format!("{}:{n}", p.display()))
-            .unwrap_or_default()
+        crate::android::apk::identity().unwrap_or_default()
     }
 
     fn saved() -> Option<Saved> {

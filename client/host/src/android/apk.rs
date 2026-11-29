@@ -214,10 +214,16 @@ fn read_inflated(apk: &Path, e: &CdEntry) -> Option<Vec<u8>> {
 }
 
 /// The base APK's path and size.
-pub(crate) fn base_apk() -> Option<(PathBuf, u64)> {
+fn base_apk() -> Option<(PathBuf, u64)> {
     let path = apk_paths().into_iter().next()?;
     let len = std::fs::metadata(&path).ok()?.len();
     Some((path, len))
+}
+
+/// The installed APK as `<path>:<size>`. An install of the app, an update
+/// included, puts the APK at a new path. `None` when no APK is mapped.
+pub(crate) fn identity() -> Option<String> {
+    base_apk().map(|(p, n)| format!("{}:{n}", p.display()))
 }
 
 /// The APKs mapped into this process (base and the config splits), from

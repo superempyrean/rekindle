@@ -104,6 +104,12 @@ impl Hooks {
             Some(h) => h.set,
             None => rekindle_anchor::AnchorSet::from_json(&shipped)?,
         };
+        #[cfg(target_os = "android")]
+        let cache = Resolved::path(path);
+        #[cfg(target_os = "android")]
+        if let Some(r) = Resolved::load(&cache, &shipped_sha, from_healed) {
+            return r.hooks(set, shipped_sha, from_healed);
+        }
         let exe = std::fs::read(crate::image::image_path()?)?;
         let report = set.resolve(&exe);
         let base = image_base().ok_or_else(|| anyhow::anyhow!("no image base"))?;
@@ -150,14 +156,19 @@ impl Hooks {
             };
             addrs.insert(a.name.clone(), addr);
         }
-        Ok(Hooks {
+        let hooks = Hooks {
             addrs,
             values,
             report,
             set,
             base: shipped_sha,
             from_healed,
-        })
+        };
+        #[cfg(target_os = "android")]
+        if let Err(e) = Resolved::save(&hooks, &cache, base) {
+            crate::android::log(&format!("anchors: not kept for the next start: {e:#}"));
+        }
+        Ok(hooks)
     }
 
     pub(crate) fn addr(&self, name: &str) -> anyhow::Result<usize> {
@@ -166,5 +177,85 @@ impl Hooks {
             Some(Err(e)) => anyhow::bail!("anchor {name:?} {e}"),
             None => anyhow::bail!("no anchor {name:?}"),
         }
+    }
+}
+
+/// The anchors as this APK's client library resolved them, kept in the
+/// config dir so a later start of the same APK skips reading and indexing
+/// the library, which on a phone holds a few hundred MB while the client
+/// loads. A new APK, a changed anchor set or a newly healed one resolves
+/// again.
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Resolved {
+    /// The APK that holds the client's library and this host
+    /// ([`crate::android::apk::identity`]).
+    apk: String,
+    /// The shipped set's sha256, and whether the healed set was used.
+    base: String,
+    healed: bool,
+    report: rekindle_anchor::ResolutionReport,
+    /// Each anchor's virtual address in the library, or why not.
+    addrs: BTreeMap<String, Result<u64, String>>,
+    values: BTreeMap<String, Result<i64, String>>,
+}
+
+#[cfg(target_os = "android")]
+impl Resolved {
+    fn path(anchors: &str) -> std::path::PathBuf {
+        format!("{anchors}.resolved.json").into()
+    }
+
+    fn load(path: &std::path::Path, base: &str, healed: bool) -> Option<Self> {
+        let apk = crate::android::apk::identity()?;
+        let r: Resolved = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (r.apk == apk && r.base == base && r.healed == healed).then_some(r)
+    }
+
+    fn hooks(
+        self,
+        set: rekindle_anchor::AnchorSet,
+        base: String,
+        from_healed: bool,
+    ) -> anyhow::Result<Hooks> {
+        let bias = image_base().ok_or_else(|| anyhow::anyhow!("no image base"))?;
+        let addrs = self
+            .addrs
+            .into_iter()
+            .map(|(name, v)| {
+                let addr = v.and_then(|v| {
+                    rekindle_hook::elf::slot_address(bias, v).ok_or_else(|| "overflow".to_string())
+                });
+                (name, addr)
+            })
+            .collect();
+        Ok(Hooks {
+            addrs,
+            values: self.values,
+            report: self.report,
+            set,
+            base,
+            from_healed,
+        })
+    }
+
+    fn save(hooks: &Hooks, path: &std::path::Path, bias: usize) -> anyhow::Result<()> {
+        let apk = crate::android::apk::identity().ok_or_else(|| anyhow::anyhow!("no APK"))?;
+        let r = Resolved {
+            apk,
+            base: hooks.base.clone(),
+            healed: hooks.from_healed,
+            report: hooks.report.clone(),
+            addrs: hooks
+                .addrs
+                .iter()
+                .map(|(name, a)| (name.clone(), a.clone().map(|a| (a - bias) as u64)))
+                .collect(),
+            values: hooks.values.clone(),
+        };
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&r)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
     }
 }
