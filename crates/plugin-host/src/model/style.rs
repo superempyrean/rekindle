@@ -453,12 +453,13 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
             Approximate,
             "Backdrop blur is drawn as a denser translucent fill on this device.",
         ),
-        // The desktop blurs the theme's background image or video under
-        // the surface; a copy of what the client drew there would cost a
-        // copy of the frame in the middle of drawing it.
+        // The desktop blurs what the client drew under the surface, from a
+        // copy it takes in the middle of the client's draw. The copy finds
+        // the surface by a tag in its solid fill, so a gradient fill isn't
+        // blurred.
         (Desktop, BackdropBlur) => (
             Approximate,
-            "Backdrop blur blurs the theme's background image under the surface; without one, the surface keeps its translucent fill.",
+            "Backdrop blur isn't drawn on a surface with a gradient fill on this device.",
         ),
         // Text the client lays out with its HTML renderer takes a rule's
         // colour through the element above it; a message's time does, and
@@ -1028,12 +1029,12 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(r[0].props.backdrop_blur, Some(18.0));
         assert_eq!(r[0].props.properties(), [Property::BackdropBlur]);
-        // Desktop blurs the theme's background under it; the phones
-        // approximate it with a denser fill.
+        // Desktop blurs what the client drew under it, but not under a
+        // gradient fill; the phones approximate it with a denser fill.
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
         assert_eq!(desktop[0].props.backdrop_blur, Some(18.0));
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("background image"), "{notes:?}");
+        assert!(notes[0].contains("gradient fill"), "{notes:?}");
         let (android, notes) = for_platform(Some(Platform::Android), &r);
         // Approximate properties are kept for the backend; a note explains.
         assert_eq!(android[0].props.backdrop_blur, Some(18.0));
