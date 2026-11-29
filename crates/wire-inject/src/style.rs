@@ -488,68 +488,167 @@ pub fn overlay(under: Selector, root: NodeId, overlay: &Overlay) -> Mount {
     }
 }
 
-/// A picture behind the client's own nodes: a layer the size of `under`'s
-/// node, put before its first child, holding an image from `uri` (any URI
-/// the platform's image loader takes, a `data:` URI too) at `opacity` and a
-/// black layer over it at `dim` (both 0 to 1). The ids are `root` and the
-/// two after it. The guest's surfaces over it need translucent fills for it
-/// to show.
-pub fn backdrop(
-    under: Selector,
-    root: NodeId,
-    uri: &str,
-    fit: &str,
-    opacity: f32,
-    dim: f32,
-) -> Mount {
-    let layer = |id: NodeId, kind: ElementKind, mut extra: Vec<Cell>, children: Vec<NodeId>| {
-        let mut cells = vec![
-            Cell::new(prop("absolute"), Value::Bool(true)),
-            Cell::new(prop("width"), Value::Str("fill".into())),
-            Cell::new(prop("height"), Value::Str("fill".into())),
-        ];
-        cells.append(&mut extra);
-        MountNode {
-            id,
-            kind,
-            cells,
-            children,
-            on_press: None,
-        }
-    };
-    let dim = (dim.clamp(0.0, 1.0) * 255.0).round() as u32;
-    Mount {
-        under,
-        after: None,
-        // Any child: the first one.
-        before: Some(Selector::Not(Box::new(Selector::Kind(ElementKind::new(
-            "-",
-        ))))),
-        root,
-        nodes: vec![
+/// A layer the size of its parent, which `extra` adds cells to.
+fn layer(id: NodeId, kind: ElementKind, mut extra: Vec<Cell>, children: Vec<NodeId>) -> MountNode {
+    let mut cells = vec![
+        Cell::new(prop("absolute"), Value::Bool(true)),
+        Cell::new(prop("width"), Value::Str("fill".into())),
+        Cell::new(prop("height"), Value::Str("fill".into())),
+    ];
+    cells.append(&mut extra);
+    MountNode {
+        id,
+        kind,
+        cells,
+        children,
+        on_press: None,
+    }
+}
+
+/// Any child: before it, the first one.
+fn any_child() -> Selector {
+    Selector::Not(Box::new(Selector::Kind(ElementKind::new("-"))))
+}
+
+/// A theme's picture as a [`backdrop`] or a [`glass`] draws it: an image
+/// from `uri` (any URI the platform's image loader takes, a `data:` URI
+/// too), scaled by `fit`, at `opacity`, under black at `dim` (both 0 to
+/// 1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub uri: String,
+    pub fit: String,
+    pub opacity: f32,
+    pub dim: f32,
+}
+
+impl Picture {
+    /// The image and the black over it, as two layers `root` and the id
+    /// after it.
+    fn layers(&self, root: NodeId) -> [MountNode; 2] {
+        let dim = (self.dim.clamp(0.0, 1.0) * 255.0).round() as u32;
+        [
             layer(
                 root,
-                ElementKind::VIEW,
-                Vec::new(),
-                vec![root + 1, root + 2],
-            ),
-            layer(
-                root + 1,
                 ElementKind::IMAGE,
                 vec![
-                    Cell::new(prop("uri"), Value::Str(uri.into())),
-                    Cell::new(prop("scale"), Value::Str(fit.into())),
-                    Cell::new(prop("opacity"), num(opacity.clamp(0.0, 1.0))),
+                    Cell::new(prop("uri"), Value::Str(self.uri.clone())),
+                    Cell::new(prop("scale"), Value::Str(self.fit.clone())),
+                    Cell::new(prop("opacity"), num(self.opacity.clamp(0.0, 1.0))),
                 ],
                 Vec::new(),
             ),
             layer(
-                root + 2,
+                root + 1,
                 ElementKind::VIEW,
                 vec![Cell::new(prop("background"), Value::color(dim << 24))],
                 Vec::new(),
             ),
+        ]
+    }
+}
+
+/// A picture behind the client's own nodes: a layer the size of `under`'s
+/// node, put before its first child, holding `picture`. The ids are `root`
+/// and the two after it. The guest's surfaces over it need translucent
+/// fills for it to show. A `tag` is the layer's fill, which the picture
+/// covers, so a platform's own drawing can find the layer by it.
+pub fn backdrop(under: Selector, root: NodeId, picture: &Picture, tag: Option<u32>) -> Mount {
+    let fill = tag
+        .map(|t| vec![Cell::new(prop("background"), Value::color(t))])
+        .unwrap_or_default();
+    let [image, dim] = picture.layers(root + 1);
+    Mount {
+        under,
+        after: None,
+        before: Some(any_child()),
+        root,
+        nodes: vec![
+            layer(root, ElementKind::VIEW, fill, vec![root + 1, root + 2]),
+            image,
+            dim,
         ],
+    }
+}
+
+/// Where a [`Glass`]'s copy of the picture sits: the glass's place on the
+/// picture's layer, and the layer's size, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Placed {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What a [`glass`] holds on a platform that blurs a view's own content
+/// and not what is behind it: a copy of the [`backdrop`]'s picture, placed
+/// where it lines up with the picture under the surface and blurred by
+/// `blur` logical pixels, the guest's `contentBlur` at twice that. It shows
+/// once it is `placed`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glass {
+    pub picture: Picture,
+    pub blur: f32,
+    pub placed: Option<Placed>,
+}
+
+/// Frosted glass at the back of the surface `under` finds: a layer the
+/// size of its node, put before its first child, that takes no touches and
+/// that screen readers skip. Its fill is `tag`, a colour of alpha 1 the
+/// platform's own drawing finds the layer by, to put its blur there. With
+/// `copy`, it holds a copy of the picture, clipped to the layer. The ids
+/// are `root` and the three after it.
+pub fn glass(under: Selector, root: NodeId, tag: u32, copy: Option<&Glass>) -> Mount {
+    let mut nodes = vec![layer(
+        root,
+        ElementKind::VIEW,
+        vec![
+            Cell::new(prop("pointerEvents"), Value::Str("none".into())),
+            Cell::new(prop("accessibilityHidden"), Value::Bool(true)),
+            Cell::new(prop("clip"), Value::Bool(true)),
+            Cell::new(prop("background"), Value::color(tag)),
+        ],
+        Vec::new(),
+    )];
+    if let Some(copy) = copy {
+        nodes[0].children.push(root + 1);
+        let p = copy.placed.unwrap_or_default();
+        let size = |v: f32| {
+            if copy.placed.is_some() {
+                num(v)
+            } else {
+                Value::Str("fill".into())
+            }
+        };
+        let [image, dim] = copy.picture.layers(root + 2);
+        nodes.push(MountNode {
+            id: root + 1,
+            kind: ElementKind::VIEW,
+            cells: vec![
+                Cell::new(prop("absolute"), Value::Bool(true)),
+                Cell::new(prop("width"), size(p.width)),
+                Cell::new(prop("height"), size(p.height)),
+                Cell::new(prop("translateX"), num(-p.x)),
+                Cell::new(prop("translateY"), num(-p.y)),
+                Cell::new(prop("contentBlur"), num(copy.blur * 2.0)),
+                Cell::new(
+                    prop("opacity"),
+                    num(if copy.placed.is_some() { 1.0 } else { 0.0 }),
+                ),
+            ],
+            children: vec![root + 2, root + 3],
+            on_press: None,
+        });
+        nodes.push(image);
+        nodes.push(dim);
+    }
+    Mount {
+        under,
+        after: None,
+        before: Some(any_child()),
+        root,
+        nodes,
     }
 }
 
@@ -625,13 +724,17 @@ mod tests {
 
     #[test]
     fn a_backdrop_is_a_checked_mount_before_the_first_child() {
+        let picture = Picture {
+            uri: "data:image/png;base64,AA".into(),
+            fit: "cover".into(),
+            opacity: 1.0,
+            dim: 0.35,
+        };
         let m = backdrop(
             Selector::Label("x".into()),
             crate::RESERVED + 0x10,
-            "data:image/png;base64,AA",
-            "cover",
-            1.0,
-            0.35,
+            &picture,
+            None,
         );
         let work = crate::Work {
             mounts: vec![m.clone()],
@@ -644,6 +747,56 @@ mod tests {
             m.nodes[2].cells.last().unwrap().value,
             Value::color(0x5900_0000)
         );
+    }
+
+    #[test]
+    fn a_glass_shows_its_copy_once_placed() {
+        let picture = Picture {
+            uri: "data:image/png;base64,AA".into(),
+            fit: "cover".into(),
+            opacity: 1.0,
+            dim: 0.1,
+        };
+        let mut copy = Glass {
+            picture,
+            blur: 14.0,
+            placed: None,
+        };
+        let at = crate::RESERVED + 0x40;
+        let bare = glass(Selector::Label("x".into()), at, 0x0152_4b01, None);
+        assert_eq!(bare.nodes.len(), 1);
+        assert!(
+            bare.nodes[0]
+                .cells
+                .contains(&Cell::new(prop("background"), Value::color(0x0152_4b01)))
+        );
+        let cell = |m: &Mount, name: &str| {
+            m.nodes[1]
+                .cells
+                .iter()
+                .find(|c| c.prop == prop(name))
+                .map(|c| c.value.clone())
+        };
+        let waiting = glass(Selector::Label("x".into()), at, 0x0152_4b01, Some(&copy));
+        assert_eq!(cell(&waiting, "opacity"), Some(num(0.0)));
+        assert_eq!(cell(&waiting, "contentBlur"), Some(num(28.0)));
+        copy.placed = Some(Placed {
+            x: 72.0,
+            y: 40.0,
+            width: 390.0,
+            height: 844.0,
+        });
+        let placed = glass(Selector::Label("x".into()), at, 0x0152_4b01, Some(&copy));
+        crate::Work {
+            mounts: vec![placed.clone()],
+            ..crate::Work::default()
+        }
+        .check()
+        .unwrap();
+        assert_eq!(placed.nodes.len(), 4);
+        assert_eq!(cell(&placed, "translateX"), Some(num(-72.0)));
+        assert_eq!(cell(&placed, "width"), Some(num(390.0)));
+        assert_eq!(cell(&placed, "opacity"), Some(num(1.0)));
     }
 
     #[test]

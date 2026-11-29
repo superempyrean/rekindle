@@ -550,14 +550,8 @@ pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
 /// The mount that draws a theme's background image (`uri`) under the
 /// node `under` finds, at `dim`.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn background(
-    under: &Selector,
-    uri: &str,
-    fit: &str,
-    opacity: f32,
-    dim: f32,
-) -> rekindle_wire_inject::Mount {
-    style::backdrop(under.clone(), BACKDROP_IDS, uri, fit, opacity, dim)
+pub(crate) fn background(under: &Selector, picture: &style::Picture) -> rekindle_wire_inject::Mount {
+    style::backdrop(under.clone(), BACKDROP_IDS, picture, None)
 }
 
 /// What the themes' files make on the phone: the background's mount, the
@@ -695,10 +689,13 @@ pub(crate) fn assets(
                 Fit::Contain => "fit",
                 Fit::Fill => "fill",
             };
-            let uri = data_uri(image);
-            drawn
-                .mounts
-                .push(background(under, &uri, fit, b.opacity, b.dim));
+            let picture = style::Picture {
+                uri: data_uri(image),
+                fit: fit.into(),
+                opacity: b.opacity,
+                dim: b.dim,
+            };
+            drawn.mounts.push(background(under, &picture));
             // The phones stack the chat's panel over the channel list's,
             // so under translucent fills the list shows through the chat.
             // The picture goes under the chat's panel too, and covers it.
@@ -706,10 +703,8 @@ pub(crate) fn assets(
                 drawn.mounts.push(style::backdrop(
                     panel.clone(),
                     BACKDROP_IDS + 0x10,
-                    &uri,
-                    fit,
-                    b.opacity,
-                    b.dim,
+                    &picture,
+                    None,
                 ));
             }
         }
