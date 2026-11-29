@@ -407,16 +407,15 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
             Support::None,
             "A phone has no pointer, so a hover style isn't drawn.",
         ),
-        // The client keeps an element's hovered state by its element id,
-        // and a message's time has none. In a channel's name and the help
-        // button, a part of the client's own takes the pointer.
+        // The host decides both from the pointer over the surface's own
+        // shapes, not from what the client draws over them.
         (Some(Desktop), State::Hover) => (
             Support::Approximate,
-            "`:hover` isn't drawn on message.timestamp, channel.name or title-bar.help.",
+            "`:hover` follows the pointer over the surface even where a popout or a menu covers it.",
         ),
         (Some(Desktop), State::Pressed) => (
             Support::Approximate,
-            "`:pressed` isn't drawn on message.timestamp, channel.name or title-bar.help.",
+            "`:pressed` follows a press on the surface even where a popout or a menu covers it.",
         ),
         // Only the channel list says which of its rows is open.
         (Some(Desktop), State::Selected) => (
@@ -833,7 +832,7 @@ mod tests {
         let r = r.unwrap();
 
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
-        // Desktop draws hover rules, on every surface but the message's time.
+        // Desktop draws hover rules, with a note.
         assert_eq!(desktop.len(), 3);
         assert_eq!(notes.len(), 1, "{notes:?}");
 
