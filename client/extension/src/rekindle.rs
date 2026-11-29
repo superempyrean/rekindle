@@ -385,6 +385,7 @@ impl Rekindle {
             self.watch_themes();
             self.take_pushed();
         }
+        self.take_welcome();
         self.take_pick();
         self.take_download();
         self.take_link();
@@ -749,6 +750,7 @@ impl Rekindle {
                     }
                 }
                 Effect::Download { id } => self.start_download(id),
+                Effect::StartOnLogin { on } => self.start_on_login(on),
                 Effect::FetchLink { url } => self.start_link(url),
                 Effect::Reload { id } => {
                     let dev = self.sources.iter().position(|s| {
@@ -905,6 +907,58 @@ impl Rekindle {
         Ok((m.id, m.version))
     }
 
+    /// What the platform asked of the first-run page
+    /// (`crate::welcome`): show it, and that it drew.
+    fn take_welcome(&mut self) {
+        let (offer, drawn) = crate::welcome::take();
+        if let Some(login) = offer {
+            // Only an installed launcher can start the client at sign-in.
+            let launcher = rekindle_install::Install::default_root()
+                .is_ok_and(|root| rekindle_install::Install::new(root).exe().is_file());
+            if login && launcher {
+                self.manager.offer_start_on_login();
+            }
+            if self.manager.first_run() {
+                self.show_manager();
+            }
+        }
+        if drawn {
+            self.manager.welcome_drawn();
+        }
+    }
+
+    /// Ask the installed launcher to start the client with rekindle at
+    /// sign-in, or to stop. It writes a registry value and returns.
+    fn start_on_login(&mut self, on: bool) {
+        let Ok(root) = rekindle_install::Install::default_root() else {
+            self.manager
+                .set_notice("rekindle isn't installed, so it can't start with Windows.");
+            return;
+        };
+        let exe = rekindle_install::Install::new(root).exe();
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["--start-on-login", if on { "on" } else { "off" }]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            // CREATE_NO_WINDOW: no console over the client.
+            cmd.creation_flags(0x0800_0000);
+        }
+        match cmd.status() {
+            Ok(s) if s.success() => self.host_log(
+                manager::OWNER,
+                LogLevel::Info,
+                &format!("start on login turned {}", if on { "on" } else { "off" }),
+            ),
+            Ok(s) => self
+                .manager
+                .set_notice(format!("{} --start-on-login answered {s}", exe.display())),
+            Err(e) => self
+                .manager
+                .set_notice(format!("Couldn't run {}: {e}", exe.display())),
+        }
+    }
+
     /// Download a plugin or theme from a link on a thread of its own,
     /// unless one is downloading.
     fn start_link(&mut self, url: String) {
@@ -981,6 +1035,11 @@ impl Rekindle {
     /// which the platform shows as a dialog.
     pub fn wants_attention(&self) -> bool {
         self.manager.wants_attention()
+    }
+
+    /// Whether rekindle's panel shows the first-run page.
+    pub fn showing_welcome(&self) -> bool {
+        self.manager.showing_welcome()
     }
 
     /// The file picker closed: review or install the choice.

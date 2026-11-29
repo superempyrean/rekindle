@@ -120,6 +120,37 @@ pub struct ExtArgs {
     pub home: Option<PathBuf>,
 }
 
+/// The first-run page, for a platform that can tell a first launch
+/// (`Manager::first_run`).
+pub mod welcome {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    static OFFER: AtomicU8 = AtomicU8::new(0);
+    static DRAWN: AtomicBool = AtomicBool::new(false);
+
+    /// Show the first-run page at the runtime's next tick, unless the user
+    /// closed it before. `login`: the platform can start the client with
+    /// rekindle at sign-in.
+    pub fn offer(login: bool) {
+        OFFER.store(if login { 2 } else { 1 }, Ordering::Release);
+    }
+
+    /// The platform drew the first-run page.
+    pub fn drawn() {
+        DRAWN.store(true, Ordering::Release);
+    }
+
+    /// What was asked since the last call: an offer (with whether to
+    /// offer start at sign-in) and whether the page drew.
+    pub(crate) fn take() -> (Option<bool>, bool) {
+        let offer = match OFFER.swap(0, Ordering::AcqRel) {
+            0 => None,
+            n => Some(n == 2),
+        };
+        (offer, DRAWN.swap(false, Ordering::AcqRel))
+    }
+}
+
 /// `elements` as the rows of a panel show them: what the host draws for a
 /// plugin's insert next to one of the client's elements.
 pub fn widgets_of(

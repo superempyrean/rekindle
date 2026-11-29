@@ -212,6 +212,15 @@ pub struct Config {
     pub channel: Option<String>,
     /// Highest channel serial accepted: a lower one is a rollback.
     pub channel_serial: u64,
+    /// The user closed the first-run page.
+    pub welcomed: bool,
+    /// When a platform last drew the first-run page, in unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub welcome_drawn: Option<u64>,
+    /// Whether the client starts with rekindle when the user signs in, as
+    /// the user last chose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_on_login: Option<bool>,
 }
 
 impl Default for Config {
@@ -222,6 +231,9 @@ impl Default for Config {
             manual_updates: false,
             channel: None,
             channel_serial: 0,
+            welcomed: false,
+            welcome_drawn: None,
+            start_on_login: None,
         }
     }
 }

@@ -45,6 +45,8 @@ pub use rekindle_extension::LiveSelection;
 pub use rekindle_extension::read_cache;
 use rekindle_extension::theme::ThemeProfile;
 pub use rekindle_extension::tweaks;
+/// The first-run page, for a platform that can tell a first launch.
+pub use rekindle_extension::welcome;
 /// Plugins' keybinds and channel-header buttons, for a platform that
 /// offers them.
 pub use rekindle_extension::{keybinds, toolbar};
@@ -162,9 +164,11 @@ pub struct Snapshot {
     pub slash_commands: Vec<String>,
     /// Log lines the plugins wrote, the last [`LOG_LINES`].
     pub log: Vec<String>,
-    /// The Manager's panel shows the page offering a newer rekindle
-    /// (`Manager::wants_attention`).
+    /// The Manager's panel shows the page offering a newer rekindle, or
+    /// the first-run page (`Manager::wants_attention`).
     pub attention: bool,
+    /// The Manager's panel shows the first-run page ([`welcome`]).
+    pub welcome: bool,
 }
 
 /// How many of the plugins' log lines a snapshot keeps.
@@ -568,6 +572,7 @@ fn take(driver: &mut Driver) -> Snapshot {
             .into_iter()
             .map(|(_, c)| c.name)
             .collect(),
+        welcome: driver.rekindle().showing_welcome(),
         ..Snapshot::default()
     }
 }

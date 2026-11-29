@@ -29,6 +29,13 @@
 //! [`List`] of installed plugins, whose cards open the plugin's page, and
 //! `back` goes from the page to its list and from the list to the menu.
 //!
+//! A platform that can tell a first launch asks for the first-run page
+//! with [`Manager::first_run`]: it says rekindle loaded, and offers to
+//! start the client with rekindle when the user signs in where the
+//! platform can ([`Manager::offer_start_on_login`]). The platform shows it
+//! as a dialog, as it shows the page offering a newer rekindle, and
+//! reports that it drew it with [`Manager::welcome_drawn`].
+//!
 //! The platform reports what it found of the client build with
 //! [`Manager::set_health`]. The Client build page lists each integration
 //! point, found or not, and says when the release channel doesn't list the
@@ -100,6 +107,10 @@ pub enum Effect {
     /// Reload plugin `id`: a dev plugin from its file, an installed one
     /// from the installed file.
     Reload { id: String },
+    /// Start the client with rekindle when the user signs in, or stop: the
+    /// platform asks the installed launcher (`rekindle.exe
+    /// --start-on-login on|off`).
+    StartOnLogin { on: bool },
     /// Run a console action ([`console::run`]) against the client's runtime
     /// and pass the result to [`Manager::set_console_result`].
     Eval { command: String },
@@ -216,6 +227,8 @@ enum View {
     Health,
     /// A critical integration point wasn't found: fetch a newer rekindle?
     Outdated,
+    /// The first-run page.
+    Welcome,
     Review(Box<Pending>),
     Remove {
         id: String,
@@ -279,6 +292,8 @@ pub struct Manager {
     from_store: bool,
     /// What is typed in the link field.
     link: String,
+    /// The platform can start the client with rekindle at sign-in.
+    login: bool,
 }
 
 /// What a slot is, as the user would say it.
@@ -348,6 +363,7 @@ impl Manager {
             from_catalog: false,
             from_store: false,
             link: String::new(),
+            login: false,
         };
         m.refresh_reviews();
         m
@@ -407,10 +423,37 @@ impl Manager {
         }
     }
 
-    /// Whether the panel shows the page offering a newer rekindle, which a
-    /// platform shows over the client as a dialog.
+    /// The platform can start the client with rekindle when the user signs
+    /// in: the first-run page and the menu offer it.
+    pub fn offer_start_on_login(&mut self) {
+        self.login = true;
+    }
+
+    /// Show the first-run page, unless the user has closed it before.
+    /// Returns whether it is shown.
+    pub fn first_run(&mut self) -> bool {
+        if self.home.config().is_ok_and(|c| c.welcomed) {
+            return false;
+        }
+        self.view = View::Welcome;
+        true
+    }
+
+    /// Whether the first-run page is what the panel shows.
+    pub fn showing_welcome(&self) -> bool {
+        matches!(self.view, View::Welcome)
+    }
+
+    /// The platform drew the first-run page: kept in the home's config.
+    pub fn welcome_drawn(&self) {
+        let now = crate::updates::now();
+        let _ = self.home.update_config(|c| c.welcome_drawn = Some(now));
+    }
+
+    /// Whether the panel shows the page offering a newer rekindle or the
+    /// first-run page, which a platform shows over the client as a dialog.
     pub fn wants_attention(&self) -> bool {
-        matches!(self.view, View::Outdated)
+        matches!(self.view, View::Outdated | View::Welcome)
     }
 
     /// The result of an [`Effect::UpdateRekindle`]: the version downloaded,
@@ -511,6 +554,7 @@ impl Manager {
             }
             View::Health => self.health_page(&mut el),
             View::Outdated => self.outdated(&mut el),
+            View::Welcome => self.welcome(&mut el),
             View::Review(p) => {
                 review_elements(&p.screen, &mut el);
                 if let Some(url) = &p.from {
@@ -571,17 +615,25 @@ impl Manager {
                 action: None,
             });
         }
+        let mut elements = vec![
+            Element::Cards { cards },
+            Element::Toggle {
+                id: "developer-mode".into(),
+                label: "Developer Mode".into(),
+                value: self.home.developer_mode().unwrap_or(false),
+            },
+        ];
+        if self.login {
+            elements.push(Element::Toggle {
+                id: "start-on-login".into(),
+                label: "Open Discord with rekindle at sign-in".into(),
+                value: self.starts_on_login(),
+            });
+        }
         Panel {
             id: PANEL.into(),
             title: "rekindle".into(),
-            elements: vec![
-                Element::Cards { cards },
-                Element::Toggle {
-                    id: "developer-mode".into(),
-                    label: "Developer Mode".into(),
-                    value: self.home.developer_mode().unwrap_or(false),
-                },
-            ],
+            elements,
         }
     }
 
@@ -1191,6 +1243,39 @@ impl Manager {
     }
 
     /// The page offering a newer rekindle.
+    /// The first-run page: rekindle loaded, and starting with the client
+    /// at sign-in where the platform offers it.
+    fn welcome(&self, el: &mut Vec<Element>) {
+        el.push(Element::Heading {
+            text: "rekindle is running".into(),
+        });
+        el.push(text(
+            "rekindle loaded into Discord. Your plugins and themes are on rekindle's page in Discord's settings.",
+        ));
+        if self.login {
+            el.push(Element::Toggle {
+                id: "start-on-login".into(),
+                label: "Open Discord with rekindle when you sign in".into(),
+                value: self.starts_on_login(),
+            });
+        }
+        el.push(button("welcome-done", "Done", true));
+    }
+
+    /// The user's choice of starting at sign-in, off until they make one.
+    fn starts_on_login(&self) -> bool {
+        self.home
+            .config()
+            .is_ok_and(|c| c.start_on_login == Some(true))
+    }
+
+    /// Close the first-run page for good.
+    fn welcomed(&mut self) -> Result<Vec<Effect>> {
+        self.home.update_config(|c| c.welcomed = true)?;
+        self.view = View::Grid;
+        Ok(Vec::new())
+    }
+
     fn outdated(&self, el: &mut Vec<Element>) {
         el.push(Element::Heading {
             text: "rekindle needs an update".into(),
@@ -1485,6 +1570,11 @@ impl Manager {
                 self.view = View::Catalog;
                 Ok(Vec::new())
             }
+            "welcome-done" => self.welcomed(),
+            "start-on-login" => {
+                self.home.update_config(|c| c.start_on_login = Some(on))?;
+                Ok(vec![Effect::StartOnLogin { on }])
+            }
             "plugins-browse" => {
                 self.view = View::Store;
                 Ok(Vec::new())
@@ -1527,6 +1617,7 @@ impl Manager {
             }
             "quick-theme-save" => self.save_quick_theme(),
             "console-run" | "console-clear" => self.console_control(element),
+            "back" if self.showing_welcome() => self.welcomed(),
             "back" => {
                 self.back();
                 Ok(Vec::new())

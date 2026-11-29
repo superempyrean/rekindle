@@ -829,3 +829,42 @@ fn a_critical_point_not_found_offers_a_newer_rekindle() {
         "reported again with the panel on its grid"
     );
 }
+
+#[test]
+fn the_first_run_page_shows_once_and_keeps_the_start_on_login_choice() {
+    let dir = scratch("welcome");
+    let home = Home::new(dir.join("home"));
+    let mut m = Manager::new(home.clone());
+    assert!(!m.wants_attention());
+    m.offer_start_on_login();
+    assert!(m.first_run());
+    assert!(m.wants_attention() && m.showing_welcome());
+    assert!(
+        has(&m, "rekindle is running") && has(&m, "[start-on-login=false]"),
+        "{:?}",
+        shown(&m)
+    );
+    assert_eq!(
+        toggle(&mut m, "start-on-login", true),
+        vec![Effect::StartOnLogin { on: true }]
+    );
+    assert_eq!(home.config().unwrap().start_on_login, Some(true));
+    assert!(has(&m, "[start-on-login=true]"));
+    m.welcome_drawn();
+    assert!(home.config().unwrap().welcome_drawn.is_some());
+    click(&mut m, "welcome-done");
+    assert!(!m.wants_attention() && home.config().unwrap().welcomed);
+    // The menu keeps the switch, and the page doesn't come back.
+    assert!(
+        m.menu().elements.iter().any(
+            |e| matches!(e, Element::Toggle { id, value: true, .. } if id == "start-on-login")
+        )
+    );
+    assert!(!Manager::new(home.clone()).first_run());
+    // Without a launcher to ask, the page has no switch.
+    let other = Home::new(dir.join("other"));
+    let mut m = Manager::new(other);
+    assert!(m.first_run());
+    assert!(!has(&m, "start-on-login"));
+    assert!(click(&mut m, "back").is_empty() && !m.wants_attention());
+}
