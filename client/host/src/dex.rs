@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn the_font_resolver_is_one_class_in_each_build() {
         let mut seen = 0;
-        for build in ["357201", "357205"] {
+        for build in ["357201", "357205", "357206"] {
             let Some(b) = extracted(build) else {
                 continue;
             };
