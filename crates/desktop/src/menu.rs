@@ -605,7 +605,7 @@ pub fn icons(image: &Image<'_>, menu: &Menu) -> Result<std::collections::BTreeMa
 }
 
 /// The names in the client's icon table, in order.
-fn icon_names(image: &Image<'_>) -> Result<Vec<String>> {
+pub(crate) fn icon_names(image: &Image<'_>) -> Result<Vec<String>> {
     const ANCHOR: &str = "CircleInformation";
     let name_at = |field: u64| -> Option<String> {
         let ptr = image.qword(field)?;

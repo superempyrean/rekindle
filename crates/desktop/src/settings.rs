@@ -1,30 +1,46 @@
-//! The user settings view's pages: what lets rekindle take one over.
+//! The user settings view's pages and its sidebar: what lets rekindle add
+//! a row of its own and draw its page in the view.
 //!
 //! The settings view's pages are a closed `u8` enum. The client draws a
 //! page in the sidebar only when its visibility check passes, names it with
 //! `Page::title`, and draws its content with the section render, which
 //! switches on the page byte kept in the view's state. Pages 9 to 24 are
-//! behind flags, and the last of them, `Phoenix`, has no content for
-//! anyone outside the client's own team. rekindle takes that page over.
+//! behind flags, and the last of them, `Phoenix`, holds the alpha's own
+//! switches and is shown only to the client's own team.
 //!
 //! - The section render is the one function that loads the string
 //!   `account-loading`. Its jump table switches on
 //!   `movzx eax, byte [state + page_at]`, where `state` is its second
 //!   argument.
 //! - `Page::title(out, page)` opens with a jump table on `dl`. The page
-//!   taken over is the case that loads the text `Phoenix` with the length
-//!   7 written after it.
+//!   rekindle takes over when it can't add a row is the case that loads
+//!   the text `Phoenix` with the length 7 written after it.
 //! - Each visibility check is `lea r32, [page - 9]; cmp r32, 0x0f; ja`,
 //!   then a jump table over the gated pages. A page above the range is
 //!   shown, so lowering the `0x0f` to `0x0e` shows page 24 to everyone.
+//!
+//! The sidebar ([`Sidebar`]) is built by one render, the only function
+//! that loads Log Out's id, `us-logout`. It builds every entry and moves
+//! each into a `Vec` with one push. Log Out's row has a constructor of its
+//! own, which takes the id, the label, an icon, whether the row is
+//! selected and whether it is drawn in the danger colour, and boxes Log
+//! Out's click. A page's row is drawn selected when its page is the one a
+//! small function maps the active page to (`Account` for its sub-pages),
+//! which the render calls with the page byte. Every page setter stores the
+//! page byte and then calls the view's page-changed handler, even when the
+//! page stays the same.
 
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use crate::flow::Value;
 use crate::image::Image;
 
 const SECTION_ANCHOR: &[u8] = b"account-loading";
+const LOGOUT_ID: &[u8] = b"us-logout";
+/// The client's icon rekindle's row is drawn with.
+pub const ROW_ICON: &str = "PuzzlePiece";
 const TAKEN_TITLE: &[u8] = b"Phoenix";
 /// The first page behind a flag.
 const FIRST_GATED: i64 = 9;
@@ -43,6 +59,40 @@ pub struct Settings {
     pub page: u8,
     /// The `0x0f` immediate of each visibility check, by address.
     pub visibility: Vec<u64>,
+    /// What rekindle's own row is built and placed with, and why not.
+    pub sidebar: Result<Sidebar, String>,
+}
+
+/// What rekindle's own row in the settings sidebar is built, placed and
+/// drawn selected with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Sidebar {
+    /// The sidebar render, shaped as the section render:
+    /// `(sret, state, data, vtable, window, cx) -> sret`.
+    pub render: u64,
+    /// `fn(page: u8) -> u8`: the page whose row is drawn selected, which
+    /// the render calls with the active page.
+    pub selected: u64,
+    /// `Vec<Entry>::push(&mut Vec<Entry>, &mut Entry)`, which moves an
+    /// entry into the sidebar's list.
+    pub push: u64,
+    /// An entry's size.
+    pub entry_size: usize,
+    /// Log Out's row: `(out, id, id_len, &label, icon: u16, selected,
+    /// danger, &capture) -> out`, which boxes the capture with Log Out's
+    /// click.
+    pub row: u64,
+    /// Where a row keeps its click's vtable. The box is the word before.
+    pub click_at: u32,
+    /// Log Out's click vtable: drop, size, align, then the calls.
+    pub click_vtable: u64,
+    /// Log Out's icon, an index of the client's icon table.
+    pub logout_icon: u16,
+    /// [`ROW_ICON`]'s index.
+    pub icon: u16,
+    /// The view's page-changed handler, `(state, cx)`, which every page
+    /// setter calls after storing the page byte.
+    pub page_changed: u64,
 }
 
 fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
@@ -221,13 +271,239 @@ pub fn resolve(image: &Image<'_>) -> Result<Settings> {
     let (section, page_at) = section(image)?;
     let (title, page) = title(image)?;
     let visibility = visibility(image, page)?;
+    let sidebar = sidebar(image, page_at).map_err(|e| format!("{e:#}"));
     Ok(Settings {
         section,
         page_at,
         title,
         page,
         visibility,
+        sidebar,
     })
+}
+
+/// The sidebar render, Log Out's row and its push, the selected-page map
+/// and the page-changed handler.
+fn sidebar(image: &Image<'_>, page_at: u32) -> Result<Sidebar> {
+    let ids = image.find(LOGOUT_ID);
+    let mut renders: Vec<u64> = image
+        .leas_into(&ids)
+        .into_iter()
+        .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
+        .collect();
+    renders.sort_unstable();
+    renders.dedup();
+    let render = crate::image::one_of("the sidebar render (`us-logout`)", &renders)?;
+    let flow = image
+        .flow(render)
+        .context("the sidebar render isn't in the function table")?;
+    let is_id = |v: Value| v.addr().is_some_and(|a| ids.contains(&a));
+    let rows: Vec<_> = flow.calls.iter().filter(|c| is_id(c.arg(1))).collect();
+    let [logout] = rows.as_slice() else {
+        bail!("{} calls build Log Out's row", rows.len());
+    };
+    let row = logout.target.context("Log Out's row is an indirect call")?;
+    let logout_icon = stack_word(image, render, logout.at, 0x20)
+        .context("Log Out's row takes no constant icon")?;
+    // The entry moves into the list with the next call it is passed to.
+    let entry = logout.arg(0);
+    let push = flow
+        .calls
+        .iter()
+        .find(|c| c.at > logout.at && c.arg(1) == entry)
+        .and_then(|c| c.target)
+        .context("Log Out's row is never pushed")?;
+    let entry_size = entry_size(image, push)?;
+    let (click_at, click_vtable) = click(image, row, entry_size)?;
+    let names = crate::menu::icon_names(image)?;
+    if usize::from(logout_icon) >= names.len() {
+        bail!("Log Out's icon {logout_icon:#x} is past the icon table");
+    }
+    let icon = names
+        .iter()
+        .position(|n| n == ROW_ICON)
+        .and_then(|i| u16::try_from(i).ok())
+        .with_context(|| format!("no {ROW_ICON} icon"))?;
+    Ok(Sidebar {
+        render,
+        selected: selected(image, render, page_at)?,
+        push,
+        entry_size,
+        row,
+        click_at,
+        click_vtable,
+        logout_icon,
+        icon,
+        page_changed: page_changed(image, page_at)?,
+    })
+}
+
+/// The constant a call at `call` passes in a 16-bit stack argument, `mov
+/// word [rsp + disp], imm16` among the instructions before it.
+fn stack_word(image: &Image<'_>, function: u64, call: u64, disp: u64) -> Option<u16> {
+    let (_, insns) = function_code(image, "a caller", function).ok()?;
+    let at = insns.iter().position(|i| i.ip() == call)?;
+    insns[at.saturating_sub(16)..at]
+        .iter()
+        .rev()
+        .find(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Memory
+                && i.memory_base() == Register::RSP
+                && i.memory_displacement64() == disp
+                && i.op1_kind() == OpKind::Immediate16
+        })
+        .map(Instruction::immediate16)
+}
+
+/// The entry size the push moves: its `imul r, r, size` and the `mov ecx,
+/// size` of its `rep movsb`.
+fn entry_size(image: &Image<'_>, push: u64) -> Result<usize> {
+    let (_, insns) = function_code(image, "the sidebar's push", push)?;
+    let scaled: Vec<u64> = insns
+        .iter()
+        .filter(|i| i.mnemonic() == Mnemonic::Imul && i.op_count() == 3)
+        .map(|i| i.immediate(2))
+        .collect();
+    let moved = insns.iter().any(|i| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op0_register() == Register::ECX
+            && i.op1_kind() == OpKind::Immediate32
+            && scaled.contains(&i.immediate(1))
+    });
+    match scaled.as_slice() {
+        [size] if moved => Ok(usize::try_from(*size)?),
+        _ => bail!("the sidebar's push moves no entry of one size: {scaled:x?}"),
+    }
+}
+
+/// Where Log Out's row keeps its click's vtable, and the vtable: the one
+/// image address the constructor stores into the entry it builds, a
+/// `dyn Fn` vtable whose size and alignment are a capture's.
+fn click(image: &Image<'_>, row: u64, entry_size: usize) -> Result<(u32, u64)> {
+    let flow = image
+        .flow(row)
+        .context("Log Out's row isn't in the function table")?;
+    let out = flow.entry_arg(0).context("no first argument")?;
+    let found: Vec<(u32, u64)> = flow
+        .stores
+        .iter()
+        .filter(|s| s.base == out && s.width == 8)
+        .filter_map(|s| Some((u32::try_from(s.disp).ok()?, s.value.addr()?)))
+        .filter(|&(at, vt)| {
+            let word = |n: u64| image.qword(vt + 8 * n);
+            (at as usize) < entry_size
+                && word(1).is_some_and(|size| (1..=0x100).contains(&size))
+                && word(2).is_some_and(|align| align.is_power_of_two() && align <= 16)
+                && [0, 3, 4, 5]
+                    .iter()
+                    .all(|&n| word(n).is_some_and(|f| image.is_code(f)))
+        })
+        .collect();
+    crate::image::one_of("Log Out's click vtable", &found)
+}
+
+/// The selected-page map: the function the sidebar render calls with the
+/// page byte, `mov cl, byte [state + page_at]` and then a call.
+fn selected(image: &Image<'_>, render: u64, page_at: u32) -> Result<u64> {
+    let (_, insns) = function_code(image, "the sidebar render", render)?;
+    let mut found: Vec<u64> = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx)
+                && i.op_count() == 2
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register().full_register() == Register::RCX
+                && i.op1_kind() == OpKind::Memory
+                && i.memory_size() == iced_x86::MemorySize::UInt8
+                && i.memory_displacement64() == u64::from(page_at)
+        })
+        .filter_map(|(k, _)| {
+            insns[k + 1..]
+                .iter()
+                .take(3)
+                .find(|i| i.mnemonic() == Mnemonic::Call)
+                .filter(|c| c.op0_kind() == OpKind::NearBranch64)
+                .map(Instruction::near_branch64)
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let map = crate::image::one_of("the sidebar's selected-page map", &found)?;
+    // A mapping is a few instructions.
+    let code = image
+        .read(map, 0x20)
+        .context("the selected-page map is unmapped")?;
+    if !decode(code, map)
+        .iter()
+        .any(|i| i.mnemonic() == Mnemonic::Ret)
+    {
+        bail!("the selected-page map at {map:#x} is longer than a mapping");
+    }
+    Ok(map)
+}
+
+/// The page-changed handler: the function called with the view's state by
+/// the most functions that store the page byte through a pointer.
+fn page_changed(image: &Image<'_>, page_at: u32) -> Result<u64> {
+    let disp = page_at.to_le_bytes();
+    let mut setters: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in image.text() {
+        let Some(code) = image.read(start, (end - start) as usize) else {
+            continue;
+        };
+        for at in (4..code.len().saturating_sub(4)).filter(|&a| code[a..a + 4] == disp) {
+            for back in 2..=4 {
+                let ip = start + (at - back) as u64;
+                let Some(i) = decode(&code[at - back..at + 4], ip).into_iter().next() else {
+                    continue;
+                };
+                if i.len() == back + 4
+                    && i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Memory
+                    && i.memory_size() == iced_x86::MemorySize::UInt8
+                    && !matches!(i.memory_base(), Register::RBP | Register::RSP)
+                    && let Some((f, _)) = image.function(ip)
+                {
+                    setters.push((f, ip));
+                }
+            }
+        }
+    }
+    setters.sort_unstable();
+    setters.dedup_by_key(|s| s.0);
+    let mut by: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+    for &(f, ip) in &setters {
+        let Some(flow) = image.flow(f) else { continue };
+        let Some(store) = flow.stores.iter().find(|s| s.at == ip) else {
+            continue;
+        };
+        let mut targets: Vec<u64> = flow
+            .calls
+            .iter()
+            .filter(|c| c.at > ip && c.arg(0) == store.base)
+            .filter_map(|c| c.target)
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        for t in targets {
+            *by.entry(t).or_default() += 1;
+        }
+    }
+    let most = by.values().copied().max().unwrap_or(0);
+    if most < 2 {
+        bail!(
+            "no function is called by two of the page byte's {} setters",
+            setters.len()
+        );
+    }
+    let top: Vec<u64> = by
+        .iter()
+        .filter(|(_, n)| **n == most)
+        .map(|(t, _)| *t)
+        .collect();
+    crate::image::one_of("the page-changed handler", &top)
 }
 
 #[cfg(test)]
@@ -291,5 +567,17 @@ mod tests {
             s.visibility.iter().map(|&v| rva(v)).collect::<Vec<_>>(),
             [0xdd66d, 0x107bbd]
         );
+        let b = s.sidebar.unwrap();
+        assert_eq!(
+            (rva(b.render), rva(b.selected), rva(b.push), b.entry_size),
+            (0x1125cf, 0x8b77a96, 0x11ac14, 0xa8)
+        );
+        assert_eq!(
+            (rva(b.row), b.click_at, rva(b.click_vtable), b.logout_icon),
+            (0x4ea92, 0x58, 0x132ceca0, 0xa2)
+        );
+        assert_eq!(rva(b.page_changed), 0x10a711);
+        let names = crate::menu::icon_names(&image).unwrap();
+        assert_eq!(names[usize::from(b.icon)], ROW_ICON);
     }
 }
