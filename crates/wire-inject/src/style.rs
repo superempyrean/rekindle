@@ -30,13 +30,18 @@
 //! (`activeBackground` and the rest), which the host draws while the node
 //! is pressed, and through the pressed colours of a `press_look` worklet,
 //! which the guest's motion engine eases; selected, on the nodes the guest
-//! marks `accessibilitySelected`.
+//! marks `accessibilitySelected`. A style with a transition eases its fill,
+//! border colour, opacity and a text's colour on the motion engine: a
+//! button through its own worklet, and a row or a selection through a
+//! worklet of rekindle's ([`RowAction::Eased`]).
 
 use rekindle_wire::{PropId, Value};
 
 use rekindle_wire::{ElementKind, NodeId};
 
-use crate::{Cell, Ease, Mount, MountNode, Pressed, RowAction, RowRule, Selector};
+use crate::{
+    Cell, Ease, Eased, EasedBy, EasedRest, Mount, MountNode, Pressed, RowAction, RowRule, Selector,
+};
 
 /// A fill: `0xAARRGGBB` colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,17 +203,91 @@ impl Style {
     }
 }
 
-/// How a pressed style moves in and out where the guest eases it (a
-/// `press_look` button). `None` keeps the guest's own motion.
+/// How a style in a state moves in and out. `None` for both changes at
+/// once, and the guest's own motion stays on a button.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     pub press: Option<Ease>,
     pub release: Option<Ease>,
+    /// The properties the transitions move. The others change at once.
+    pub eases: Eases,
+    /// The surface's look outside the state, where a rule sets it.
+    pub rest: EasedRest,
+}
+
+/// Which of a style's properties a transition moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Eases {
+    pub background: bool,
+    pub border: bool,
+    pub opacity: bool,
+    pub color: bool,
+}
+
+impl Style {
+    /// The colour a fill eases to: a gradient's first.
+    fn fill_color(&self) -> Option<u32> {
+        self.background.map(|f| match f {
+            Fill::Solid(c) | Fill::Linear { from: c, .. } => c,
+        })
+    }
+
+    /// The style split into what `motion` eases, as an [`Eased`] look, and
+    /// what changes at once.
+    fn eased(&self, by: EasedBy, motion: &Motion) -> (Option<Eased>, Style) {
+        let (Some(press), Some(release)) = (
+            motion.press.or(motion.release),
+            motion.release.or(motion.press),
+        ) else {
+            return (None, *self);
+        };
+        if self.hidden {
+            return (None, *self);
+        }
+        let eases = motion.eases;
+        let mut at_once = *self;
+        let mut e = Eased {
+            by,
+            background: None,
+            border: None,
+            opacity: None,
+            color: None,
+            rest: motion.rest,
+            press,
+            release,
+        };
+        if eases.background && self.background.is_some() {
+            e.background = self.fill_color();
+            at_once.background = None;
+        }
+        if eases.border
+            && let Some((width, c)) = self.border
+        {
+            e.border = Some(c);
+            // The width still changes at once, under the eased colour.
+            at_once.border = Some((width, motion.rest.border.unwrap_or(c)));
+        }
+        if eases.opacity && self.opacity.is_some() {
+            e.opacity = self.opacity;
+            at_once.opacity = None;
+        }
+        if eases.color && self.color.is_some() {
+            e.color = self.color;
+        }
+        let any = (e.background, e.border, e.opacity, e.color) != (None, None, None, None);
+        (any.then_some(e), at_once)
+    }
 }
 
 /// The rules that draw `style` in `state` on the guest's nodes `select`
-/// finds (see [`State`]), a pressed one moving as `motion` says. Empty for
-/// a style that sets nothing a state draws.
+/// finds (see [`State`]), moving in and out as `motion` says. Empty for a
+/// style that sets nothing a state draws.
+///
+/// A selected style eases on the surface's nodes inside a row the guest
+/// marks `accessibilitySelected` either way, and on those rows. A pressed
+/// one eases on a `press_look` button through the button's own worklet, and
+/// on another pressable node through one of rekindle's. A text's colour
+/// eases on a text node, and changes at once on the text under another.
 pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion) -> Vec<RowRule> {
     let in_surface = Selector::Any(vec![select.clone(), select.clone().within()]);
     match state {
@@ -218,28 +297,70 @@ pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion
                 value: Value::Bool(true),
             };
             let target = Selector::Any(vec![
-                Selector::All(vec![selected.clone(), in_surface]),
-                Selector::All(vec![selected.within(), select]),
+                Selector::All(vec![selected.clone(), in_surface.clone()]),
+                Selector::All(vec![selected.within(), select.clone()]),
             ]);
-            rules(target, style)
+            let (eased, at_once) = style.eased(EasedBy::Selected, &motion);
+            let Some(eased) = eased else {
+                return rules(target, style);
+            };
+            let marked = Selector::HasCell(prop("accessibilitySelected"));
+            let mut out = vec![RowRule {
+                select: Selector::Any(vec![
+                    Selector::All(vec![marked.clone(), in_surface]),
+                    Selector::All(vec![marked.within(), select]),
+                ]),
+                action: RowAction::Eased(eased),
+            }];
+            out.extend(rules(target, &at_once));
+            out
         }
         State::Pressed => {
             let pressable = Selector::Any(vec![
                 Selector::HasCell(prop("activeBackground")),
                 Selector::cell(prop("role"), "button"),
             ]);
+            let worklet = Selector::HasCell(prop("worklet"));
+            let (eased, at_once) = style.eased(EasedBy::Pressed, &motion);
             let mut out = Vec::new();
-            let cells = style.pressed_cells();
+            let cells = at_once.pressed_cells();
             if !cells.is_empty() {
                 out.push(RowRule {
-                    select: Selector::All(vec![pressable, in_surface.clone()]),
+                    select: Selector::All(vec![pressable.clone(), in_surface.clone()]),
                     action: RowAction::Cells(cells),
                 });
             }
+            if let Some(eased) = eased {
+                // A button keeps the `active` cells of what its own worklet
+                // eases.
+                let own = Style {
+                    background: eased.background.and(style.background),
+                    border: eased.border.and(style.border),
+                    opacity: eased.opacity,
+                    ..Style::default()
+                };
+                let cells = own.pressed_cells();
+                if !cells.is_empty() {
+                    out.push(RowRule {
+                        select: Selector::All(vec![
+                            pressable.clone(),
+                            worklet.clone(),
+                            in_surface.clone(),
+                        ]),
+                        action: RowAction::Cells(cells),
+                    });
+                }
+                out.push(RowRule {
+                    select: Selector::All(vec![
+                        pressable,
+                        Selector::Not(Box::new(worklet.clone())),
+                        in_surface.clone(),
+                    ]),
+                    action: RowAction::Eased(eased),
+                });
+            }
             let pressed = Pressed {
-                background: style.background.map(|f| match f {
-                    Fill::Solid(c) | Fill::Linear { from: c, .. } => c,
-                }),
+                background: style.fill_color(),
                 border: style.border.map(|(_, c)| c),
                 opacity: style.opacity,
                 press: motion.press,
@@ -249,7 +370,7 @@ pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion
                 && (pressed.background, pressed.border, pressed.opacity) != (None, None, None)
             {
                 out.push(RowRule {
-                    select: Selector::All(vec![Selector::HasCell(prop("worklet")), in_surface]),
+                    select: Selector::All(vec![worklet, in_surface]),
                     action: RowAction::Pressed(pressed),
                 });
             }

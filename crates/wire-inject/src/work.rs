@@ -229,6 +229,69 @@ pub enum RowAction {
     /// guest's child list is sorted wherever it reaches the host, and sent
     /// again when the rule changes.
     Order(i32),
+    /// Ease the node into a look while it is pressed or selected, through a
+    /// `press_look` worklet of rekindle's own on the guest's motion engine.
+    /// For a node the guest gives no worklet, such as a row. See [`Eased`].
+    Eased(Eased),
+}
+
+/// What moves an [`Eased`] look in and out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EasedBy {
+    /// The platform's pressed state of the node, which the engine's
+    /// pressed input reports.
+    Pressed,
+    /// The guest's `accessibilitySelected` on the node or a node above it.
+    /// rekindle sets the worklet's value in a Motion op when it changes.
+    Selected,
+}
+
+/// What [`RowAction::Eased`] draws in its state, and how it moves there.
+/// `None` leaves a property alone. Each value of the look at rest that the
+/// rule leaves out is the node's own, as the guest last drew it outside the
+/// state, or the state's colour made clear when it has none.
+///
+/// The node's own cell of each eased property is written at rest, so a
+/// change the guest draws at once in the state (a selected row's fill)
+/// doesn't show under the eased one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Eased {
+    pub by: EasedBy,
+    /// The fill, `0xAARRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<u32>,
+    /// The border's colour, `0xAARRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<u32>,
+    /// 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// A text node's colour, `0xAARRGGBB`. Other nodes keep theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    /// The look at rest. `None` in a field takes the node's own.
+    #[serde(default)]
+    pub rest: EasedRest,
+    /// How the look moves into the state.
+    pub press: Ease,
+    /// How it moves back.
+    pub release: Ease,
+}
+
+/// The look at rest of an [`Eased`] rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EasedRest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
 }
 
 /// What [`RowAction::Pressed`] draws while a node is pressed. `None` leaves

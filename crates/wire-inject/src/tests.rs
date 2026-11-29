@@ -3044,6 +3044,7 @@ fn a_pressed_style_writes_the_active_cells_and_the_press_look() {
                     bezier: [0.0; 4],
                 }),
                 release: None,
+                ..style::Motion::default()
             },
         ),
         ..Work::default()
@@ -3074,6 +3075,163 @@ fn a_pressed_style_writes_the_active_cells_and_the_press_look() {
         (2, 1500.0)
     );
     assert_eq!(w.release_transition.kind, 0);
+}
+
+fn eased_motion(eases: style::Eases) -> style::Motion {
+    style::Motion {
+        press: Some(Ease::Curve {
+            ms: 300.0,
+            easing: 3,
+            bezier: [0.0; 4],
+        }),
+        release: Some(Ease::Spring {
+            mass: 1.0,
+            stiffness: 180.0,
+            damping: 12.0,
+        }),
+        eases,
+        rest: EasedRest::default(),
+    }
+}
+
+fn motion_words(turn: &Turn) -> Vec<u32> {
+    turn.ops
+        .iter()
+        .filter_map(|op| match op {
+            NodeOp::Motion { words } => Some(words.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn press_look(host: &Tree, n: NodeId) -> Option<rekindle_wire::motion::worklet::PressLook> {
+    use rekindle_wire::motion::worklet::{PressLook, Worklet};
+    host.props()
+        .get(n, rekindle_wire::motion::ids::WORKLET)
+        .and_then(Worklet::from_value)
+        .and_then(|w| PressLook::from_worklet(&w))
+}
+
+#[test]
+fn a_selection_eases_on_a_worklet_of_rekindles_and_a_motion_op_moves_it() {
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        background: Some(style::Fill::Solid(0x33ff_cc66)),
+        radius: Some(6.0),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(
+            list,
+            style::State::Selected,
+            &style,
+            eased_motion(style::Eases {
+                background: true,
+                ..style::Eases::default()
+            }),
+        ),
+        ..Work::default()
+    });
+    let (applied, _) = send(&mut e, &mut host, &rows_with_states());
+    // Rows 2 to 4 carry the guest's mark: each eases, from its value pair.
+    let looks: Vec<_> = [2, 3, 4].map(|n| press_look(&host, n).unwrap()).into();
+    let first = EASED_VALUES;
+    assert_eq!((looks[0].press, looks[0].look), (first, first + 1));
+    assert_eq!(looks[1].press, first + 2);
+    // From the colour made clear, as the rows have no fill of their own.
+    assert_eq!(
+        (looks[1].looks[0].rest, looks[1].looks[0].pressed),
+        (0x00ff_cc66, 0x33ff_cc66)
+    );
+    assert_eq!(
+        (looks[1].press_transition.kind, looks[1].press_transition.ms),
+        (2, 300.0)
+    );
+    assert_eq!(looks[1].release_transition.kind, 1);
+    // The fill at rest is the cell, and the radius changes at once.
+    let fill = |host: &Tree, n: NodeId| host.props().get(n, ids::BACKGROUND).cloned();
+    assert_eq!(fill(&host, 3), Some(Value::color(0x00ff_cc66)));
+    let radius = PropId::from_name("radius").unwrap();
+    assert_eq!(host.props().get(3, radius), Some(&Value::F64(6.0)));
+    assert_eq!(host.props().get(2, radius), None);
+    // Each row's values start at its state, the selected row's at 1.
+    let one = 1.0f32.to_bits();
+    let words = motion_words(&applied);
+    assert!(
+        words
+            .windows(6)
+            .any(|w| w == [1, first + 2, one, 1, first + 3, one]),
+        "{words:?}"
+    );
+    // The selection moves: one op each, and the fills stay at rest.
+    let mut t = Turn::new();
+    t.push(NodeOp::Update {
+        node: 3,
+        props: vec![(a11y::SELECTED, Value::Bool(false))],
+    });
+    t.push(NodeOp::Update {
+        node: 2,
+        props: vec![(a11y::SELECTED, Value::Bool(true))],
+    });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    assert_eq!(
+        motion_words(&applied),
+        [1, first, one, 1, first + 2, 0.0f32.to_bits()]
+    );
+    assert_eq!(fill(&host, 2), Some(Value::color(0x00ff_cc66)));
+    // A row the guest deletes gives its values back.
+    let mut t = Turn::new();
+    t.push(NodeOp::Delete { nodes: vec![4] });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    assert_eq!(motion_words(&applied), [9, first + 4, 9, first + 5]);
+}
+
+#[test]
+fn a_pressed_row_eases_on_its_pressed_input_and_a_button_keeps_its_own() {
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        background: Some(style::Fill::Solid(0xff3a_2c70)),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(
+            list,
+            style::State::Pressed,
+            &style,
+            eased_motion(style::Eases {
+                background: true,
+                ..style::Eases::default()
+            }),
+        ),
+        ..Work::default()
+    });
+    send(&mut e, &mut host, &rows_with_states());
+    let active = PropId::from_name("activeBackground").unwrap();
+    // The rows ease on worklets of rekindle's, bound to the pressed input.
+    let row = press_look(&host, 2).unwrap();
+    assert_eq!(
+        (row.looks[0].rest, row.looks[0].pressed),
+        (0x003a_2c70, 0xff3a_2c70)
+    );
+    let program = host
+        .props()
+        .get(2, rekindle_wire::motion::ids::VIEW_MOTION)
+        .and_then(Value::as_words)
+        .unwrap();
+    assert_eq!(program, [21, row.press, 5, u32::MAX, 0]);
+    // A row keeps the guest's own pressed fill; the button's is the theme's.
+    assert_eq!(
+        host.props().get(2, active),
+        Some(&Value::color(0x12ff_ffff))
+    );
+    assert_eq!(
+        host.props().get(5, active),
+        Some(&Value::color(0xff3a_2c70))
+    );
+    let button = press_look(&host, 5).unwrap();
+    assert_eq!(button.press, 9);
+    assert_eq!(button.looks[0].pressed, 0xff3a_2c70);
 }
 
 #[test]

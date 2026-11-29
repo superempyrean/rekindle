@@ -107,13 +107,24 @@ pub use pick::{Basis, Candidate, Pick};
 pub use select::{Selector, TEXT};
 pub use switches::{NodeCells, Switch, SwitchState, Switches};
 pub use work::{
-    Cell, ColorRole, Ease, Handler, LabelRule, Mount, MountNode, PluginPress, PluginText,
-    PressAction, PressRule, Pressed, PropRecolor, Recolor, RowAction, RowRule, Work, WorkError,
-    Write,
+    Cell, ColorRole, Ease, Eased, EasedBy, EasedRest, Handler, LabelRule, Mount, MountNode,
+    PluginPress, PluginText, PressAction, PressRule, Pressed, PropRecolor, Recolor, RowAction,
+    RowRule, Work, WorkError, Write,
 };
 
 /// The first of the node ids rekindle takes for its own nodes.
 pub const RESERVED: NodeId = 0xF000_0000;
+
+/// The motion engine's values rekindle takes for its [`RowAction::Eased`]
+/// worklets: two a node, from this one on. The engine keeps a table as long
+/// as the highest value in use, about 290 bytes a value, and takes none at
+/// 65536 or above. The guest numbers its own from 1 up and reuses them, and
+/// its screens use a few hundred.
+pub const EASED_VALUES: u32 = 0x1800;
+/// How many nodes ease at once. A node past them changes at once.
+pub const EASED_NODES: u32 = 1024;
+/// The value every eased worklet's scale reads, which never moves.
+const EASED_SCALE: u32 = EASED_VALUES - 1;
 
 /// A field's second submit within this long of its first is dropped.
 const SUBMIT_AGAIN: std::time::Duration = std::time::Duration::from_millis(400);
@@ -242,6 +253,35 @@ pub struct Engine {
     /// Set by [`Engine::pick`] until a press arrives.
     picking: bool,
     picked: Option<Pick>,
+    /// The guest's nodes a [`RowAction::Eased`] rule eases.
+    eased: BTreeMap<NodeId, EasedNode>,
+    /// Pairs of values freed by nodes that no longer ease, and the next
+    /// pair never handed out.
+    eased_free: Vec<u32>,
+    eased_next: u32,
+}
+
+/// A node a [`RowAction::Eased`] rule finds in a turn: the rule, whether
+/// the node is in its state (for a selection), its look outside the eased
+/// rules, whether it is a text node, and the guest's own `viewMotion`.
+struct EasedFind {
+    node: NodeId,
+    eased: Eased,
+    on: Option<bool>,
+    own: EasedRest,
+    text: bool,
+    view_motion: Option<Vec<u32>>,
+}
+
+/// A node a [`RowAction::Eased`] rule eases: the first of its two values
+/// (the state, 0 or 1, and the look that eases after it), whether it was in
+/// its state when the engine last set the first, and its look outside the
+/// state as the guest last drew it there.
+#[derive(Clone, Copy, Debug, Default)]
+struct EasedNode {
+    values: u32,
+    on: bool,
+    own: EasedRest,
 }
 
 impl Engine {
@@ -278,6 +318,9 @@ impl Engine {
             events: 0,
             picking: false,
             picked: None,
+            eased: BTreeMap::new(),
+            eased_free: Vec::new(),
+            eased_next: EASED_VALUES,
         };
         engine.mount_cells();
         Ok(engine)
@@ -972,7 +1015,10 @@ impl Engine {
                         orders.insert(placed(&guest, node), *n);
                     }
                 }
-                RowAction::Cells(_) | RowAction::Pressed(_) | RowAction::Map { .. } => {}
+                RowAction::Cells(_)
+                | RowAction::Pressed(_)
+                | RowAction::Map { .. }
+                | RowAction::Eased(_) => {}
             }
         }
         (drop, rewrites, orders)
@@ -1387,7 +1433,8 @@ impl Engine {
                 }
             }
         }
-        let ruled = self.rule_writes();
+        let mut ruled = self.rule_writes();
+        let motion = self.eased_writes(&mut ruled);
         let now: BTreeSet<(NodeId, PropId)> = ruled
             .iter()
             .flat_map(|(n, cells)| cells.iter().map(move |(p, _)| (*n, *p)))
@@ -1422,6 +1469,11 @@ impl Engine {
             .cloned()
             .collect();
         self.mirror.apply(&Turn { ops: sets });
+        // After the cells that bind the worklets, which read the values in
+        // the engine's next frame.
+        if !motion.is_empty() {
+            back.push(NodeOp::Motion { words: motion });
+        }
         (front, back)
     }
 
@@ -1550,7 +1602,10 @@ impl Engine {
                         }
                     }
                 }
-                RowAction::Drop | RowAction::Replace { .. } | RowAction::Order(_) => {}
+                RowAction::Drop
+                | RowAction::Replace { .. }
+                | RowAction::Order(_)
+                | RowAction::Eased(_) => {}
             }
         }
         let ruled: BTreeSet<(NodeId, PropId)> = writes
@@ -1559,6 +1614,160 @@ impl Engine {
             .collect();
         writes.append(&mut self.recolor_writes(&ruled));
         writes
+    }
+
+    /// The cells the [`RowAction::Eased`] rules write this turn, added to
+    /// `ruled`, the other rules' writes, and the Motion op words that set
+    /// the eased nodes' values: a node's two values when it starts to ease,
+    /// its state when a selection changes, and a drop of the values of a
+    /// node that stopped. The first rule that finds a node eases it.
+    fn eased_writes(&mut self, ruled: &mut Vec<(NodeId, Vec<(PropId, Value)>)>) -> Vec<u32> {
+        use rekindle_wire::motion::op::code;
+        let found = self.eased_finds(ruled);
+        if found.is_empty() && self.eased.is_empty() {
+            return Vec::new();
+        }
+        let mut words = Vec::new();
+        // Nodes that no longer ease give their values back.
+        let gone: Vec<NodeId> = self
+            .eased
+            .keys()
+            .copied()
+            .filter(|n| !found.iter().any(|f| f.node == *n))
+            .collect();
+        for n in gone {
+            if let Some(e) = self.eased.remove(&n) {
+                words.extend([code::DROP, e.values, code::DROP, e.values + 1]);
+                self.eased_free.push(e.values);
+            }
+        }
+        for f in found {
+            if let Some(cells) = self.eased_node(&f, &mut words) {
+                ruled.push((f.node, cells));
+            }
+        }
+        words
+    }
+
+    /// The guest's nodes the [`RowAction::Eased`] rules find this turn, the
+    /// first rule's for a node two find, with their look outside the rules
+    /// (`ruled`, the other rules' writes, over the guest's cells).
+    fn eased_finds(&self, ruled: &[(NodeId, Vec<(PropId, Value)>)]) -> Vec<EasedFind> {
+        use rekindle_wire::ids::{BACKGROUND, BORDER_COLOR, COLOR};
+        use rekindle_wire::motion::ids::{OPACITY, VIEW_MOTION};
+        let own = |n: NodeId, p: PropId| -> Option<Value> {
+            ruled
+                .iter()
+                .rev()
+                .filter(|(m, _)| *m == n)
+                .find_map(|(_, cells)| cells.iter().rev().find(|(q, _)| *q == p))
+                .map(|(_, v)| v.clone())
+                .or_else(|| self.guest.props().get(n, p).cloned())
+        };
+        let guest = select::View::new(&self.guest);
+        let selected = Selector::Cell {
+            prop: a11y::SELECTED,
+            value: Value::Bool(true),
+        };
+        let in_selected = Selector::Any(vec![selected.clone(), selected.within()]);
+        let mut found: Vec<EasedFind> = Vec::new();
+        for rule in &self.work.rows {
+            let RowAction::Eased(eased) = rule.action else {
+                continue;
+            };
+            for node in guest.select(&rule.select) {
+                if self.mirror.node(node).is_none() || found.iter().any(|f| f.node == node) {
+                    continue;
+                }
+                let text = self
+                    .guest
+                    .node(node)
+                    .is_some_and(|g| g.kind == ElementKind::TEXT);
+                // A text colour alone eases only on a text node.
+                if (eased.background, eased.border, eased.opacity) == (None, None, None) && !text {
+                    continue;
+                }
+                found.push(EasedFind {
+                    node,
+                    eased,
+                    on: (eased.by == EasedBy::Selected).then(|| guest.matches(node, &in_selected)),
+                    own: EasedRest {
+                        background: own(node, BACKGROUND).and_then(|v| v.as_color()),
+                        border: own(node, BORDER_COLOR).and_then(|v| v.as_color()),
+                        opacity: own(node, OPACITY).and_then(|v| match v {
+                            Value::F64(o) => Some(o as f32),
+                            _ => None,
+                        }),
+                        color: own(node, COLOR).and_then(|v| v.as_color()),
+                    },
+                    text,
+                    view_motion: self
+                        .guest
+                        .props()
+                        .get(node, VIEW_MOTION)
+                        .and_then(Value::as_words),
+                });
+            }
+        }
+        found
+    }
+
+    /// The cells that ease `f`'s node, with the words that set its values
+    /// added to `words`. `None` when every pair of values is in use.
+    fn eased_node(&mut self, f: &EasedFind, words: &mut Vec<u32>) -> Option<Vec<(PropId, Value)>> {
+        use rekindle_wire::motion::ids::VIEW_MOTION;
+        use rekindle_wire::motion::op::{code, input};
+        let state = f.on.unwrap_or(false);
+        let bits = |on: bool| f32::from(u8::from(on)).to_bits();
+        if !self.eased.contains_key(&f.node) {
+            let values = match self.eased_free.pop() {
+                Some(v) => v,
+                None if self.eased_next < EASED_VALUES + 2 * EASED_NODES => {
+                    self.eased_next += 2;
+                    self.eased_next - 2
+                }
+                None => return None,
+            };
+            words.extend([
+                code::SET,
+                values,
+                bits(state),
+                code::SET,
+                values + 1,
+                bits(state),
+            ]);
+            self.eased.insert(
+                f.node,
+                EasedNode {
+                    values,
+                    on: state,
+                    own: EasedRest::default(),
+                },
+            );
+        }
+        let node = self.eased.get_mut(&f.node)?;
+        if f.on.is_some() && node.on != state {
+            words.extend([code::SET, node.values, bits(state)]);
+            node.on = state;
+        }
+        // Outside the state, the guest's own look is the look at rest.
+        if !state {
+            node.own = f.own;
+        }
+        let (look, mut cells) = eased_look(&f.eased, node.own, f.text);
+        let worklet = PressLook {
+            press: node.values,
+            scale: EASED_SCALE,
+            look: node.values + 1,
+            ..look
+        };
+        cells.push((WORKLET, worklet.to_worklet().to_value()));
+        if f.eased.by == EasedBy::Pressed {
+            let mut program = f.view_motion.clone().unwrap_or_default();
+            program.extend([code::FOLLOW, node.values, input::PRESSED, u32::MAX, 0]);
+            cells.push((VIEW_MOTION, Value::words(&program)));
+        }
+        Some(cells)
     }
 
     /// The cells the recolours write, from the colours in the guest's tree,
@@ -1738,6 +1947,91 @@ impl Engine {
 
 /// The `on` cell of a mount's node with a handler: a field reports its
 /// edits and its submit, anything else its presses. `None` without one.
+/// The `press_look` an [`Eased`] rule draws on a node whose own look
+/// outside the state is `own`, without its values, and the cells that hold
+/// the node's look at rest. A colour with no look at rest eases from itself
+/// made clear. A text node's colour eases, and another node's doesn't.
+fn eased_look(e: &Eased, own: EasedRest, text: bool) -> (PressLook, Vec<(PropId, Value)>) {
+    use rekindle_wire::ids::{BACKGROUND, BORDER_COLOR, COLOR};
+    use rekindle_wire::motion::Channel;
+    use rekindle_wire::motion::ids::OPACITY;
+    use rekindle_wire::motion::worklet::{Look, Transition};
+    let at_once = Transition {
+        kind: 0,
+        mass: 1.0,
+        stiffness: 100.0,
+        damping: 10.0,
+        clamp: 0,
+        rest_displacement: 0.0,
+        rest_speed: 0.0,
+        ms: 0.0,
+        easing: 0,
+        bezier: [0.0; 4],
+    };
+    let mut looks = Vec::new();
+    let mut cells = Vec::new();
+    let colors = [
+        (
+            e.background,
+            e.rest.background,
+            own.background,
+            Channel::Background,
+            BACKGROUND,
+        ),
+        (
+            e.border,
+            e.rest.border,
+            own.border,
+            Channel::BorderColor,
+            BORDER_COLOR,
+        ),
+        (
+            e.color.filter(|_| text),
+            e.rest.color,
+            own.color,
+            Channel::TextColor,
+            COLOR,
+        ),
+    ];
+    for (to, rest, own, channel, prop) in colors {
+        let Some(to) = to else { continue };
+        let rest = rest.or(own).unwrap_or(to & 0x00ff_ffff);
+        looks.push(Look {
+            channel: channel.id(),
+            rest,
+            pressed: to,
+            only_pressed: 0,
+        });
+        cells.push((prop, Value::color(rest)));
+    }
+    let mut opacity = [f32::NAN; 2];
+    if let Some(to) = e.opacity {
+        let rest = e
+            .rest
+            .opacity
+            .or(own.opacity)
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        opacity = [rest, to.clamp(0.0, 1.0)];
+        cells.push((OPACITY, Value::F64(f64::from(rest))));
+    }
+    let look = PressLook {
+        press: u32::MAX,
+        scale: u32::MAX,
+        look: u32::MAX,
+        portal_slot: u32::MAX,
+        shrink: 0.0,
+        pressed_scale: 1.0,
+        scale_transition: at_once,
+        looks,
+        opacity,
+        press_transition: e.press.on(at_once),
+        release_transition: e.release.on(at_once),
+        tail: Vec::new(),
+    };
+    (look, cells)
+}
+
 fn on_cell(n: &MountNode) -> Option<Value> {
     n.on_press.as_ref()?;
     let long = tooltip::hint_of(n).map(|_| "longPress");
