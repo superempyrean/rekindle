@@ -35,6 +35,7 @@ pub mod picker;
 pub mod presence;
 pub mod profile;
 pub mod settings;
+pub mod sheets;
 pub mod slider;
 pub mod surfaces;
 pub mod symbols;
