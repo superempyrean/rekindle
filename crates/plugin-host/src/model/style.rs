@@ -1107,16 +1107,18 @@ mod tests {
         // colour.
         assert_eq!(notes.len(), 5, "{notes:?}");
         // The phones draw selected but no hover or focus, and ease a fill,
-        // a border and opacity only.
+        // a border's colour, opacity and a text's colour, not a radius.
         let (android, notes) = for_platform(Some(Platform::Android), &r);
         assert_eq!(android.len(), 3);
         assert_eq!(android[1].select.state, Some(State::Selected));
         assert_eq!(
             android[0].transition.as_ref().map(|t| t.properties.len()),
-            Some(3)
+            Some(4)
         );
         assert!(android[2].transition.is_some());
-        assert_eq!(notes.len(), 4, "{notes:?}");
+        // The border's width, the radius, the text inside a row, hover and
+        // focus.
+        assert_eq!(notes.len(), 5, "{notes:?}");
     }
 
     #[test]
