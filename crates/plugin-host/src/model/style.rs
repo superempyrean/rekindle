@@ -368,11 +368,12 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
             Approximate,
             "Backdrop blur blurs the theme's background image under the surface; without one, the surface keeps its translucent fill.",
         ),
-        // Text the client lays out with its HTML renderer, such as a
-        // message's time, takes its colour from the client's style sheet.
+        // Text the client lays out with its HTML renderer takes a rule's
+        // colour through the element above it; a message's time does, and
+        // a channel's or a member's name is unchecked.
         (Desktop, Color) => (
             Approximate,
-            "Text the client draws as HTML, such as a message's time, keeps its colour; a token sets it.",
+            "Text the client draws as HTML, such as a channel's name, may keep its colour; a token sets it.",
         ),
         // A surface inside one of the client's components is drawn
         // invisible: its parent lays it out before rekindle can take it out.
