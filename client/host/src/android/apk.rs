@@ -133,15 +133,27 @@ pub(crate) fn dex_files() -> Vec<Vec<u8>> {
     entries
         .iter()
         .filter(|e| e.name.starts_with("classes") && e.name.ends_with(".dex"))
-        .filter_map(|e| {
-            let raw = read_entry(&apk, e).ok()?;
-            match e.method {
-                STORED => Some(raw),
-                DEFLATED => miniz_oxide::inflate::decompress_to_vec(&raw).ok(),
-                _ => None,
-            }
-        })
+        .filter_map(|e| read_inflated(&apk, e))
         .collect()
+}
+
+/// The base APK's binary `AndroidManifest.xml`, stored or deflated. `None`
+/// when no APK is mapped or it has none.
+pub(crate) fn manifest() -> Option<Vec<u8>> {
+    let apk = apk_paths().into_iter().next()?;
+    let entries = central_directory(&apk).ok()?;
+    let e = entries.iter().find(|e| e.name == "AndroidManifest.xml")?;
+    read_inflated(&apk, e)
+}
+
+/// An entry's bytes, inflated if it is deflated.
+fn read_inflated(apk: &Path, e: &CdEntry) -> Option<Vec<u8>> {
+    let raw = read_entry(apk, e).ok()?;
+    match e.method {
+        STORED => Some(raw),
+        DEFLATED => miniz_oxide::inflate::decompress_to_vec(&raw).ok(),
+        _ => None,
+    }
 }
 
 /// The base APK's path and size.

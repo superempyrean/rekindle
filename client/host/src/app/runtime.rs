@@ -644,6 +644,7 @@ fn run(rx: &mpsc::Receiver<Request>) {
         surfaces.picker.is_some(),
     ));
     let mut logs = 0;
+    report_health(&mut driver);
     surfaces.menu = driver.rekindle().menu();
     publish(&mut driver, &mut surfaces);
     let mut received = 0u64;
@@ -695,6 +696,9 @@ fn run(rx: &mpsc::Receiver<Request>) {
         if INTERCEPTED.swap(bits, Ordering::Relaxed) != bits {
             log(&format!("gateway: intercepted kinds now {kinds:?}"));
         }
+        if report_health(&mut driver) {
+            surfaces.menu = driver.rekindle().menu();
+        }
         surfaces.ticks = surfaces.ticks.wrapping_add(1);
         if surfaces.ticks.is_multiple_of(DEVELOPER_MODE_EVERY) {
             let now = surfaces.home.developer_mode().unwrap_or(false);
@@ -710,6 +714,31 @@ fn run(rx: &mpsc::Receiver<Request>) {
             log(&format!("plugin {} {:?}: {}", r.plugin, r.level, r.message));
         }
     }
+}
+
+/// Give rekindle's settings the client build and the points the platform's
+/// hooks reported ([`super::report_integrations`]), once they have.
+/// Whether there was a report.
+fn report_health(driver: &mut Driver) -> bool {
+    let Some(integrations) = super::take_integrations() else {
+        return false;
+    };
+    let build = crate::client_build::running();
+    log(&format!(
+        "health: {} build {} with {} of {} points found",
+        crate::client_build::PLATFORM,
+        build.as_deref().unwrap_or("unknown"),
+        integrations.iter().filter(|i| i.found()).count(),
+        integrations.len(),
+    ));
+    driver
+        .rekindle()
+        .set_health(rekindle_plugin_host::health::Health {
+            platform: crate::client_build::PLATFORM.into(),
+            build,
+            integrations,
+        });
+    true
 }
 
 /// What drawing `roots` reads from the client: the keyboard's height, and

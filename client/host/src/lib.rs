@@ -31,6 +31,8 @@ mod drive {
 mod android;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub mod app;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod client_build;
 mod debug;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod decor;

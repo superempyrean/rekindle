@@ -2,9 +2,10 @@
 //! channel's `builds` section lists them, one entry per platform and build.
 //!
 //! A build is named the way the client's updater names it: on Windows,
-//! the exe's file version (`0.1.0.2208`), and on Android and iOS, the
-//! version code (`356207`). A build that isn't listed still runs rekindle.
-//! rekindle's settings say it hasn't been checked.
+//! the exe's file version (`0.1.0.2208`), on Android the version code
+//! (`357206`), and on iOS the app's `CFBundleVersion` (`124398`). A build
+//! that isn't listed still runs rekindle. rekindle's settings say it
+//! hasn't been checked.
 
 use std::collections::BTreeSet;
 

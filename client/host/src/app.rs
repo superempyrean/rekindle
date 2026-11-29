@@ -118,6 +118,30 @@ fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
 }
 
+pub use rekindle_plugin_host::health::Integration;
+
+/// The integration points the platform's hooks found, until the runtime
+/// reports them.
+static INTEGRATIONS: Mutex<Option<Vec<Integration>>> = Mutex::new(None);
+
+/// Report what the platform's hooks found of the client, once they are in
+/// place: one point per hook rekindle needs, under the name rekindle's
+/// settings show. The runtime adds the client's build and the platform,
+/// and the Client build page lists them, as on desktop. Any thread.
+pub fn report_integrations(points: Vec<Integration>) {
+    *INTEGRATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(points);
+}
+
+/// The points [`report_integrations`] last reported, once.
+fn take_integrations() -> Option<Vec<Integration>> {
+    INTEGRATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
 /// A file in the config dir.
 pub(crate) fn config_file(name: &str) -> PathBuf {
     platform().map_or_else(|| PathBuf::from(name), |p| p.config_dir.join(name))

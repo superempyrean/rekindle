@@ -269,6 +269,7 @@ pub(crate) fn run_worker() -> String {
                 "error",
                 format_args!("anchors:{}", crate::err(&e)),
             );
+            app::report_integrations(integrations(|_| format!("the anchors: {e:#}")));
             return out;
         }
     };
@@ -304,7 +305,37 @@ pub(crate) fn run_worker() -> String {
             crate::field(&mut out, "known_slots", crate::err(&e));
         }
     }
+    app::report_integrations(integrations(|anchor| match hooks.addr(anchor) {
+        Ok(slot) => format!("the slot at {slot:#x} wasn't swapped"),
+        Err(e) => format!("{e:#}"),
+    }));
     out
+}
+
+/// The two slots rekindle swaps, as its settings name them: found when the
+/// swap is in place, whether early or from the anchors. `why` says why a
+/// slot that isn't swapped wasn't, given its anchor.
+fn integrations(why: impl Fn(&str) -> String) -> Vec<app::Integration> {
+    [
+        ("the client's screen", &EMIT, EMIT_SLOT),
+        ("taps and gateway events", &EVENT, EVENT_SLOT),
+    ]
+    .into_iter()
+    .map(|(name, slot, anchor)| app::Integration {
+        name: name.into(),
+        critical: true,
+        error: (!swapped(slot)).then(|| why(anchor)),
+    })
+    .collect()
+}
+
+/// Whether `which` is swapped.
+fn swapped(which: &Slot) -> bool {
+    which
+        .swap
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some()
 }
 
 /// Check the early event swap against the anchors, or swap the slot they
