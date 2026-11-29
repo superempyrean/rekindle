@@ -401,4 +401,81 @@ mod tests {
             .fold(1.0f32, f32::min);
         assert!(scale < 0.99, "{scale}");
     }
+
+    /// The engine of the real library eases a `press_look` whose press value
+    /// rekindle sets with an op 1, as it does for a row's selection: the
+    /// look moves over the transition's milliseconds, colour by colour. A
+    /// value at 65536 or above isn't taken.
+    #[test]
+    #[ignore = "needs PHOENIX_TEST_SO=<path to liblibdiscord_wasm_host.so>"]
+    fn a_selection_eases_a_press_look_on_the_real_engine() {
+        use rekindle_wire::motion::worklet::{Look, PressLook, Transition};
+        let Some(so) = std::env::var_os("PHOENIX_TEST_SO") else {
+            return;
+        };
+        let mut o = crate::Options::new(so);
+        o.trace = 0;
+        let lib = crate::load(&o).unwrap();
+        let m = lib.motion().unwrap();
+        let timing = |kind: u32, ms: f32| Transition {
+            kind,
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 10.0,
+            clamp: 0,
+            rest_displacement: 0.0,
+            rest_speed: 0.0,
+            ms,
+            easing: 0,
+            bezier: [0.0; 4],
+        };
+        let bind = |view: u32, press: u32| {
+            let look = PressLook {
+                press,
+                scale: press - 1,
+                look: press + 1,
+                portal_slot: 0xffff_ffff,
+                shrink: 0.0,
+                pressed_scale: 1.0,
+                scale_transition: timing(0, 0.0),
+                looks: vec![Look {
+                    channel: 8,
+                    rest: 0x00ff_cc66,
+                    pressed: 0x33ff_cc66,
+                    only_pressed: 0,
+                }],
+                opacity: [f32::NAN, f32::NAN],
+                press_transition: timing(2, 160.0),
+                release_transition: timing(2, 320.0),
+                tail: vec![],
+            };
+            let w = look.to_worklet();
+            let mut op = vec![3, view, 0, w.id, w.args.len() as u32];
+            op.extend(&w.args);
+            m.apply(&op);
+        };
+        bind(5, 0x1800);
+        bind(6, 65536);
+        for _ in 0..2 {
+            m.tick(16.0);
+        }
+        m.apply(&[1, 0x1800, 1.0f32.to_bits(), 1, 65536, 1.0f32.to_bits()]);
+        let writes: Vec<(u32, u32, u32)> = (0..12).flat_map(|_| m.tick(16.0).writes).collect();
+        let fills = |view: u32| -> Vec<u32> {
+            writes
+                .iter()
+                .filter(|w| w.0 == view && w.1 == 8)
+                .map(|w| w.2)
+                .collect()
+        };
+        let five = fills(5);
+        assert!(five.len() >= 8, "{five:x?}");
+        assert_eq!(*five.last().unwrap(), 0x33ff_cc66);
+        // Each step's alpha is above the last.
+        assert!(
+            five.windows(2).all(|p| p[1] >> 24 > p[0] >> 24),
+            "{five:x?}"
+        );
+        assert!(fills(6).is_empty(), "{:x?}", fills(6));
+    }
 }
