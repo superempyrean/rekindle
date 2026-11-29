@@ -9,9 +9,11 @@
 //! A rule for a surface the map lacks is left out. A rule for `pressed` or
 //! `selected` is drawn in the state the guest marks
 //! (`rekindle_wire_inject::style::state_rules`), after every rule without
-//! a state so it wins on the same cell. The phones have no pointer and
-//! draw no `hover`, and no `focused`. The moves (`move-to`) don't reach the
-//! phones: the support table has none for them.
+//! a state so it wins on the same cell. A `transition` there eases the
+//! fill, the border's colour, the opacity and a text's colour on the
+//! guest's motion engine. The phones have no pointer and draw no `hover`,
+//! and no `focused`. The moves (`move-to`) don't reach the phones: the
+//! support table has none for them.
 
 use std::collections::BTreeMap;
 
@@ -21,8 +23,8 @@ use rekindle_plugin_host::model::motion::{Easing, Timing, Transition};
 use rekindle_plugin_host::model::style::Platform;
 use rekindle_plugin_host::model::style::{Fill, State, StyleRule};
 use rekindle_plugin_host::model::{Color, SurfaceStyle};
-use rekindle_wire_inject::style::{self, Shadow, Style};
-use rekindle_wire_inject::{Ease, RowRule, Selector};
+use rekindle_wire_inject::style::{self, Eases, Shadow, Style};
+use rekindle_wire_inject::{Ease, EasedRest, RowRule, Selector};
 
 /// This platform, for the runtime's support table.
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -58,15 +60,22 @@ fn of_surface(s: &SurfaceStyle) -> Style {
     }
 }
 
+/// What a rule's transition eases on a phone: the fill, the border's
+/// colour, the opacity and a text's colour.
+fn eases(t: &Transition) -> Eases {
+    use rekindle_plugin_host::model::style::Property;
+    Eases {
+        background: t.animates(Property::Background),
+        border: t.animates(Property::Border),
+        opacity: t.animates(Property::Opacity),
+        color: t.animates(Property::Color),
+    }
+}
+
 /// A rule's transition as the guest's motion engine runs it, when it eases
-/// what a press changes on a phone: the fill, the border or the opacity.
+/// something on a phone ([`eases`]).
 fn ease(t: &Transition) -> Option<Ease> {
-    use rekindle_plugin_host::model::style::Property::{Background, Border, Opacity};
-    if !t
-        .properties
-        .iter()
-        .any(|p| matches!(p, Background | Border | Opacity))
-    {
+    if eases(t) == Eases::default() {
         return None;
     }
     Some(match t.timing {
@@ -175,18 +184,38 @@ pub(crate) fn rows(
             of_surface(s),
         );
     }
-    // How each surface moves into each state, the last rule's.
-    let mut eases: BTreeMap<(&str, Option<State>), Ease> = BTreeMap::new();
+    // How each surface moves into each state, and what moves: the last
+    // rule's.
+    let mut moves: BTreeMap<(&str, Option<State>), (Ease, Eases)> = BTreeMap::new();
     for r in rules.iter().flat_map(|(_, r)| r) {
         let (style, blur) = by_surface
             .entry((&r.select.surface, r.select.state))
             .or_default();
         merge(style, of_rule(r));
         *blur = r.props.backdrop_blur.or(*blur);
-        if let Some(e) = r.transition.as_ref().and_then(ease) {
-            eases.insert((&r.select.surface, r.select.state), e);
+        if let Some(t) = &r.transition
+            && let Some(e) = ease(t)
+        {
+            moves.insert((&r.select.surface, r.select.state), (e, eases(t)));
         }
     }
+    // Each surface's look outside its states, which a state eases from.
+    let rests: BTreeMap<&str, EasedRest> = by_surface
+        .iter()
+        .filter(|((_, state), _)| state.is_none())
+        .map(|((name, _), (s, blur))| {
+            let fill = s.background.map(|f| denser(f, *blur));
+            let rest = EasedRest {
+                background: fill.map(|f| match f {
+                    style::Fill::Solid(c) | style::Fill::Linear { from: c, .. } => c,
+                }),
+                border: s.border.map(|(_, c)| c),
+                opacity: s.opacity,
+                color: s.color,
+            };
+            (*name, rest)
+        })
+        .collect();
     let mut out = Vec::new();
     let mut states = Vec::new();
     for ((name, state), (mut s, blur)) in by_surface {
@@ -206,13 +235,23 @@ pub(crate) fn rows(
             Some(State::Selected) => style::State::Selected,
             Some(State::Hover | State::Focused) => continue,
         };
-        // A press moves in as the pressed rule's transition says, and back
-        // as the surface's own does; each stands in for the other.
-        let pressed = eases.get(&(name, Some(State::Pressed))).copied();
-        let rest = eases.get(&(name, None)).copied();
+        // A state moves in as its own rule's transition says, and back as
+        // the surface's own does; each stands in for the other. What moves
+        // is what either names.
+        let into = moves.get(&(name, Some(state_of(state)))).copied();
+        let back = moves.get(&(name, None)).copied();
+        let eased = |m: Option<(Ease, Eases)>| m.map(|(_, e)| e).unwrap_or_default();
+        let (a, b) = (eased(into), eased(back));
         let motion = style::Motion {
-            press: pressed.or(rest),
-            release: rest.or(pressed),
+            press: into.or(back).map(|(e, _)| e),
+            release: back.or(into).map(|(e, _)| e),
+            eases: Eases {
+                background: a.background || b.background,
+                border: a.border || b.border,
+                opacity: a.opacity || b.opacity,
+                color: a.color || b.color,
+            },
+            rest: rests.get(name).copied().unwrap_or_default(),
         };
         states.extend(style::state_rules(select.clone(), state, &s, motion));
     }
@@ -221,6 +260,14 @@ pub(crate) fn rows(
 }
 
 const IOS: bool = cfg!(target_os = "ios");
+
+/// The theme's state for a state the guest marks.
+fn state_of(s: style::State) -> State {
+    match s {
+        style::State::Pressed => State::Pressed,
+        style::State::Selected => State::Selected,
+    }
+}
 
 /// The iPhone's host draws no `opacity` on a `stack`, so a surface that is
 /// one has it on its children.

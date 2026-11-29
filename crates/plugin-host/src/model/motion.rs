@@ -245,11 +245,18 @@ pub fn transition_support(
             Support::Approximate,
             "During an opacity transition the surface's children keep their opacity, and take the new one when it ends.",
         ),
-        // The phones ease what the client eases itself: a pressed button's
-        // fill, border and opacity. Rows and a selection change at once.
-        (Some(Android | Ios), Background | Border | Opacity) => (
+        // The phones ease a state's look on the client's motion engine, a
+        // button's through its own worklet and a row's or a selection's
+        // through one of rekindle's. The engine eases colours and opacity,
+        // not sizes.
+        (Some(Android | Ios), Background | Opacity) => (Support::Full, ""),
+        (Some(Android | Ios), Border) => (
             Support::Approximate,
-            "A transition is drawn on the buttons the client eases when pressed; rows and the selection change at once.",
+            "A border's colour eases and its width changes at once.",
+        ),
+        (Some(Android | Ios), Color) => (
+            Support::Approximate,
+            "A text's colour eases on the text a rule selects; the text inside another part changes at once.",
         ),
         _ => none,
     }
