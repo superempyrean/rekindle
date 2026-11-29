@@ -190,16 +190,20 @@ impl AssetKind {
 /// What `platform` draws of a theme's assets of `kind`.
 pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &'static str) {
     match (platform, kind) {
-        (Some(Platform::Desktop), AssetKind::Emoji) => (
+        (Some(Platform::Desktop | Platform::Android | Platform::Ios), AssetKind::Emoji) => (
             Support::Approximate,
             "The pack's files are drawn; an emoji it has no file for keeps the client's, since its URL isn't fetched yet.",
+        ),
+        (Some(Platform::Android), AssetKind::Fonts) => (
+            Support::Approximate,
+            "A font change reaches all text at the next launch; until then, text already shown may keep the old one.",
         ),
         (_, AssetKind::Emoji) => (
             Support::None,
             "The theme's emoji aren't drawn on this device yet.",
         ),
         (Some(Platform::Preview | Platform::Desktop), _)
-        | (Some(Platform::Android | Platform::Ios), AssetKind::Icons)
+        | (Some(Platform::Android | Platform::Ios), AssetKind::Icons | AssetKind::Sounds)
         | (Some(Platform::Ios), AssetKind::Fonts) => (Support::Full, ""),
         (Some(Platform::Android | Platform::Ios), AssetKind::Background) => (
             Support::Approximate,
@@ -245,11 +249,13 @@ mod tests {
     }
 
     #[test]
-    fn emoji_are_drawn_on_desktop_from_the_packs_files() {
-        let (level, why) = asset_support(Some(Platform::Desktop), AssetKind::Emoji);
-        assert_eq!(level, Support::Approximate);
-        assert!(why.contains("URL"));
-        let (level, _) = asset_support(Some(Platform::Android), AssetKind::Emoji);
+    fn emoji_are_drawn_from_the_packs_files() {
+        for platform in [Platform::Desktop, Platform::Android, Platform::Ios] {
+            let (level, why) = asset_support(Some(platform), AssetKind::Emoji);
+            assert_eq!(level, Support::Approximate);
+            assert!(why.contains("URL"));
+        }
+        let (level, _) = asset_support(None, AssetKind::Emoji);
         assert_eq!(level, Support::None);
     }
 }

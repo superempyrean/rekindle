@@ -230,7 +230,7 @@ pub fn transition_support(
     platform: Option<Platform>,
     property: Property,
 ) -> (Support, &'static str) {
-    use Platform::Desktop;
+    use Platform::{Android, Desktop, Ios};
     use Property::{Background, Border, Color, Opacity, Radius};
     let none = (
         Support::None,
@@ -244,6 +244,12 @@ pub fn transition_support(
         (Some(Desktop), Opacity) => (
             Support::Approximate,
             "During an opacity transition the surface's children keep their opacity, and take the new one when it ends.",
+        ),
+        // The phones ease what the client eases itself: a pressed button's
+        // fill, border and opacity. Rows and a selection change at once.
+        (Some(Android | Ios), Background | Border | Opacity) => (
+            Support::Approximate,
+            "A transition is drawn on the buttons the client eases when pressed; rows and the selection change at once.",
         ),
         _ => none,
     }

@@ -526,7 +526,7 @@ fn nebula_uses_every_style_property() {
 #[test]
 fn motion_demo_has_states_and_transitions() {
     use rekindle_plugin_host::model::motion::Timing;
-    use rekindle_plugin_host::model::style::{Platform, State, for_platform};
+    use rekindle_plugin_host::model::style::{Platform, Property, State, for_platform};
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/motion-demo.theme.json"),
     )
@@ -547,15 +547,24 @@ fn motion_demo_has_states_and_transitions() {
         .collect();
     assert!(timings.iter().any(|t| matches!(t, Timing::Spring { .. })));
     assert!(timings.iter().any(|t| matches!(t, Timing::Curve { .. })));
-    // Desktop keeps every rule; the phones keep all but hover, with no
-    // transition.
+    // Desktop keeps every rule; the phones keep all but hover, and ease a
+    // fill, a border and opacity only.
     let (desktop, _) = for_platform(Some(Platform::Desktop), &layer.styles);
     assert_eq!(desktop.len(), layer.styles.len());
     let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
+    assert!(android.iter().all(|r| r.select.state != Some(State::Hover)));
     assert!(
         android
             .iter()
-            .all(|r| r.select.state != Some(State::Hover) && r.transition.is_none())
+            .filter_map(|r| r.transition.as_ref())
+            .all(|t| {
+                t.properties.iter().all(|p| {
+                    matches!(
+                        p,
+                        Property::Background | Property::Border | Property::Opacity
+                    )
+                })
+            })
     );
     assert!(
         android

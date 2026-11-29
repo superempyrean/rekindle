@@ -890,13 +890,17 @@ mod tests {
         // Opacity's transition, hover, selected, focus and the HTML text's
         // colour.
         assert_eq!(notes.len(), 5, "{notes:?}");
-        // The phones draw selected but no hover or focus, and change at
-        // once.
+        // The phones draw selected but no hover or focus, and ease a fill,
+        // a border and opacity only.
         let (android, notes) = for_platform(Some(Platform::Android), &r);
         assert_eq!(android.len(), 3);
         assert_eq!(android[1].select.state, Some(State::Selected));
-        assert!(android.iter().all(|a| a.transition.is_none()));
-        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert_eq!(
+            android[0].transition.as_ref().map(|t| t.properties.len()),
+            Some(3)
+        );
+        assert!(android[2].transition.is_some());
+        assert_eq!(notes.len(), 4, "{notes:?}");
     }
 
     #[test]
