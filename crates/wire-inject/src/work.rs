@@ -222,10 +222,12 @@ pub enum RowAction {
         to: std::collections::BTreeMap<String, String>,
     },
     /// Place the node among its siblings by this number, lowest first, as
-    /// CSS's `order`: a sibling without one is 0, and siblings with the
-    /// same number keep the guest's order. The guest's child list is
-    /// sorted wherever it reaches the host, and sent again when the rule
-    /// changes.
+    /// CSS's `order`: a sibling without one is 0, a mount of rekindle's too,
+    /// and siblings with the same number keep the guest's order. A node
+    /// that is its parent's only child carries the number up to its parent,
+    /// so a button the guest wraps in a slot moves with its slot. The
+    /// guest's child list is sorted wherever it reaches the host, and sent
+    /// again when the rule changes.
     Order(i32),
 }
 

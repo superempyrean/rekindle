@@ -213,6 +213,9 @@ pub struct Engine {
     /// The guest's nodes whose children an order rule placed in the last
     /// turn.
     ordered: BTreeSet<NodeId>,
+    /// The place each node the order rules place has this turn, for the
+    /// lists the mounts are spliced into.
+    orders: BTreeMap<NodeId, i32>,
     /// The cells each of rekindle's nodes should hold.
     cells: BTreeMap<NodeId, Vec<(PropId, Value)>>,
     /// Presses each handler has counted.
@@ -262,6 +265,7 @@ impl Engine {
             texts: Vec::new(),
             dropped: BTreeSet::new(),
             ordered: BTreeSet::new(),
+            orders: BTreeMap::new(),
             cells: BTreeMap::new(),
             counts: BTreeMap::new(),
             restore: BTreeSet::new(),
@@ -965,7 +969,7 @@ impl Engine {
                 }),
                 RowAction::Order(n) => {
                     for node in guest.select(&rule.select) {
-                        orders.insert(node, *n);
+                        orders.insert(placed(&guest, node), *n);
                     }
                 }
                 RowAction::Cells(_) | RowAction::Pressed(_) | RowAction::Map { .. } => {}
@@ -1080,6 +1084,7 @@ impl Engine {
             }
         }
         ops.extend(self.reorder(&orders, &drop, &ops));
+        self.orders = orders;
         if !removed.is_empty() {
             ops.push(NodeOp::Delete { nodes: removed });
         }
@@ -1089,8 +1094,9 @@ impl Engine {
 
     /// The lists the order rules place differently from the host's, and the
     /// guest's order for each one they no longer place, past those `ops`
-    /// already sends: the host's list without rekindle's mounts, which are
-    /// spliced back in after this. The parents ordered now are kept for the
+    /// already sends. A mount of rekindle's in the list is where its own
+    /// `before` or `after` puts it, then sorted at place 0 as the guest's
+    /// nodes without a rule are. The parents ordered now are kept for the
     /// next turn.
     fn reorder(
         &mut self,
@@ -1115,13 +1121,13 @@ impl Engine {
             }
             let mut children: Vec<NodeId> =
                 guest.children(p).iter().copied().filter(kept).collect();
+            let mirror = select::View::new(&self.mirror);
+            let host = mirror.children(p).to_vec();
+            for m in self.work.mounts.iter().filter(|m| host.contains(&m.root)) {
+                let at = mount_index(&mirror, &children, m);
+                children.insert(at, m.root);
+            }
             children.sort_by_key(|c| orders.get(c).copied().unwrap_or(0));
-            let host: Vec<NodeId> = select::View::new(&self.mirror)
-                .children(p)
-                .iter()
-                .copied()
-                .filter(|c| *c < RESERVED)
-                .collect();
             if host != children {
                 out.push(NodeOp::Children { node: p, children });
             }
@@ -1451,15 +1457,12 @@ impl Engine {
             .map_or_else(Vec::new, |n| n.children.clone());
         if !listed.contains(&mount.root) {
             let mut mounted = listed;
-            let view = select::View::new(&self.mirror);
-            let find = |s: &Selector| mounted.iter().position(|c| view.matches(*c, s));
-            let at = mount
-                .before
-                .as_ref()
-                .and_then(find)
-                .or_else(|| mount.after.as_ref().and_then(find).map(|i| i + 1))
-                .unwrap_or(mounted.len());
+            let at = mount_index(&select::View::new(&self.mirror), &mounted, mount);
             mounted.insert(at, mount.root);
+            // In a list the order rules place, the mount takes place 0.
+            if mounted.iter().any(|c| self.orders.contains_key(c)) {
+                mounted.sort_by_key(|c| self.orders.get(c).copied().unwrap_or(0));
+            }
             // Splice into the guest's own op when this turn rewrote the list,
             // so the host diffs the list once and keeps the mount.
             let own = turn.ops.iter_mut().find_map(|op| match op {
@@ -1897,6 +1900,30 @@ fn map_spans(value: &Value, f: impl Fn(u32) -> Option<u32>) -> Option<Value> {
 fn recolored(alpha: u32, to: u32) -> u32 {
     let a = ((to & 0xff) * alpha + 127) / 255;
     (a << 24) | (to >> 8)
+}
+
+/// The node an order rule on `node` places: `node`, or the wrapper it is
+/// the only child of, and so on up. A surface the guest wraps, such as a
+/// button in a slot of its own, is placed among the slot's siblings.
+fn placed(guest: &select::View<'_>, mut node: NodeId) -> NodeId {
+    while let Some(p) = guest.parent(node) {
+        if guest.children(p).len() != 1 || guest.parent(p).is_none() {
+            break;
+        }
+        node = p;
+    }
+    node
+}
+
+/// Where mount `m` goes in `list`: before the first child its `before`
+/// finds, else after the first its `after` finds, else last.
+fn mount_index(view: &select::View<'_>, list: &[NodeId], m: &Mount) -> usize {
+    let find = |s: &Selector| list.iter().position(|c| view.matches(*c, s));
+    m.before
+        .as_ref()
+        .and_then(find)
+        .or_else(|| m.after.as_ref().and_then(find).map(|i| i + 1))
+        .unwrap_or(list.len())
 }
 
 /// A [`RowAction::Replace`], with the nodes it applies to this turn.

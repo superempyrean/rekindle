@@ -588,14 +588,20 @@ fn an_order_rule_sorts_the_guests_list_and_keeps_the_mount() {
             select: tag("head"),
             action: RowAction::Order(2),
         },
+        // The body is its post's only child, so the rule places the post.
+        RowRule {
+            select: Selector::All(vec![tag("body"), post_saying("old value").child_of()]),
+            action: RowAction::Order(1),
+        },
     ];
     let (mut e, mut host) = engine(work.clone());
     send(&mut e, &mut host, &bodies());
     // The marked post first, then the posts the rules leave at 0 in the
-    // guest's order, then the head; the mount goes last as before.
+    // guest's order and the mount, at 0 too, then the replaced post's
+    // body's 1 and the head's 2.
     assert_eq!(
         host.node(FEED).unwrap().children,
-        vec![MARKED, DROPPED, REPLACED, PLAIN, HEAD, BOX]
+        vec![MARKED, DROPPED, PLAIN, BOX, REPLACED, HEAD]
     );
 
     // The guest's own rewrite of the list is sorted too.
@@ -607,10 +613,11 @@ fn an_order_rule_sorts_the_guests_list_and_keeps_the_mount() {
     send(&mut e, &mut host, &t);
     assert_eq!(
         host.node(FEED).unwrap().children,
-        vec![MARKED, PLAIN, REPLACED, HEAD, BOX]
+        vec![MARKED, PLAIN, BOX, REPLACED, HEAD]
     );
 
-    // Without the rules, the next turn gives the list the guest's order.
+    // Without the rules, the next turn gives the list the guest's order,
+    // with the mount last, where it goes.
     work.rows.clear();
     e.set_work(work).unwrap();
     let flushed = e.flush().expect("the list goes back to the guest's order");

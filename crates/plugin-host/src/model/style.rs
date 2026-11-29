@@ -495,11 +495,11 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
         // Only the composer's buttons are siblings of each other.
         (Desktop, Property::Order) => (
             Approximate,
-            "`order` places the composer's buttons among each other; other surfaces keep their place.",
+            "`order` places the composer's buttons, plugins' buttons at 0 among them; other surfaces keep their place.",
         ),
         (Android | Ios, Property::Order) => (
             Approximate,
-            "`order` places the composer's gift and emoji buttons among each other; other surfaces keep their place.",
+            "`order` places the composer's gift and emoji buttons, plugins' buttons at 0 among them; other surfaces keep their place.",
         ),
         // Each move has its own entry, `move-to:<surface>:<place>`.
         (Android | Ios, Property::MoveTo) => {
