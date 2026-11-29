@@ -428,6 +428,257 @@ pub fn floating(image: &Image<'_>) -> Result<Floating> {
     })
 }
 
+const SELECT_NAME: &[u8] = b"mana_html::hosted::select::Select";
+/// The id of the select a settings page of the client's builds: the
+/// developer settings' premium type override.
+const SELECT_ROW: &[u8] = b"premium-type-override";
+
+/// `mana_html`'s select, which the client's settings pages build with
+/// `Select::new(id)`, its options, its value and its `on_change`, and which
+/// draws its own menu of options.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Select {
+    /// `Select::new(out, id: *const u8, id_len) -> out`. The id is a
+    /// `&'static str`.
+    pub new: u64,
+    /// `Select::value(out, select, value: *const u8, len) -> out`, null for
+    /// no value. The option with that value shows as chosen.
+    pub value: u64,
+    /// `SelectOption::new(out, value: *const u8, value_len, label: *const
+    /// u8, label_len) -> out`, the label's length on the stack.
+    pub option_new: u64,
+    /// `AnyElement::new::<Select>(out, select) -> out`.
+    pub into_any: u64,
+    pub size: usize,
+    pub option_size: usize,
+    /// The options, a `Vec<SelectOption>` as `(capacity, pointer, length)`.
+    pub options: usize,
+    /// `Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>`, called
+    /// with the value of the option the user picks.
+    pub on_change: usize,
+}
+
+/// The direct calls and tail jumps of `insns`, in order.
+fn callees(insns: &[Instruction]) -> Vec<u64> {
+    insns
+        .iter()
+        .filter(|i| {
+            matches!(i.mnemonic(), Mnemonic::Call | Mnemonic::Jmp)
+                && i.op0_kind() == OpKind::NearBranch64
+        })
+        .map(Instruction::near_branch_target)
+        .collect()
+}
+
+/// `mov ecx, size` a few instructions before a `rep movsb`: a builder
+/// method's copy of the builder out.
+fn copies(insns: &[Instruction], size: usize) -> bool {
+    insns.iter().enumerate().any(|(n, i)| {
+        i.code() == Code::Mov_r32_imm32
+            && i.op0_register() == Register::ECX
+            && i.immediate32() as usize == size
+            && insns[n + 1..]
+                .iter()
+                .take(4)
+                .any(|m| m.mnemonic() == Mnemonic::Movsb && m.has_rep_prefix())
+    })
+}
+
+/// The `[rdx + disp]` a `lea rcx` takes: the field of the builder, passed
+/// in `rdx`, that a method hands to the call after it.
+fn field_of_rdx(insns: &[Instruction]) -> Option<usize> {
+    insns.iter().find_map(|i| {
+        (i.mnemonic() == Mnemonic::Lea
+            && i.op0_register() == Register::RCX
+            && i.memory_base() == Register::RDX
+            && i.memory_index() == Register::None)
+            .then(|| i.memory_displacement64() as usize)
+    })
+}
+
+/// A loop that builds options: `imul r, r, size` and a call whose result
+/// is copied, `mov ecx, size; ...; rep movsb`. The call and the size.
+fn option_loop(insns: &[Instruction]) -> Option<(u64, usize)> {
+    let sizes: Vec<usize> = insns
+        .iter()
+        .filter(|i| i.mnemonic() == Mnemonic::Imul && i.op_count() == 3)
+        .map(|i| i.immediate32() as usize)
+        .filter(|&s| (0x40..0x1000).contains(&s))
+        .collect();
+    insns.iter().enumerate().find_map(|(n, i)| {
+        let target = call_target(i)?;
+        let next = insns.get(n + 1..n + 4)?;
+        next.iter().find_map(|m| {
+            (m.code() == Code::Mov_r32_imm32
+                && m.op0_register() == Register::ECX
+                && sizes.contains(&(m.immediate32() as usize)))
+            .then(|| (target, m.immediate32() as usize))
+        })
+    })
+}
+
+/// A method that puts an `Rc<dyn Fn>` into the builder: the field and the
+/// vtable, from `lea rax, vtable; mov [r + at + 8], rax`.
+fn rc_setter(insns: &[Instruction]) -> Option<(usize, u64)> {
+    insns.windows(2).find_map(|w| {
+        (w[0].mnemonic() == Mnemonic::Lea
+            && w[0].op0_register() == Register::RAX
+            && w[0].is_ip_rel_memory_operand()
+            && w[1].mnemonic() == Mnemonic::Mov
+            && w[1].op0_kind() == OpKind::Memory
+            && w[1].op1_register() == Register::RAX)
+            .then(|| {
+                (
+                    (w[1].memory_displacement64() as usize).wrapping_sub(8),
+                    w[0].ip_rel_memory_address(),
+                )
+            })
+    })
+}
+
+/// A row's select: its `new`, its `value`, its options' field,
+/// constructor and size, and its `on_change`'s field.
+type SelectRow = (u64, u64, (usize, u64, usize), usize);
+
+/// The select a row of the client's builds, from the `lea` of its id.
+fn select_row(image: &Image<'_>, lea: u64, size: usize) -> Result<SelectRow> {
+    let insns = function(image, lea)?;
+    let calls: Vec<u64> = insns
+        .iter()
+        .filter(|i| i.ip() > lea)
+        .filter_map(call_target)
+        .collect();
+    let new = *calls.first().context("no call after the select's id")?;
+    let (mut value, mut options, mut setters) = (Vec::new(), Vec::new(), Vec::new());
+    for &m in &calls[1..] {
+        let Some((start, end)) = image.function(m) else {
+            continue;
+        };
+        if start != m || end - start > 0x200 {
+            continue;
+        }
+        let body = decode(image, start, end)?;
+        if !copies(&body, size) {
+            continue;
+        }
+        let tests = body.iter().take(12).any(|i| {
+            i.mnemonic() == Mnemonic::Test
+                && i.op0_register() == Register::R8
+                && i.op1_register() == Register::R8
+        });
+        if tests {
+            value.push(m);
+        }
+        if let Some(setter) = rc_setter(&body) {
+            setters.push(setter);
+        }
+        if let Some(field) = field_of_rdx(&body) {
+            // The extend, then the loop it reaches.
+            for e in callees(&body) {
+                let Ok(extend) = function(image, e) else {
+                    continue;
+                };
+                for l in callees(&extend) {
+                    let Ok(body) = function(image, l) else {
+                        continue;
+                    };
+                    if let Some((option_new, option_size)) = option_loop(&body) {
+                        options.push((field, option_new, option_size));
+                    }
+                }
+            }
+        }
+    }
+    // `on_change`'s closure hands the value it is called with to its
+    // first call.
+    let on_change: Vec<usize> = setters
+        .iter()
+        .filter(|(_, vtable)| {
+            let Some(call) = image.qword(vtable + 0x28) else {
+                return false;
+            };
+            let Ok(body) = function(image, call) else {
+                return false;
+            };
+            let first = body
+                .iter()
+                .position(|i| matches!(i.mnemonic(), Mnemonic::Call | Mnemonic::Jmp))
+                .unwrap_or(body.len());
+            body[..first].iter().any(|i| {
+                i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Register
+                    && i.op1_kind() == OpKind::Register
+                    && i.op0_register() == Register::RCX
+                    && i.op1_register() == Register::RDX
+            })
+        })
+        .map(|s| s.0)
+        .collect();
+    options.sort_unstable();
+    options.dedup();
+    Ok((
+        new,
+        one_of("Select::value", &value)?,
+        one_of("the select's options", &options)?,
+        one_of("the select's on_change", &on_change)?,
+    ))
+}
+
+/// Find the client's select in `image`.
+///
+/// `AnyElement::new::<Select>` is the short function that loads the type's
+/// name and copies the select (`mov r8d, size; call memcpy`). The premium
+/// type override's row loads its id and calls `Select::new` next, then the
+/// select's methods, each of which copies the builder out (`mov ecx, size;
+/// rep movsb`):
+///
+/// - `value` tests its pointer for null first (`test r8, r8`).
+/// - The options' method passes `lea rcx, [rdx + options]` to an extend,
+///   whose loop calls `SelectOption::new` and copies each option, `imul r,
+///   r, option_size` and `mov ecx, option_size; rep movsb`.
+/// - Two methods put an `Rc<dyn Fn>` into the builder. `on_change` is the
+///   one whose closure hands its first argument, the picked option's
+///   value, to its first call (`mov rcx, rdx`).
+pub fn select(image: &Image<'_>) -> Result<Select> {
+    let mut conv = Vec::new();
+    for f in loaders(image, SELECT_NAME) {
+        let insns = function(image, f)?;
+        if insns.len() > 40 {
+            continue;
+        }
+        let size = insns.windows(2).find_map(|w| {
+            (w[0].code() == Code::Mov_r32_imm32
+                && w[0].op0_register() == Register::R8D
+                && call_target(&w[1]).is_some())
+            .then(|| w[0].immediate32() as usize)
+        });
+        if let Some(size) = size {
+            conv.push((f, size));
+        }
+    }
+    let (into_any, size) = one_of("AnyElement::new::<Select>", &conv)?;
+    let mut rows = Vec::new();
+    for (lea, _) in image.leas_into(&image.find(SELECT_ROW)) {
+        rows.push(select_row(image, lea, size)?);
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    let (new, value, (options, option_new, option_size), on_change) = one_of("Select::new", &rows)?;
+    if options + 0x18 > size || on_change + 0x10 > size {
+        bail!("the select's fields +{options:#x}, +{on_change:#x} past its {size:#x} bytes");
+    }
+    Ok(Select {
+        new,
+        value,
+        option_new,
+        into_any,
+        size,
+        option_size,
+        options,
+        on_change,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +710,14 @@ mod tests {
             (0x9479d60, 0x8374760, 0x190)
         );
         assert_eq!((f.on_dismiss, f.content), (0xf8, 0x118));
+        let s = select(&image).unwrap();
+        assert_eq!(
+            (s.new - b, s.value - b, s.option_new - b, s.into_any - b),
+            (0x911403a, 0x9114ad2, 0x9112694, 0x954fdb0)
+        );
+        assert_eq!(
+            (s.size, s.option_size, s.options, s.on_change),
+            (0x458, 0x138, 0x1e8, 0x380)
+        );
     }
 }
