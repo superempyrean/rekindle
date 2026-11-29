@@ -221,6 +221,12 @@ pub enum RowAction {
         prop: PropId,
         to: std::collections::BTreeMap<String, String>,
     },
+    /// Place the node among its siblings by this number, lowest first, as
+    /// CSS's `order`: a sibling without one is 0, and siblings with the
+    /// same number keep the guest's order. The guest's child list is
+    /// sorted wherever it reaches the host, and sent again when the rule
+    /// changes.
+    Order(i32),
 }
 
 /// What [`RowAction::Pressed`] draws while a node is pressed. `None` leaves

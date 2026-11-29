@@ -577,6 +577,52 @@ fn a_dropped_node_never_reaches_the_host() {
 }
 
 #[test]
+fn an_order_rule_sorts_the_guests_list_and_keeps_the_mount() {
+    let mut work = mounts();
+    work.rows = vec![
+        RowRule {
+            select: post_saying("mark me"),
+            action: RowAction::Order(-1),
+        },
+        RowRule {
+            select: tag("head"),
+            action: RowAction::Order(2),
+        },
+    ];
+    let (mut e, mut host) = engine(work.clone());
+    send(&mut e, &mut host, &bodies());
+    // The marked post first, then the posts the rules leave at 0 in the
+    // guest's order, then the head; the mount goes last as before.
+    assert_eq!(
+        host.node(FEED).unwrap().children,
+        vec![MARKED, DROPPED, REPLACED, PLAIN, HEAD, BOX]
+    );
+
+    // The guest's own rewrite of the list is sorted too.
+    let mut t = Turn::new();
+    t.push(NodeOp::Children {
+        node: FEED,
+        children: vec![HEAD, PLAIN, MARKED, REPLACED],
+    });
+    send(&mut e, &mut host, &t);
+    assert_eq!(
+        host.node(FEED).unwrap().children,
+        vec![MARKED, PLAIN, REPLACED, HEAD, BOX]
+    );
+
+    // Without the rules, the next turn gives the list the guest's order.
+    work.rows.clear();
+    e.set_work(work).unwrap();
+    let flushed = e.flush().expect("the list goes back to the guest's order");
+    host.apply(&Turn::from_bytes(&flushed).unwrap());
+    assert_eq!(
+        host.node(FEED).unwrap().children,
+        vec![HEAD, PLAIN, MARKED, REPLACED, BOX]
+    );
+    assert!(e.flush().is_none());
+}
+
+#[test]
 fn a_patch_of_a_dropped_nodes_words_still_decodes() {
     let words = PropId(740);
     let (mut e, mut host) = engine(everything());

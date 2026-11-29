@@ -19,7 +19,9 @@
 //!   as the blur, `offsetX`, `offsetY`, `elevation`) with `shadowOutset`
 //!   set. Android draws a shadow without `shadowOutset` as a faint
 //!   elevation from the node's outline, and the iPhone draws both the same;
-//! - opacity is `opacity`.
+//! - opacity is `opacity`;
+//! - a width is `width`, in logical pixels;
+//! - an order places the node among its siblings ([`RowAction::Order`]).
 //!
 //! The host's support table says what each platform draws of them.
 //!
@@ -70,6 +72,10 @@ pub struct Style {
     /// node under it.
     pub color: Option<u32>,
     pub hidden: bool,
+    /// Logical pixels.
+    pub width: Option<f32>,
+    /// The node's place among its siblings, lowest first.
+    pub order: Option<i32>,
 }
 
 fn prop(name: &str) -> PropId {
@@ -149,6 +155,9 @@ impl Style {
         }
         if let Some(c) = self.color {
             cell("color", Value::color(c));
+        }
+        if let Some(w) = self.width {
+            cell("width", num(w));
         }
         out
     }
@@ -250,8 +259,9 @@ pub fn state_rules(select: Selector, state: State, style: &Style, motion: Motion
 }
 
 /// The rules that draw `style` on the guest's nodes `select` finds: drop
-/// them when hidden, else write the style's cells, and the text colour on
-/// the text under them too. Empty for a style that sets nothing.
+/// them when hidden, else place them among their siblings, write the
+/// style's cells, and the text colour on the text under them too. Empty
+/// for a style that sets nothing.
 pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
     if style.hidden {
         return vec![RowRule {
@@ -260,6 +270,12 @@ pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
         }];
     }
     let mut out = Vec::new();
+    if let Some(n) = style.order {
+        out.push(RowRule {
+            select: select.clone(),
+            action: RowAction::Order(n),
+        });
+    }
     if let Some(c) = style.color {
         out.push(RowRule {
             select: Selector::All(vec![
@@ -421,6 +437,8 @@ mod tests {
             opacity: Some(0.9),
             color: None,
             hidden: false,
+            width: None,
+            order: None,
         };
         let cells = style.cells();
         assert_eq!(

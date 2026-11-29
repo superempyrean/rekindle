@@ -210,6 +210,9 @@ pub struct Engine {
     texts: Vec<PluginText>,
     /// The guest's nodes kept out of the host's tree.
     dropped: BTreeSet<NodeId>,
+    /// The guest's nodes whose children an order rule placed in the last
+    /// turn.
+    ordered: BTreeSet<NodeId>,
     /// The cells each of rekindle's nodes should hold.
     cells: BTreeMap<NodeId, Vec<(PropId, Value)>>,
     /// Presses each handler has counted.
@@ -258,6 +261,7 @@ impl Engine {
             presses: Vec::new(),
             texts: Vec::new(),
             dropped: BTreeSet::new(),
+            ordered: BTreeSet::new(),
             cells: BTreeMap::new(),
             counts: BTreeMap::new(),
             restore: BTreeSet::new(),
@@ -939,12 +943,13 @@ impl Engine {
         Some(Turn { ops: front }.to_bytes())
     }
 
-    /// The guest's nodes the row rules drop, and the rewrites they make, as
-    /// the guest's tree stands.
-    fn row_rules(&self) -> (BTreeSet<NodeId>, Vec<Rewrite<'_>>) {
+    /// The guest's nodes the row rules drop, the rewrites they make and the
+    /// order they give nodes, as the guest's tree stands.
+    fn row_rules(&self) -> (BTreeSet<NodeId>, Vec<Rewrite<'_>>, BTreeMap<NodeId, i32>) {
         let guest = select::View::new(&self.guest);
         let mut drop = BTreeSet::new();
         let mut rewrites = Vec::new();
+        let mut orders = BTreeMap::new();
         for rule in &self.work.rows {
             match &rule.action {
                 RowAction::Drop => {
@@ -958,16 +963,27 @@ impl Engine {
                     from,
                     to,
                 }),
+                RowAction::Order(n) => {
+                    for node in guest.select(&rule.select) {
+                        orders.insert(node, *n);
+                    }
+                }
                 RowAction::Cells(_) | RowAction::Pressed(_) | RowAction::Map { .. } => {}
             }
         }
-        (drop, rewrites)
+        (drop, rewrites, orders)
     }
 
-    /// The guest's turn with the dropped nodes taken out and the replaced
-    /// text rewritten, as the host should apply it.
+    /// The guest's turn with the dropped nodes taken out, the replaced
+    /// text rewritten and the ordered children sorted, as the host should
+    /// apply it.
     fn intercept(&mut self, original: &Turn) -> Turn {
-        let (drop, rewrites) = self.row_rules();
+        let (drop, rewrites, orders) = self.row_rules();
+        let sort = |children: &mut Vec<NodeId>| {
+            if children.iter().any(|c| orders.contains_key(c)) {
+                children.sort_by_key(|c| orders.get(c).copied().unwrap_or(0));
+            }
+        };
         let rewrite = |node: NodeId, props: &mut [(PropId, Value)]| {
             for r in &rewrites {
                 r.apply(node, props);
@@ -1009,7 +1025,9 @@ impl Engine {
             });
         }
         for &n in &restored {
-            let children: Vec<NodeId> = guest.children(n).iter().copied().filter(kept).collect();
+            let mut children: Vec<NodeId> =
+                guest.children(n).iter().copied().filter(kept).collect();
+            sort(&mut children);
             if !children.is_empty() {
                 ops.push(NodeOp::Children { node: n, children });
             }
@@ -1024,6 +1042,7 @@ impl Engine {
                 }
                 NodeOp::Children { node, children } => {
                     children.retain(kept);
+                    sort(children);
                     Some(*node)
                 }
                 NodeOp::Delete { nodes } => {
@@ -1055,15 +1074,60 @@ impl Engine {
                 .iter()
                 .any(|op| matches!(op, NodeOp::Children { node, .. } if *node == p))
             {
-                let children = guest.children(p).iter().copied().filter(kept).collect();
+                let mut children = guest.children(p).iter().copied().filter(kept).collect();
+                sort(&mut children);
                 ops.push(NodeOp::Children { node: p, children });
             }
         }
+        ops.extend(self.reorder(&orders, &drop, &ops));
         if !removed.is_empty() {
             ops.push(NodeOp::Delete { nodes: removed });
         }
         self.dropped = drop;
         Turn { ops }
+    }
+
+    /// The lists the order rules place differently from the host's, and the
+    /// guest's order for each one they no longer place, past those `ops`
+    /// already sends: the host's list without rekindle's mounts, which are
+    /// spliced back in after this. The parents ordered now are kept for the
+    /// next turn.
+    fn reorder(
+        &mut self,
+        orders: &BTreeMap<NodeId, i32>,
+        drop: &BTreeSet<NodeId>,
+        ops: &[NodeOp],
+    ) -> Vec<NodeOp> {
+        let guest = select::View::new(&self.guest);
+        let kept = |n: &NodeId| !drop.contains(n);
+        let ordered: BTreeSet<NodeId> = orders
+            .keys()
+            .filter_map(|n| guest.parent(*n))
+            .filter(kept)
+            .collect();
+        let mut out = Vec::new();
+        for &p in ordered.union(&self.ordered) {
+            let listed = ops
+                .iter()
+                .any(|op| matches!(op, NodeOp::Children { node, .. } if *node == p));
+            if listed || self.mirror.node(p).is_none() {
+                continue;
+            }
+            let mut children: Vec<NodeId> =
+                guest.children(p).iter().copied().filter(kept).collect();
+            children.sort_by_key(|c| orders.get(c).copied().unwrap_or(0));
+            let host: Vec<NodeId> = select::View::new(&self.mirror)
+                .children(p)
+                .iter()
+                .copied()
+                .filter(|c| *c < RESERVED)
+                .collect();
+            if host != children {
+                out.push(NodeOp::Children { node: p, children });
+            }
+        }
+        self.ordered = ordered;
+        out
     }
 
     /// The ops that take out the mounts an earlier work made, against the
@@ -1483,7 +1547,7 @@ impl Engine {
                         }
                     }
                 }
-                RowAction::Drop | RowAction::Replace { .. } => {}
+                RowAction::Drop | RowAction::Replace { .. } | RowAction::Order(_) => {}
             }
         }
         let ruled: BTreeSet<(NodeId, PropId)> = writes
