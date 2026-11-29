@@ -301,6 +301,17 @@ pub struct LayoutStyle {
     /// An absolutely placed element's edges, top, right, bottom and left.
     /// `Auto` leaves an edge free.
     pub inset: [Option<GpuiLen>; 4],
+    /// `display: none`: out of its parent's layout.
+    pub hidden: bool,
+    /// The margins, top, right, bottom and left.
+    pub margin: [Option<GpuiLen>; 4],
+    /// The width the relayout takes from its element, by hiding it or
+    /// giving it a smaller one, narrows the elements with
+    /// `narrow_by_room`.
+    pub gives_room: bool,
+    /// Narrower by the width the relayouts with `gives_room` took, for an
+    /// element the client sizes to cover theirs.
+    pub narrow_by_room: bool,
 }
 
 impl LayoutStyle {
@@ -319,6 +330,10 @@ impl LayoutStyle {
         center_items: false,
         scroll_x: false,
         inset: [None; 4],
+        hidden: false,
+        margin: [None; 4],
+        gives_room: false,
+        narrow_by_room: false,
     };
 }
 
@@ -409,6 +424,20 @@ pub fn write_layout(
         buffer[o] = OVERFLOW_SCROLL;
         buffer[o + 1] = OVERFLOW_VISIBLE;
     }
+    if layout.hidden
+        && let Some(o) = at("display", 1)
+    {
+        buffer[o] = DISPLAY_NONE;
+    }
+    if layout.margin.iter().any(Option::is_some)
+        && let Some(o) = at("margin", 32)
+    {
+        for (i, edge) in layout.margin.iter().enumerate() {
+            if let Some(v) = edge {
+                write_length(&mut buffer[o + i * 8..o + i * 8 + 8], *v);
+            }
+        }
+    }
     if layout.inset.iter().any(Option::is_some)
         && let Some(o) = at("inset", 32)
     {
@@ -494,6 +523,35 @@ fn write_length(out: &mut [u8], length: GpuiLen) {
     };
     out[0..4].copy_from_slice(&tag.to_le_bytes());
     out[4..8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// The pixel width of the `size` a `StyleRefinement` in `buffer` sets, if
+/// it sets one in pixels.
+#[must_use]
+pub fn width_px(offsets: &StyleOffsets, buffer: &[u8]) -> Option<f32> {
+    let o = *offsets.fields.get("size")?;
+    let tag = u32::from_le_bytes(buffer.get(o..o + 4)?.try_into().ok()?);
+    let value = f32::from_le_bytes(buffer.get(o + 4..o + 8)?.try_into().ok()?);
+    (tag == 0).then_some(value)
+}
+
+/// The pixels of edge `edge` (top, right, bottom, left) of the `inset` a
+/// `StyleRefinement` in `buffer` sets, if it sets that edge in pixels.
+#[must_use]
+pub fn inset_px(offsets: &StyleOffsets, buffer: &[u8], edge: usize) -> Option<f32> {
+    let o = *offsets.fields.get("inset")? + edge * 8;
+    let tag = u32::from_le_bytes(buffer.get(o..o + 4)?.try_into().ok()?);
+    let value = f32::from_le_bytes(buffer.get(o + 4..o + 8)?.try_into().ok()?);
+    (tag == 0).then_some(value)
+}
+
+/// Write `px` as the width of the `size` in `buffer`.
+pub fn set_width_px(offsets: &StyleOffsets, buffer: &mut [u8], px: f32) {
+    if let Some(&o) = offsets.fields.get("size")
+        && let Some(out) = buffer.get_mut(o..o + 8)
+    {
+        write_length(out, GpuiLen::Px(px));
+    }
 }
 
 /// `AbsoluteLength`: tag 0 `Pixels`, then the value.

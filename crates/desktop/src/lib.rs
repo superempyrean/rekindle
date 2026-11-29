@@ -41,6 +41,7 @@ pub mod surfaces;
 pub mod symbols;
 pub mod text;
 pub mod toolbar;
+pub mod views;
 
 pub use debug::StyleOffsets;
 pub use div::Div;
