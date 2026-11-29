@@ -25,12 +25,14 @@ use rekindle_plugin_host::updates;
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Install a plugin or a theme. A rekindle plugin installs turned off
-    /// (turn it on with `enable`); a third-party one needs developer mode and
-    /// shows what it can do first.
+    /// Install a plugin or a theme, from a file or an https link. A rekindle
+    /// plugin installs turned off (turn it on with `enable`); a third-party
+    /// one needs developer mode and shows what it can do first. A link
+    /// installs as third-party unless the community index lists the file.
     Install {
-        /// The plugin's `.wasm` file, or a `.theme.json`.
-        wasm: PathBuf,
+        /// The plugin's `.wasm` file or a `.theme.json`, or an https link
+        /// to one.
+        wasm: String,
         /// Signature file (default: `<WASM>.sig` if it exists).
         #[arg(long)]
         sig: Option<PathBuf>,
@@ -190,6 +192,11 @@ pub(crate) struct ChannelBuild {
     /// version it already published keeps the published file.
     #[arg(long)]
     previous: Option<String>,
+    /// The clients each plugin works on, over what its manifest's
+    /// `platforms` says: a JSON file of `{"<id>": {"desktop": "yes",
+    /// "android": "partly", "ios": "no"}}`. The store shows them as badges.
+    #[arg(long)]
+    support: Option<PathBuf>,
 }
 
 pub(crate) fn run(c: Commands) -> Result<()> {
@@ -199,7 +206,15 @@ pub(crate) fn run(c: Commands) -> Result<()> {
             sig,
             enable,
             yes,
-        } => install(&wasm, sig, enable, yes),
+        } if wasm.starts_with("https://") || wasm.starts_with("http://") => {
+            install_link(&wasm, sig.is_some(), enable, yes)
+        }
+        Commands::Install {
+            wasm,
+            sig,
+            enable,
+            yes,
+        } => install(Path::new(&wasm), sig, enable, yes),
         Commands::Enable { id } => set_enabled(&id, true),
         Commands::Disable { id } => set_enabled(&id, false),
         Commands::DeveloperMode { state, yes } => developer_mode(state, yes),
@@ -270,6 +285,21 @@ fn install(path: &Path, sig: Option<PathBuf>, enable: bool, yes: bool) -> Result
     let bytes = read(path)?;
     let sig = load_sig(path, sig)?;
     install_bytes(&bytes, sig.as_ref(), enable, yes)
+}
+
+/// Download a plugin or theme from a link and install it as a file without
+/// a signature.
+fn install_link(text: &str, sig: bool, enable: bool, yes: bool) -> Result<()> {
+    if sig {
+        bail!(
+            "a link installs without a signature: download the file and its .sig to install it signed"
+        );
+    }
+    let url = rekindle_plugin_host::store::link(text)?;
+    println!("downloading {url}");
+    let bytes =
+        rekindle_plugin_host::store::fetch_link(&rekindle_plugin_host::net::UreqClient, &url)?;
+    install_bytes(&bytes, None, enable, yes)
 }
 
 /// Install a plugin's bytes, showing the review screen first for one that
@@ -673,6 +703,18 @@ fn copy_listed(loc: &Location, dir: &Path, f: &channel::Framework) -> Result<()>
     Ok(())
 }
 
+/// The `--support` table: the clients each plugin works on, by id.
+fn support_table(
+    path: Option<&Path>,
+) -> Result<std::collections::BTreeMap<String, rekindle_plugin_host::support::Platforms>> {
+    match path {
+        Some(p) => {
+            serde_json::from_slice(&read(p)?).with_context(|| format!("parsing {}", p.display()))
+        }
+        None => Ok(std::collections::BTreeMap::new()),
+    }
+}
+
 fn channel_build(b: ChannelBuild) -> Result<()> {
     let ChannelBuild {
         dir,
@@ -689,6 +731,7 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
         builds,
         community,
         previous,
+        support,
     } = b;
     let kp = Keypair::load(&key)?;
     let mut plugin_keys = signing::first_party_keys();
@@ -758,6 +801,7 @@ fn channel_build(b: ChannelBuild) -> Result<()> {
         framework,
         launcher,
         builds,
+        support: support_table(support.as_deref())?,
     })?;
     if let Some((loc, published)) = &published {
         let kept = channel::keep_published(&dir, loc, published, &mut c.plugins)?;

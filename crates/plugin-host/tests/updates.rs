@@ -79,6 +79,7 @@ fn publish(
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     let path = dir.join("channel.json");
@@ -275,6 +276,7 @@ fn old_replayed_expired_and_foreign_channels_are_refused() {
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     };
     assert!(channel::build(&opts).is_err());
 }

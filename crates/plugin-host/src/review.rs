@@ -407,6 +407,7 @@ mod tests {
             elements: crate::manifest::DeclaredElements::default(),
             updates: None,
             theme: false,
+            platforms: Vec::new(),
         }
     }
 

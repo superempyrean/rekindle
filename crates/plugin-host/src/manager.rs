@@ -4,8 +4,9 @@
 //! rekindle's own plugins and the community index (both from the release
 //! channel), and settings. A card opens the plugin's page: what it is, on
 //! and off, removing it, and, drawn under it by the client, the plugin's
-//! own settings. Also here: installing from a file (with the review screen
-//! for a community or third-party plugin), reviewing a changed file or an
+//! own settings. Also here: installing from a file or a link (with the
+//! review screen for a community or third-party plugin), browsing the
+//! plugins the release channel lists, reviewing a changed file or an
 //! update that asks for more, automatic updates, and the developer-mode
 //! switch behind its warning and a typed confirmation.
 //!
@@ -45,6 +46,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::capability::{Capability, Trust};
+use crate::channel::ChannelPlugin;
 use crate::health::Health;
 use crate::home::{DEVELOPER_MODE_WARNING, Home, InstallRecord, InstallState, Installed};
 use crate::manifest::{self, Manifest};
@@ -91,6 +93,10 @@ pub enum Effect {
     /// Download plugin `id` from the release channel ([`store::download`],
     /// off the UI thread) and pass the result to [`Manager::downloaded`].
     Download { id: String },
+    /// Download the plugin or theme at the link `url`
+    /// ([`store::fetch_link`], off the UI thread) and pass the result to
+    /// [`Manager::fetched_link`].
+    FetchLink { url: String },
     /// Reload plugin `id`: a dev plugin from its file, an installed one
     /// from the installed file.
     Reload { id: String },
@@ -130,6 +136,8 @@ struct Pending {
     sig: Option<Signature>,
     /// A downloaded update (dropped once installed or declined).
     update: bool,
+    /// The link it was downloaded from.
+    from: Option<String>,
 }
 
 /// The tabs of the grid, in the order shown.
@@ -215,6 +223,8 @@ enum View {
     },
     /// The themes the release channel lists.
     Catalog,
+    /// The plugins the release channel lists.
+    Store,
     /// Importing a BetterDiscord or Vencord theme.
     Import,
     /// The theme editor.
@@ -265,6 +275,10 @@ pub struct Manager {
     client_tokens: std::collections::BTreeMap<String, String>,
     /// The page open was opened from the catalog, which `back` returns to.
     from_catalog: bool,
+    /// The page open was opened from the plugins the channel lists.
+    from_store: bool,
+    /// What is typed in the link field.
+    link: String,
 }
 
 /// What a slot is, as the user would say it.
@@ -332,6 +346,8 @@ impl Manager {
             inspect_supported: false,
             client_tokens: std::collections::BTreeMap::new(),
             from_catalog: false,
+            from_store: false,
+            link: String::new(),
         };
         m.refresh_reviews();
         m
@@ -495,8 +511,14 @@ impl Manager {
             }
             View::Health => self.health_page(&mut el),
             View::Outdated => self.outdated(&mut el),
-            View::Review(p) => review_elements(&p.screen, &mut el),
+            View::Review(p) => {
+                review_elements(&p.screen, &mut el);
+                if let Some(url) = &p.from {
+                    el.insert(1, text(format!("Downloaded from {url}")));
+                }
+            }
             View::Catalog => self.catalog_view(&mut el),
+            View::Store => self.store_view(&mut el),
             View::Import => self.import_view(&mut el),
             View::Editor => self.editor_view(&mut el),
             View::Remove { name, .. } => {
@@ -596,6 +618,10 @@ impl Manager {
                 self.import_text.clone_from(t);
                 return Vec::new();
             }
+            ("link", UiValue::Text(t)) => {
+                self.link.clone_from(t);
+                return Vec::new();
+            }
             ("export-text", _) => return Vec::new(),
             (e, UiValue::Text(t))
                 if e == "editor-name"
@@ -677,6 +703,35 @@ impl Manager {
                     bail!("the download of {id} isn't the file the community index lists")
                 }
             }
+        });
+        self.or_notice(result)
+    }
+
+    /// A download from a link ([`Effect::FetchLink`]) finished. It goes
+    /// through the trust rules of a file without a signature: a community
+    /// plugin gets its review screen, and anything else is third-party,
+    /// which needs developer mode and gets the review screen too.
+    pub fn fetched_link(&mut self, url: &str, result: Result<Vec<u8>>) -> Vec<Effect> {
+        self.notice = None;
+        let result = result.and_then(|bytes| {
+            let m = manifest::extract(&bytes)?
+                .with_context(|| format!("{url} isn't a rekindle plugin or theme"))?;
+            m.validate()?;
+            match self.home.trust_of(&bytes, None)?.trust {
+                Trust::FirstParty => return self.install_first_party(&m, &bytes, None),
+                Trust::Community => {}
+                Trust::ThirdParty if self.home.developer_mode()? => {}
+                Trust::ThirdParty => bail!(
+                    "{} isn't part of rekindle or its community index. Installing it needs developer mode.",
+                    m.name
+                ),
+            }
+            self.start_review(bytes, None, false)?;
+            if let View::Review(p) = &mut self.view {
+                p.from = Some(url.to_string());
+            }
+            self.link.clear();
+            Ok(Vec::new())
         });
         self.or_notice(result)
     }
@@ -786,10 +841,151 @@ impl Manager {
             let cards = installed.iter().map(|i| self.installed_card(i)).collect();
             el.push(Element::Cards { cards });
         }
+        if list == List::Plugins {
+            el.push(Element::Separator);
+            el.push(button("plugins-browse", "Browse plugins", false));
+        }
         if list == List::Themes {
             self.themes_page(el);
+        }
+        self.link_field(list, el);
+        if list == List::Themes {
             self.quick_theme(el);
         }
+    }
+
+    /// The field that installs a plugin or a theme from a link.
+    fn link_field(&self, list: List, el: &mut Vec<Element>) {
+        el.push(Element::Separator);
+        el.push(Element::Heading {
+            text: "Install from a link".into(),
+        });
+        el.push(text(
+            "A link to a .wasm plugin or a .theme.json theme. It gets the same review as a file.",
+        ));
+        el.push(Element::TextInput {
+            id: "link".into(),
+            label: "Link".into(),
+            value: self.link.clone(),
+            placeholder: match list {
+                List::Plugins => "https://example.com/plugin.wasm",
+                List::Themes => "https://example.com/midnight.theme.json",
+            }
+            .into(),
+            multiline: false,
+        });
+        el.push(button("link-install", "Install", false));
+    }
+
+    /// The plugins the release channel lists, rekindle's and the community
+    /// index's, newest version each, with the clients each works on.
+    fn store_view(&self, el: &mut Vec<Element>) {
+        let ours = store::first_party(&self.home);
+        let theirs = store::list(&self.home);
+        let is_plugin = |p: &ChannelPlugin| p.preview.is_none() && !p.url.ends_with(".theme.json");
+        let ours: Vec<_> = ours.into_iter().filter(|(p, _)| is_plugin(p)).collect();
+        let theirs: Vec<_> = theirs
+            .into_iter()
+            .filter(|i| is_plugin(&i.entry.plugin))
+            .collect();
+        el.push(header(
+            "Browse plugins".into(),
+            format!(
+                "{} from rekindle and its community index",
+                ours.len() + theirs.len()
+            ),
+            None,
+            None,
+        ));
+        if ours.is_empty() && theirs.is_empty() {
+            el.push(text(
+                "Nothing to show yet. Check for updates in Settings to fetch the list.",
+            ));
+            return;
+        }
+        if !ours.is_empty() {
+            el.push(Element::Heading {
+                text: "rekindle".into(),
+            });
+            el.push(Element::Cards {
+                cards: ours
+                    .iter()
+                    .map(|(p, installed)| self.first_party_card(p, installed.is_some()))
+                    .collect(),
+            });
+        }
+        if !theirs.is_empty() {
+            el.push(Element::Heading {
+                text: "Community".into(),
+            });
+            el.push(Element::Cards {
+                cards: theirs.iter().map(|i| self.community_card(i)).collect(),
+            });
+        }
+    }
+
+    /// The meta line of a plugin the channel lists: its version, who it is
+    /// by and the clients it works on.
+    fn listed_meta(p: &ChannelPlugin, by: &str) -> String {
+        let mut meta = format!("{} · {by}", p.version);
+        if let Some(b) = crate::support::badges(&p.platforms) {
+            meta.push_str(" · ");
+            meta.push_str(&b);
+        }
+        meta
+    }
+
+    /// What a listed plugin's card says when the release channel says it
+    /// doesn't work on the client rekindle runs in.
+    fn not_here(&self, p: &ChannelPlugin) -> Option<&'static str> {
+        let here = crate::support::of_build(&self.health.as_ref()?.platform)?;
+        (p.platforms.get(here) == Some(&crate::support::Works::No)).then_some(match here {
+            "android" => "Not for Android",
+            "ios" => "Not for iOS",
+            _ => "Not for desktop",
+        })
+    }
+
+    fn first_party_card(&self, p: &ChannelPlugin, installed: bool) -> Card {
+        let (state, action) = if installed {
+            ("Installed", None)
+        } else {
+            (
+                self.not_here(p).unwrap_or(""),
+                Some((format!("add:{}", p.id), "Install")),
+            )
+        };
+        card(
+            &p.id,
+            &p.name,
+            Self::listed_meta(p, "rekindle"),
+            &p.description,
+            state,
+            action,
+        )
+    }
+
+    fn community_card(&self, item: &store::Item) -> Card {
+        let p = &item.entry.plugin;
+        let (state, action) = match &item.installed {
+            Some(_) if item.is_update() => (
+                "Update available",
+                Some((format!("get:{}", p.id), "Update…")),
+            ),
+            Some(_) => ("Installed", None),
+            None => (
+                self.not_here(p).unwrap_or(""),
+                Some((format!("get:{}", p.id), "Install…")),
+            ),
+        };
+        card(
+            &p.id,
+            &p.name,
+            Self::listed_meta(p, &format!("by {}", item.entry.author)),
+            &p.description,
+            state,
+            action,
+        )
     }
 
     /// The quick theme's editor: CSS as in a `.theme.css` file, without its
@@ -844,20 +1040,7 @@ impl Manager {
         ));
         let cards = items
             .iter()
-            .map(|(p, installed)| {
-                let (state, action) = match installed {
-                    Some(_) => ("Installed", None),
-                    None => ("", Some((format!("add:{}", p.id), "Install"))),
-                };
-                card(
-                    &p.id,
-                    &p.name,
-                    format!("{} · rekindle", p.version),
-                    &p.description,
-                    state,
-                    action,
-                )
-            })
+            .map(|(p, installed)| self.first_party_card(p, installed.is_some()))
             .collect();
         el.push(Element::Cards { cards });
     }
@@ -871,28 +1054,7 @@ impl Manager {
             return;
         }
         el.push(text("Written by people outside rekindle and checked against the community index's rules. You see what each one can do before it's installed."));
-        let cards = items
-            .iter()
-            .map(|item| {
-                let p = &item.entry.plugin;
-                let (state, action) = match &item.installed {
-                    Some(_) if item.is_update() => (
-                        "Update available",
-                        Some((format!("get:{}", p.id), "Update…")),
-                    ),
-                    Some(_) => ("Installed", None),
-                    None => ("", Some((format!("get:{}", p.id), "Install…"))),
-                };
-                card(
-                    &p.id,
-                    &p.name,
-                    format!("{} · by {}", p.version, item.entry.author),
-                    &p.description,
-                    state,
-                    action,
-                )
-            })
-            .collect();
+        let cards = items.iter().map(|i| self.community_card(i)).collect();
         el.push(Element::Cards { cards });
     }
 
@@ -1323,6 +1485,17 @@ impl Manager {
                 self.view = View::Catalog;
                 Ok(Vec::new())
             }
+            "plugins-browse" => {
+                self.view = View::Store;
+                Ok(Vec::new())
+            }
+            "link-install" => {
+                let url = store::link(&self.link)?;
+                self.notice = Some(format!("Downloading {url}…"));
+                Ok(vec![Effect::FetchLink {
+                    url: url.to_string(),
+                }])
+            }
             "themes-import" => {
                 self.view = View::Import;
                 Ok(Vec::new())
@@ -1457,6 +1630,12 @@ impl Manager {
         if matches!(self.view, View::Detail(_)) && self.from_catalog {
             self.from_catalog = false;
             self.view = View::Catalog;
+        } else if matches!(self.view, View::Detail(_)) && self.from_store {
+            self.from_store = false;
+            self.view = View::Store;
+        } else if matches!(self.view, View::Store) {
+            self.list = Some(List::Plugins);
+            self.view = View::List(List::Plugins);
         } else if matches!(self.view, View::Catalog | View::Import | View::Editor) {
             self.list = Some(List::Themes);
             self.view = View::List(List::Themes);
@@ -1475,6 +1654,7 @@ impl Manager {
         match action {
             "open" => {
                 self.from_catalog = matches!(self.view, View::Catalog);
+                self.from_store = matches!(self.view, View::Store);
                 self.view = View::Detail(id.into());
                 Ok(Vec::new())
             }
@@ -1590,6 +1770,7 @@ impl Manager {
             wasm,
             sig,
             update,
+            from: None,
         }));
         Ok(())
     }

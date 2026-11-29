@@ -84,6 +84,7 @@ fn publish(
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     let path = dir.join("channel.json");
@@ -287,6 +288,7 @@ fn rekindles_own_plugins_install_from_their_tab_turned_off() {
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     let path = dist.join("channel.json");
@@ -465,6 +467,7 @@ fn the_index_keeps_namespaces_apart() {
             framework: None,
             launcher: None,
             builds: Vec::new(),
+            support: std::collections::BTreeMap::default(),
         })
     };
     build(&[("alice", &ok)]).unwrap();
@@ -477,4 +480,126 @@ fn the_index_keeps_namespaces_apart() {
     let findings = index::prereview(&first_party).unwrap();
     assert!(index::has_errors(&findings), "{findings:?}");
     assert!(!index::has_errors(&index::prereview(&ok).unwrap()));
+}
+
+/// A plugin that is only a manifest, which is enough for a listing and the
+/// review screen.
+fn listed_plugin(id: &str, platforms: &[&str]) -> Vec<u8> {
+    let empty_component = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
+    let mut m = manifest::extract(&midnight()).unwrap().unwrap();
+    m.id = id.into();
+    m.name = "Pinger".into();
+    m.theme = false;
+    m.capabilities = vec![Capability::Ui];
+    m.settings = Vec::new();
+    m.platforms = platforms.iter().map(ToString::to_string).collect();
+    manifest::embed(&empty_component, &m).unwrap()
+}
+
+#[test]
+fn a_link_installs_like_a_file_and_the_store_shows_the_clients() {
+    let dir = scratch("link");
+    let project = Keypair::generate("Project").unwrap();
+    let pinger = listed_plugin("dev.alice.pinger", &["desktop", "android"]);
+    let theme = alice("1.0.0", |_| {});
+    let dist = dir.join("dist");
+    let community = dist.join("community");
+    std::fs::create_dir_all(&community).unwrap();
+    for (i, wasm) in [&pinger, &theme].into_iter().enumerate() {
+        let path = community.join(format!("plugin-{i}.wasm"));
+        std::fs::write(&path, wasm).unwrap();
+        let listing = Listing {
+            author: "alice".into(),
+            source: source(),
+            any_host: false,
+        };
+        std::fs::write(
+            channel::listing_path_for(&path),
+            serde_json::to_vec(&listing).unwrap(),
+        )
+        .unwrap();
+    }
+    // The project's table says iOS runs part of it, and nothing about
+    // Midnight, whose manifest says nothing either.
+    let support = serde_json::from_str(r#"{"dev.alice.pinger": {"ios": "partly"}}"#).unwrap();
+    let c = channel::build(&channel::BuildOptions {
+        dir: &dist,
+        key: &project,
+        name: "test".into(),
+        serial: 1,
+        expires: NOW + 14 * 86_400,
+        plugin_keys: vec![project.public()],
+        blocked: vec![],
+        community: Some(&community),
+        keep_community: vec![],
+        framework: None,
+        launcher: None,
+        builds: Vec::new(),
+        support,
+    })
+    .unwrap();
+    let out = dist.join("channel.json");
+    c.write_signed(&out, &project).unwrap();
+    let loc = Location::Path(out);
+    let home = home_with(&dir, &project, &loc);
+    updates::check(&home, &loc, NOW).unwrap();
+
+    // The Plugins page browses the store, whose card names the clients.
+    // A plugin nobody says anything about has no badges.
+    let mut m = Manager::new(home.clone());
+    click(&mut m, "list:plugins");
+    click(&mut m, "plugins-browse");
+    let text = shown(&m);
+    assert!(
+        text.contains("Browse plugins")
+            && text.contains("0.1.0 · by alice · Desktop · Android · iOS (partly)")
+            && text.contains("Midnight | 1.0.0 · by alice |")
+            && text.contains("[get:dev.alice.pinger] Install…"),
+        "{text}"
+    );
+    click(&mut m, "back");
+    assert!(shown(&m).contains("[plugins-browse] Browse plugins"));
+
+    // A link to a file the index lists installs as a community plugin,
+    // after the review screen.
+    m.handle(&UiEvent {
+        surface: PANEL.into(),
+        element: "link".into(),
+        value: UiValue::Text("http://example.com/pinger.wasm".into()),
+    });
+    click(&mut m, "link-install");
+    assert!(shown(&m).contains("over https only"), "{}", shown(&m));
+    let url = "https://example.com/pinger.wasm";
+    m.handle(&UiEvent {
+        surface: PANEL.into(),
+        element: "link".into(),
+        value: UiValue::Text(url.into()),
+    });
+    assert_eq!(
+        click(&mut m, "link-install"),
+        vec![Effect::FetchLink { url: url.into() }]
+    );
+    assert!(m.fetched_link(url, Ok(pinger.clone())).is_empty());
+    let text = shown(&m);
+    assert!(
+        text.contains(&format!("Downloaded from {url}"))
+            && text.contains("from rekindle's community index")
+            && text.contains("[install-reviewed]"),
+        "{text}"
+    );
+    click(&mut m, "cancel");
+
+    // Any other file is third-party: refused without developer mode, and
+    // reviewed with it.
+    let other = listed_plugin("dev.bob.pinger", &[]);
+    m.fetched_link(url, Ok(other.clone()));
+    assert!(shown(&m).contains("Installing it needs developer mode"));
+    home.set_developer_mode(true).unwrap();
+    m.fetched_link(url, Ok(other));
+    let text = shown(&m);
+    assert!(
+        text.contains("Nobody at rekindle has checked it") && text.contains("[install-reviewed]"),
+        "{text}"
+    );
+    assert!(home.get("dev.bob.pinger").unwrap().is_none());
 }

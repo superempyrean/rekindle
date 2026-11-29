@@ -107,6 +107,12 @@ pub struct Rekindle {
     import_net: Arc<dyn NetClient>,
     /// An import running off the UI thread: the CSS and what it imports.
     import: Option<mpsc::Receiver<Fetching>>,
+    /// The network a plugin or theme is downloaded from a link over: any
+    /// https host the user gives, Discord's attachments among them, with
+    /// no credential.
+    link_net: Arc<dyn NetClient>,
+    /// A download from a link running off the UI thread: (link, result).
+    link: Option<(String, mpsc::Receiver<Result<Vec<u8>>>)>,
     /// The images rekindle's panel registered, by id, with a hash of each.
     images: HashMap<String, u64>,
     /// Themes of the catalog fetched for their thumbnails, as they arrive,
@@ -155,6 +161,11 @@ impl Rekindle {
         };
         let import_net: Arc<dyn NetClient> = if opts.allow_network {
             Arc::new(GuardedNet(UreqClient))
+        } else {
+            Arc::new(OfflineNet)
+        };
+        let link_net: Arc<dyn NetClient> = if opts.allow_network {
+            Arc::new(UreqClient)
         } else {
             Arc::new(OfflineNet)
         };
@@ -208,6 +219,8 @@ impl Rekindle {
             themes_read: None,
             import_net,
             import: None,
+            link_net,
+            link: None,
             images: HashMap::new(),
             previews: mpsc::channel(),
             previews_asked: BTreeSet::new(),
@@ -370,6 +383,7 @@ impl Rekindle {
         }
         self.take_pick();
         self.take_download();
+        self.take_link();
         self.take_self_update();
         self.take_import();
         self.take_inspected();
@@ -731,6 +745,7 @@ impl Rekindle {
                     }
                 }
                 Effect::Download { id } => self.start_download(id),
+                Effect::FetchLink { url } => self.start_link(url),
                 Effect::Reload { id } => {
                     let dev = self.sources.iter().position(|s| {
                         s.origin == Origin::Dev && s.id.as_deref() == Some(id.as_str())
@@ -830,6 +845,41 @@ impl Rekindle {
                 self.manager.set_notice(format!("{id} didn't start: {why}"));
             }
         }
+    }
+
+    /// Download a plugin or theme from a link on a thread of its own,
+    /// unless one is downloading.
+    fn start_link(&mut self, url: String) {
+        if self.link.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let net = self.link_net.clone();
+        let for_thread = url.clone();
+        std::thread::spawn(move || {
+            let result = rekindle_plugin_host::store::link(&for_thread)
+                .and_then(|u| rekindle_plugin_host::store::fetch_link(net.as_ref(), &u));
+            // The receiver is gone only when rekindle is.
+            let _ = tx.send(result);
+        });
+        self.link = Some((url, rx));
+    }
+
+    /// A download from a link finished: show its review screen.
+    fn take_link(&mut self) {
+        let Some((url, rx)) = &self.link else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("the download stopped")),
+        };
+        let url = url.clone();
+        self.link = None;
+        let effects = self.manager.fetched_link(&url, result);
+        self.run_effects(effects);
+        self.show_manager();
     }
 
     /// A store download finished: show its review screen.

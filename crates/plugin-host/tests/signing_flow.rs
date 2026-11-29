@@ -266,6 +266,7 @@ fn the_review_screen_leads_with_what_matters() {
         elements: rekindle_plugin_host::manifest::DeclaredElements::default(),
         updates: None,
         theme: false,
+        platforms: Vec::new(),
     };
     let wasm = manifest::embed(&empty_component, &m).unwrap();
     let dir = scratch("review");

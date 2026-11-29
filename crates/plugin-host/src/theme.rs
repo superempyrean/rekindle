@@ -1366,6 +1366,7 @@ impl Theme {
             elements: manifest::DeclaredElements::default(),
             updates: self.updates.clone(),
             theme: true,
+            platforms: Vec::new(),
         }
     }
 

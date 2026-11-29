@@ -60,6 +60,10 @@ pub struct Manifest {
     /// manifest saying so is refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub theme: bool,
+    /// The clients the author wrote it for, from
+    /// [`crate::support::PLATFORMS`]. Empty when the author didn't say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
 }
 
 /// What a plugin does to one of the client's elements (`elements` in the
@@ -287,6 +291,7 @@ impl Manifest {
         if self.theme && self.capabilities != [Capability::Theming] {
             bail!("a theme holds only the `theming` capability");
         }
+        crate::support::validate(&self.platforms)?;
         Ok(())
     }
 
@@ -404,6 +409,10 @@ pub struct CargoMetadata {
     /// `updates = { url = "https://…/channel.json", key = "<public key>" }`.
     #[serde(default)]
     pub updates: Option<UpdateSource>,
+    /// `platforms = ["desktop", "android", "ios"]`: the clients it is
+    /// written for.
+    #[serde(default)]
+    pub platforms: Vec<String>,
 }
 
 impl CargoMetadata {
@@ -451,6 +460,7 @@ impl CargoMetadata {
             elements: DeclaredElements::from_table(self.elements)?,
             updates: self.updates,
             theme: false,
+            platforms: self.platforms,
         };
         m.validate()?;
         Ok(m)
@@ -628,6 +638,7 @@ pub(crate) mod tests {
             elements: DeclaredElements::default(),
             updates: None,
             theme: false,
+            platforms: Vec::new(),
         }
     }
 

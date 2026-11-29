@@ -270,6 +270,27 @@ impl MockNet {
         ));
     }
 
+    /// [`MockNet::route`] with response headers, such as a redirect's
+    /// `Location`.
+    pub fn route_with_headers(
+        &self,
+        method: Method,
+        url: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: impl Into<Vec<u8>>,
+    ) {
+        self.routes.lock().unwrap().push((
+            method,
+            url.to_string(),
+            HttpResponse {
+                status,
+                headers,
+                body: body.into(),
+            },
+        ));
+    }
+
     pub fn requests(&self) -> Vec<HttpRequest> {
         self.seen.lock().unwrap().clone()
     }

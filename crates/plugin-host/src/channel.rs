@@ -108,6 +108,10 @@ pub struct ChannelPlugin {
     /// it is downloaded. [`build`] reads them from the theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<crate::theme_preview::Preview>,
+    /// The clients it works on: the project's table where it has an
+    /// answer, else what its manifest's `platforms` says ([`build`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub platforms: crate::support::Platforms,
 }
 
 /// A plugin in the community index.
@@ -452,6 +456,9 @@ pub struct BuildOptions<'a> {
     pub launcher: Option<Framework>,
     /// [`Channel::builds`].
     pub builds: Vec<SupportedBuild>,
+    /// The project's table of the clients each plugin works on, by id,
+    /// over what each manifest's `platforms` says.
+    pub support: BTreeMap<String, crate::support::Platforms>,
 }
 
 /// Build a channel from every `*.wasm` and `*.theme.json` in `dir`
@@ -514,6 +521,18 @@ pub fn build(opts: &BuildOptions) -> Result<Channel> {
                 network,
                 source: listing.source,
             });
+        }
+    }
+    for (id, table) in &opts.support {
+        crate::support::validate_table(table).with_context(|| format!("the table's {id}"))?;
+    }
+    let entries = channel
+        .plugins
+        .iter_mut()
+        .chain(channel.community.iter_mut().map(|c| &mut c.plugin));
+    for p in entries {
+        if let Some(table) = opts.support.get(&p.id) {
+            p.platforms = crate::support::merge(table, &p.platforms);
         }
     }
     channel.blocked.clone_from(&opts.blocked);
@@ -599,6 +618,7 @@ fn host_file(dir: &Path, path: &Path, bytes: &[u8], m: Manifest) -> Result<Chann
         .then(|| crate::theme::parse(bytes).ok())
         .flatten()
         .map(|t| crate::theme_preview::Preview::of_theme(&t));
+    let platforms = crate::support::declared(&m.platforms);
     Ok(ChannelPlugin {
         id: m.id,
         name: m.name,
@@ -608,6 +628,7 @@ fn host_file(dir: &Path, path: &Path, bytes: &[u8], m: Manifest) -> Result<Chann
         sha256,
         url,
         preview,
+        platforms,
     })
 }
 
@@ -748,6 +769,7 @@ mod tests {
             sha256: signing::sha256_hex(body),
             url: format!("{id}-{version}.wasm"),
             preview: None,
+            platforms: BTreeMap::default(),
         }
     }
 

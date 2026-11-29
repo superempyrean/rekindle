@@ -426,6 +426,7 @@ fn a_first_party_theme_updates_through_the_release_channel() {
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     assert_eq!(c.plugins.len(), 1, "the theme file is listed");

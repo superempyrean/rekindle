@@ -49,6 +49,7 @@ pub mod settings;
 pub mod sourcemap;
 pub mod storage;
 pub mod store;
+pub mod support;
 pub mod testing;
 pub mod theme;
 pub mod theme_css;

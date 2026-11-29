@@ -522,7 +522,7 @@ impl Manager {
                 cards: vec![card(
                     &p.id,
                     &p.name,
-                    format!("{} · by {author}", p.version),
+                    Self::listed_meta(p, &format!("by {author}")),
                     &p.description,
                     state,
                     action,

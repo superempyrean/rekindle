@@ -367,6 +367,7 @@ fn author_publish(
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     let path = dir.join("channel.json");

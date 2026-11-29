@@ -427,6 +427,7 @@ pub(super) fn manifest_from(
         compose_uploads: meta.compose_uploads,
         elements: meta.elements.clone(),
         updates: meta.updates.clone(),
+        platforms: meta.platforms.clone(),
     }
     .into_manifest(pkg_name, version, description, authors)?;
     m.strings = manifest::load_strings(project_dir)?;
@@ -457,6 +458,9 @@ pub(super) struct ScriptMeta {
     /// Where the author publishes updates (see `manifest::UpdateSource`).
     #[serde(default)]
     updates: Option<manifest::UpdateSource>,
+    /// The clients it is written for (see `manifest::Manifest::platforms`).
+    #[serde(default)]
+    platforms: Vec<String>,
     /// The entry file (default `src/index.ts`, then `.js`).
     pub(super) entry: Option<String>,
     /// `quickjs` (default) or `starlingmonkey`.
@@ -490,6 +494,7 @@ mod tests {
             elements: manifest::DeclaredElements::default(),
             updates: None,
             theme: false,
+            platforms: Vec::new(),
         }
     }
 

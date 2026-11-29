@@ -71,6 +71,7 @@ fn publish(dir: &Path, project: &Keypair) -> Location {
         framework: None,
         launcher: None,
         builds: Vec::new(),
+        support: std::collections::BTreeMap::default(),
     })
     .unwrap();
     let path = dist.join("channel.json");
