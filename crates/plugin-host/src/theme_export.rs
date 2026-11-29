@@ -59,6 +59,7 @@ fn surface_rule(surface: &str, s: &SurfaceStyle) -> StyleRule {
             ..StyleProps::default()
         },
         fallback: StyleProps::default(),
+        transition: None,
     }
 }
 

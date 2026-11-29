@@ -2,14 +2,16 @@
 //! platform draws of them.
 //!
 //! A rule picks a surface from [`SURFACES`](super::SURFACES), optionally in
-//! a [`State`], and sets up to six properties. Each platform's host draws a
-//! property fully, approximately or not at all ([`support`]). The runtime
-//! reduces every rule to what the running platform draws ([`for_platform`])
-//! before a backend sees it, so a backend only draws what its table says.
+//! a [`State`], and sets up to six properties, and a [`Transition`] into
+//! them. Each platform's host draws a property fully, approximately or not
+//! at all ([`support`]). The runtime reduces every rule to what the running
+//! platform draws ([`for_platform`]) before a backend sees it, so a backend
+//! only draws what its table says.
 
 use serde::{Deserialize, Serialize};
 
 use super::Color;
+use super::motion::{self, Transition};
 
 /// A state of a surface a rule can apply in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -230,6 +232,9 @@ pub struct StyleRule {
     /// What the author wants instead where a property isn't drawn in full.
     #[serde(default, skip_serializing_if = "StyleProps::is_empty")]
     pub fallback: StyleProps,
+    /// How the surface changes into this rule's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 }
 
 /// A style property, by its name in a theme file.
@@ -377,13 +382,32 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
 
 /// What `platform` draws of rules in `state`.
 pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'static str) {
-    use Platform::Preview;
+    use Platform::{Desktop, Preview};
     let none = (
         Support::None,
         "Rules for a state aren't drawn; the surface keeps the client's look in it.",
     );
     match (platform, state) {
         (Some(Preview), _) => (Support::Full, ""),
+        // The client keeps an element's hovered and pressed state by its
+        // element id, and a message's time has none.
+        (Some(Desktop), State::Hover) => (
+            Support::Approximate,
+            "`:hover` isn't drawn on message.timestamp, which has no element id to keep the state by.",
+        ),
+        (Some(Desktop), State::Pressed) => (
+            Support::Approximate,
+            "`:pressed` isn't drawn on message.timestamp, which has no element id to keep the state by.",
+        ),
+        // Only the channel list says which of its rows is open.
+        (Some(Desktop), State::Selected) => (
+            Support::Approximate,
+            "`:selected` is drawn on channel.name, the open channel's name, and on no other surface.",
+        ),
+        (Some(Desktop), State::Focused) => (
+            Support::None,
+            "Rules for `:focused` aren't drawn on desktop; the surface keeps the client's look.",
+        ),
         _ => none,
     }
 }
@@ -402,7 +426,8 @@ pub fn radius_scale_support(platform: Option<Platform>) -> (Support, &'static st
 }
 
 /// The support table of `platform`: every property, then every state, then
-/// every kind of asset (`asset:background` and the rest), then
+/// each property a transition animates (`transition:background` and the
+/// rest), then every kind of asset (`asset:background` and the rest), then
 /// `radius-scale`.
 pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
     let props = Property::ALL.into_iter().map(|p| {
@@ -412,6 +437,10 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
     let states = State::ALL.into_iter().map(|s| {
         let (level, fallback) = state_support(platform, s);
         (format!("state:{}", s.as_str()), level, fallback)
+    });
+    let transitions = motion::ANIMATED.into_iter().map(|p| {
+        let (level, fallback) = motion::transition_support(platform, p);
+        (format!("transition:{}", p.as_str()), level, fallback)
     });
     let assets = super::assets::AssetKind::ALL.into_iter().map(|k| {
         let (level, fallback) = super::assets::asset_support(platform, k);
@@ -423,6 +452,7 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
     });
     props
         .chain(states)
+        .chain(transitions)
         .chain(assets)
         .chain(scale)
         .map(|(property, level, fallback)| PropertySupport {
@@ -440,7 +470,8 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
 /// rule's `fallback` properties are drawn over it, with no note for the
 /// ones they set. Otherwise an approximate property is kept for the backend
 /// to approximate, and one the platform doesn't draw is dropped. A rule for
-/// a state the platform doesn't draw is dropped.
+/// a state the platform doesn't draw is dropped, and one it approximates is
+/// kept. A transition keeps the properties the platform animates.
 pub fn for_platform(
     platform: Option<Platform>,
     rules: &[StyleRule],
@@ -461,11 +492,27 @@ pub fn for_platform(
     for r in rules {
         if let Some(st) = r.select.state {
             let (level, why) = state_support(platform, st);
-            if level != Support::Full {
-                note(why);
+            note(why);
+            if level == Support::None {
                 continue;
             }
         }
+        let transition = r.transition.as_ref().and_then(|t| {
+            let properties: Vec<Property> = t
+                .properties
+                .iter()
+                .copied()
+                .filter(|p| {
+                    let (level, why) = motion::transition_support(platform, *p);
+                    note(why);
+                    level != Support::None
+                })
+                .collect();
+            (!properties.is_empty()).then_some(Transition {
+                properties,
+                timing: t.timing,
+            })
+        });
         let mut props = r.props;
         let degraded = r
             .props
@@ -492,11 +539,12 @@ pub fn for_platform(
                 props.clear(p);
             }
         }
-        if !props.is_empty() {
+        if !props.is_empty() || transition.is_some() {
             out.push(StyleRule {
                 select: r.select.clone(),
                 props,
                 fallback: StyleProps::default(),
+                transition,
             });
         }
     }
@@ -551,17 +599,22 @@ pub fn parse_rules(
                 props(&format!("{here}.fallback"), f, false, warnings)?
             }
         };
+        let transition = obj
+            .get("transition")
+            .map(|t| motion::parse(&format!("{here}.transition"), t, warnings))
+            .transpose()?;
         out.push(StyleRule {
             select,
             props: set,
             fallback,
+            transition,
         });
     }
     Ok(out)
 }
 
 /// Properties of later format versions, skipped with a warning.
-const LATER: &[&str] = &["transition", "keyframes", "font", "text"];
+const LATER: &[&str] = &["keyframes", "font", "text"];
 
 fn props(
     at: &str,
@@ -573,7 +626,8 @@ fn props(
     for (key, v) in obj {
         let here = format!("{at}.{key}");
         match key.as_str() {
-            "select" | "fallback" if top => {}
+            "select" | "fallback" | "transition" if top => {}
+            "transition" => return Err(format!("{at} can't hold a `transition`")),
             "background" => p.background = Some(fill(&here, v)?),
             "border" => {
                 let o = v
@@ -713,12 +767,20 @@ mod tests {
         );
         let (r, w) = rules(
             r#"[{"select": "sidebar-of-doom", "hidden": true},
-                 {"select": "channel-list", "transition": {"properties": ["background"]}, "radius": 4}]"#,
+                 {"select": "channel-list", "keyframes": {"on": "press"}, "radius": 4}]"#,
         );
         let r = r.unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(w.len(), 2, "{w:?}");
-        assert!(w[1].contains("transition"));
+        assert!(w[1].contains("keyframes"));
+        assert!(
+            err(r#"[{"select": "channel-list", "transition": {"properties": ["background"]}}]"#)
+                .contains("needs `ms` or `spring`")
+        );
+        assert!(
+            err(r##"[{"select": "channel-list", "shadow": [0, 2, 8, 0, "#000000"], "fallback": {"transition": {"ms": 9}}}]"##)
+                .contains("can't hold")
+        );
         assert!(err(r#"[{"select": "channel-list", "backdrop-blur": 80}]"#).contains("between 0"));
     }
 
@@ -750,8 +812,8 @@ mod tests {
         let r = r.unwrap();
 
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
-        // States are drawn in the preview only, for now.
-        assert_eq!(desktop.len(), 2);
+        // Desktop draws hover rules, on every surface but the message's time.
+        assert_eq!(desktop.len(), 3);
         assert_eq!(notes.len(), 1, "{notes:?}");
 
         let (ios, notes) = for_platform(Some(Platform::Ios), &r);
@@ -769,9 +831,57 @@ mod tests {
     }
 
     #[test]
+    fn states_and_transitions_are_reduced_per_platform() {
+        let (r, w) = rules(
+            r##"[{"select": "message", "background": "#00000000", "transition": {"ms": 160, "easing": "ease-in-out"}},
+                 {"select": "message:hover", "background": "#8a6dff33", "radius": 8},
+                 {"select": "channel.name:selected", "color": "#ffffff"},
+                 {"select": "guild-list:focused", "opacity": 0.5},
+                 {"select": "user-area", "opacity": 0.8, "transition": {"properties": ["opacity"], "spring": "gentle"}}]"##,
+        );
+        let r = r.unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(
+            r[0].transition.as_ref().map(|t| t.timing),
+            Some(motion::Timing::Curve {
+                ms: 160,
+                easing: motion::Easing::EaseInOut
+            })
+        );
+        let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
+        // Focus rules are dropped; selected is approximate and kept, and so
+        // is the opacity transition.
+        assert_eq!(desktop.len(), 4);
+        assert!(
+            desktop
+                .iter()
+                .all(|d| d.select.state != Some(State::Focused))
+        );
+        assert_eq!(desktop[0].transition.as_ref().unwrap().properties.len(), 5);
+        // Opacity's transition, hover, selected, focus and the HTML text's
+        // colour.
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        // The phones draw no states and change at once.
+        let (android, notes) = for_platform(Some(Platform::Android), &r);
+        assert_eq!(android.len(), 2);
+        assert!(android.iter().all(|a| a.transition.is_none()));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 17);
+        assert_eq!(t.len(), 22);
+        assert!(
+            t.iter()
+                .any(|s| s.property == "transition:radius" && s.level == Support::None)
+        );
+        let desktop = support(Some(Platform::Desktop));
+        assert!(
+            desktop
+                .iter()
+                .any(|s| s.property == "state:hover" && s.level == Support::Approximate)
+        );
         let shadow = t.iter().find(|s| s.property == "shadow").unwrap();
         assert_eq!(shadow.level, Support::Approximate);
         assert!(!shadow.fallback.is_empty());

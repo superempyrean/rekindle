@@ -145,6 +145,7 @@ mod tests {
             },
             props,
             fallback: StyleProps::default(),
+            transition: None,
         }
     }
 

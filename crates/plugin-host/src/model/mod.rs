@@ -10,6 +10,7 @@ mod color;
 pub mod components;
 pub mod effects;
 mod elements;
+pub mod motion;
 mod named;
 mod raw;
 mod services;
