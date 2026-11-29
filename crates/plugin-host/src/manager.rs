@@ -1246,8 +1246,14 @@ impl Manager {
     /// The first-run page: rekindle loaded, and starting with the client
     /// at sign-in where the platform offers it.
     fn welcome(&self, el: &mut Vec<Element>) {
-        el.push(Element::Heading {
-            text: "rekindle is running".into(),
+        // No back element: the page draws no Back button, and the system
+        // back reports `back`, which closes it as Done does.
+        el.push(Element::Header {
+            back: String::new(),
+            title: "rekindle is running".into(),
+            meta: String::new(),
+            toggle: None,
+            action: None,
         });
         el.push(text(
             "rekindle loaded into Discord. Your plugins and themes are on rekindle's page in Discord's settings.",

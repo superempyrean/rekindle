@@ -911,11 +911,13 @@ impl Rekindle {
     /// (`crate::welcome`): show it, and that it drew.
     fn take_welcome(&mut self) {
         let (offer, drawn) = crate::welcome::take();
-        if let Some(login) = offer {
-            // Only an installed launcher can start the client at sign-in.
-            let launcher = rekindle_install::Install::default_root()
-                .is_ok_and(|root| rekindle_install::Install::new(root).exe().is_file());
-            if login && launcher {
+        if offer {
+            // Only an installed launcher can start the client at sign-in,
+            // and only on Windows.
+            let launcher = cfg!(windows)
+                && rekindle_install::Install::default_root()
+                    .is_ok_and(|root| rekindle_install::Install::new(root).exe().is_file());
+            if launcher {
                 self.manager.offer_start_on_login();
             }
             if self.manager.first_run() {

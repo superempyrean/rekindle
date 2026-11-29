@@ -123,16 +123,16 @@ pub struct ExtArgs {
 /// The first-run page, for a platform that can tell a first launch
 /// (`Manager::first_run`).
 pub mod welcome {
-    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    static OFFER: AtomicU8 = AtomicU8::new(0);
+    static OFFER: AtomicBool = AtomicBool::new(false);
     static DRAWN: AtomicBool = AtomicBool::new(false);
 
     /// Show the first-run page at the runtime's next tick, unless the user
-    /// closed it before. `login`: the platform can start the client with
-    /// rekindle at sign-in.
-    pub fn offer(login: bool) {
-        OFFER.store(if login { 2 } else { 1 }, Ordering::Release);
+    /// closed it before. Its start-on-login switch is there only where an
+    /// installed launcher can start the client at sign-in: on Windows.
+    pub fn offer() {
+        OFFER.store(true, Ordering::Release);
     }
 
     /// The platform drew the first-run page.
@@ -140,14 +140,13 @@ pub mod welcome {
         DRAWN.store(true, Ordering::Release);
     }
 
-    /// What was asked since the last call: an offer (with whether to
-    /// offer start at sign-in) and whether the page drew.
-    pub(crate) fn take() -> (Option<bool>, bool) {
-        let offer = match OFFER.swap(0, Ordering::AcqRel) {
-            0 => None,
-            n => Some(n == 2),
-        };
-        (offer, DRAWN.swap(false, Ordering::AcqRel))
+    /// What was asked since the last call: an offer, and whether the page
+    /// drew.
+    pub(crate) fn take() -> (bool, bool) {
+        (
+            OFFER.swap(false, Ordering::AcqRel),
+            DRAWN.swap(false, Ordering::AcqRel),
+        )
     }
 }
 

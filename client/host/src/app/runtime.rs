@@ -12,7 +12,12 @@
 //! on the client's settings screen is rendered from the Manager: a row for
 //! the plugins, one for the themes, and the developer-mode switch. Any other
 //! view of the Manager's panel is a page over the screen, which the system
-//! back closes as its back button does. The plugins' chat-bar buttons are
+//! back closes as its back button does. On the first launch after rekindle
+//! was installed, that page is the Manager's first-run page, drawn where
+//! modals go so it covers whatever screen is up, with no back button, until
+//! the user presses Done or the system back. Once its
+//! root is in the tree the client was sent, the runtime is told, and the
+//! home's config keeps the time (`welcome_drawn`). The plugins' chat-bar buttons are
 //! mounted where the wire map (`wire.json`) puts the slot, and a plugin's
 //! modal goes over the screen. The plugins' tabs go in the client's emoji
 //! picker ([`crate::picker`]), and a tab the user picks shows its plugin's
@@ -602,6 +607,9 @@ fn run(rx: &mpsc::Receiver<Request>) {
         }
     };
     let mut surfaces = Surfaces::load(home);
+    // The first-run page, which the manager shows until the user closes
+    // it once: on the first launch after rekindle was installed.
+    rekindle_extension::welcome::offer();
     match surfaces.home.installed() {
         Ok(list) => log(&format!(
             "runtime: home {} has {} installed: {:?}",
@@ -1446,14 +1454,30 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         let page = match model::shown(&surfaces.menu, &widgets, &own) {
             model::Shown::Menu(_) => None,
             model::Shown::Page(p) => {
-                let mut page = rows::page(look, &p, surfaces.block);
+                // The first-run page goes over whatever screen is up, where
+                // modals go, not only over the settings screen.
+                let welcome = driver.rekindle().showing_welcome();
+                let over_screen;
+                let page_look = if welcome {
+                    over_screen = Look {
+                        page_under: None,
+                        ..look.clone()
+                    };
+                    &over_screen
+                } else {
+                    look
+                };
+                let mut page = rows::page(page_look, &p, surfaces.block);
                 // A page of another shape goes under the other block of ids,
                 // so the old one is taken out before the new one is made.
                 if let (Some(old), Some(new)) = (&surfaces.page, page.mounts.first())
                     && !old.same_shape(new)
                 {
                     surfaces.block ^= 1;
-                    page = rows::page(look, &p, surfaces.block);
+                    page = rows::page(page_look, &p, surfaces.block);
+                }
+                if welcome && let Some(m) = page.mounts.first() {
+                    super::welcome_shown(m.root);
                 }
                 Some(page)
             }

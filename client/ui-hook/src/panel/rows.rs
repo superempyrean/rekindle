@@ -78,8 +78,13 @@ pub enum End {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub title: String,
-    /// The element the page's back button reports, with `Clicked`.
+    /// The element the page's back button reports, with `Clicked`. The
+    /// system back and Escape report it too.
     pub back: String,
+    /// Whether the page draws its back button. A page whose header names
+    /// no back element, such as the first-run page, draws none, and its
+    /// back is `back`.
+    pub back_button: bool,
     /// The rows of the Manager's panel.
     pub items: Vec<Item>,
     /// The panels of the plugin whose page it is, under the Manager's rows.
@@ -299,7 +304,11 @@ pub fn page_items(widgets: &[Widget]) -> (String, String, Vec<Item>) {
                 action,
             } if title.is_none() => {
                 title = Some(t.clone());
-                back = Some(b.clone());
+                back = Some(if b.is_empty() {
+                    "back".into()
+                } else {
+                    b.clone()
+                });
                 match toggle {
                     Some((id, _, on)) => {
                         let mut row = Row::new(
@@ -354,9 +363,14 @@ pub fn panel_items(p: &PanelItem) -> Vec<Item> {
 /// rows.
 pub fn page(widgets: &[Widget], own: &[PanelItem]) -> Page {
     let (title, back, items) = page_items(widgets);
+    let back_button = !widgets
+        .iter()
+        .find(|w| matches!(w, Widget::Header { .. } | Widget::Heading(_)))
+        .is_some_and(|w| matches!(w, Widget::Header { back, .. } if back.is_empty()));
     Page {
         title,
         back,
+        back_button,
         items,
         panels: own
             .iter()
@@ -579,5 +593,32 @@ mod tests {
         assert_eq!(title, "Turn on developer mode?");
         assert_eq!(back, "cancel");
         assert!(matches!(&items[0], Item::Text(_)));
+        assert!(page(&page_widgets, &[]).back_button);
+    }
+
+    /// The first-run page's header names no back element: no Back button,
+    /// and the system back reports `back`.
+    #[test]
+    fn a_header_with_no_back_draws_no_back_button() {
+        let welcome = vec![
+            Widget::Header {
+                back: String::new(),
+                title: "rekindle is running".into(),
+                meta: String::new(),
+                toggle: None,
+                action: None,
+            },
+            Widget::Button {
+                id: "welcome-done".into(),
+                label: "Done".into(),
+            },
+        ];
+        let p = page(&welcome, &[]);
+        assert_eq!(
+            (p.title.as_str(), p.back.as_str()),
+            ("rekindle is running", "back")
+        );
+        assert!(!p.back_button);
+        assert!(page(&list(), &[]).back_button);
     }
 }

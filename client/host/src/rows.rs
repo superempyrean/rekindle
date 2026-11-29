@@ -125,6 +125,7 @@ pub(crate) fn page(look: &Look, page: &Page, block: usize) -> Rendered {
     let Page {
         title,
         back,
+        back_button,
         items,
         panels,
     } = page;
@@ -159,30 +160,30 @@ pub(crate) fn page(look: &Look, page: &Page, block: usize) -> Rendered {
         None,
     );
 
-    let icon = b.node(
-        ElementKind::IMAGE,
-        look.page_back_icon.clone(),
-        Vec::new(),
-        None,
-    );
-    let mut back_cells = look.page_back.clone();
-    back_cells.extend([
-        Cell::new(a11y::ROLE, Value::Str(Role::Button.name().into())),
-        Cell::new(a11y::LABEL, Value::Str("Back".into())),
-        Cell::new(a11y::ID, Value::Str("rekindle.page.back".into())),
-    ]);
-    let back_button = b.node(ElementKind::VIEW, back_cells, vec![icon], Some(page_back()));
+    let mut bar = Vec::new();
+    if *back_button {
+        let icon = b.node(
+            ElementKind::IMAGE,
+            look.page_back_icon.clone(),
+            Vec::new(),
+            None,
+        );
+        let mut back_cells = look.page_back.clone();
+        back_cells.extend([
+            Cell::new(a11y::ROLE, Value::Str(Role::Button.name().into())),
+            Cell::new(a11y::LABEL, Value::Str("Back".into())),
+            Cell::new(a11y::ID, Value::Str("rekindle.page.back".into())),
+        ]);
+        bar.push(b.node(ElementKind::VIEW, back_cells, vec![icon], Some(page_back())));
+    }
+    // The system back reports the page's back whether or not it draws the
+    // button.
     b.presses.insert(
         (PAGE.into(), PAGE_BACK.into()),
         owner_press((back.clone(), UiInput::Clicked)),
     );
-    let title = b.text(&look.page_title.clone(), title);
-    let bar = b.node(
-        ElementKind::VIEW,
-        look.page_bar.clone(),
-        vec![back_button, title],
-        None,
-    );
+    bar.push(b.text(&look.page_title.clone(), title));
+    let bar = b.node(ElementKind::VIEW, look.page_bar.clone(), bar, None);
     let mut cells = look.page.clone();
     cells.push(Cell::new(a11y::ID, Value::Str("rekindle.page".into())));
     let root = b.node(ElementKind::VIEW, cells, vec![bar, scroll], None);
@@ -867,6 +868,21 @@ mod tests {
         assert_eq!(b.on_press, Some(page_back()));
         assert_eq!(
             r.presses[&(PAGE.to_string(), PAGE_BACK.to_string())],
+            ui("back", UiInput::Clicked)
+        );
+        // A page that draws no back button, as the first-run page, still
+        // goes back by the system back.
+        let mut bare = page_of(&list(), &[]);
+        bare.back_button = false;
+        let r3 = page(&look, &bare, 0);
+        assert!(
+            !r3.mounts[0]
+                .nodes
+                .iter()
+                .any(|n| cell(n, a11y::ID) == Some(&Value::Str("rekindle.page.back".into())))
+        );
+        assert_eq!(
+            r3.presses[&(PAGE.to_string(), PAGE_BACK.to_string())],
             ui("back", UiInput::Clicked)
         );
         // Plugin rows get the `open:*` icon, and nothing falls back to `*`.

@@ -71,7 +71,7 @@ mod typing;
 use crate::gateway;
 pub use crate::http::Call;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -1088,9 +1088,10 @@ fn run_typed(typed: &Typed) {
 fn flush_pending() -> usize {
     insert_queued();
     if !DIRTY.swap(false, Ordering::SeqCst) {
+        check_welcome();
         return 0;
     }
-    match with_engine(Engine::flush).flatten() {
+    let sent = match with_engine(Engine::flush).flatten() {
         Some(ops) => {
             match platform() {
                 Some(p) => {
@@ -1102,7 +1103,36 @@ fn flush_pending() -> usize {
             ops.len()
         }
         None => 0,
+    };
+    check_welcome();
+    sent
+}
+
+/// The first-run page's root node while it waits to reach the client's
+/// tree, or 0.
+static WELCOME_ROOT: AtomicU32 = AtomicU32::new(0);
+/// The first-run page reached the client's tree, and the runtime was told.
+static WELCOME_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// The runtime shows the first-run page as the page mount whose root is
+/// `root`.
+pub(crate) fn welcome_shown(root: u32) {
+    if !WELCOME_SEEN.load(Ordering::Relaxed) {
+        WELCOME_ROOT.store(root, Ordering::Relaxed);
     }
+}
+
+/// Tell the runtime the first-run page drew, once its root is in the tree
+/// the client was sent.
+fn check_welcome() {
+    let root = WELCOME_ROOT.load(Ordering::Relaxed);
+    if root == 0 || with_engine(|e| e.mirror().node(root).is_some()) != Some(true) {
+        return;
+    }
+    WELCOME_ROOT.store(0, Ordering::Relaxed);
+    WELCOME_SEEN.store(true, Ordering::Relaxed);
+    rekindle_extension::welcome::drawn();
+    log("welcome: the first-run page is in the client's tree");
 }
 
 /// The wire map in the config dir, read once: the composer, its send
