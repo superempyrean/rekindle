@@ -82,7 +82,7 @@ use crate::tokens::{self, ThemeError, TokenInfo, TokenKind};
 pub const FORMAT: u32 = 2;
 /// Top-level keys of format 2 that later versions of rekindle draw. A theme
 /// that sets one loads with a warning.
-const LATER: &[&str] = &["emoji", "requires", "platform"];
+const LATER: &[&str] = &["requires", "platform"];
 /// The quick theme's id: the CSS the user writes on rekindle's Themes page,
 /// shown over every other theme.
 pub const QUICK_ID: &str = "local.quick-theme";
@@ -170,6 +170,12 @@ pub struct Layer {
     pub icons: BTreeMap<String, String>,
     /// The client's sound names, each to an audio asset.
     pub sounds: BTreeMap<String, String>,
+    /// Unicode emoji, by [`crate::model::assets::emoji_name`], each to an
+    /// SVG asset.
+    pub emoji: BTreeMap<String, String>,
+    /// Where an emoji without a file is fetched from: an `https` URL with
+    /// `{codepoints}`.
+    pub emoji_url: Option<String>,
     /// Values for a guild, a channel or one of the client's modes, over
     /// the rest while it is shown.
     pub when: Vec<When>,
@@ -256,6 +262,11 @@ impl Layer {
             .extend(over.icons.iter().map(|(k, v)| (k.clone(), v.clone())));
         out.sounds
             .extend(over.sounds.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.emoji
+            .extend(over.emoji.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if over.emoji_url.is_some() {
+            out.emoji_url.clone_from(&over.emoji_url);
+        }
         out.when.extend(over.when.iter().cloned());
         if over.radius_scale.is_some() {
             out.radius_scale = over.radius_scale;
@@ -311,6 +322,12 @@ impl Layer {
                 .iter()
                 .filter_map(|(k, v)| Some((k.clone(), get(v)?)))
                 .collect(),
+            emoji: self
+                .emoji
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), get(v)?)))
+                .collect(),
+            emoji_url: self.emoji_url.clone(),
         }
     }
 
@@ -428,6 +445,8 @@ struct RawValues {
     #[serde(default)]
     sounds: BTreeMap<String, String>,
     #[serde(default)]
+    emoji: Option<RawEmoji>,
+    #[serde(default)]
     when: Vec<RawWhen>,
     #[serde(default)]
     radius_scale: Option<f32>,
@@ -469,6 +488,16 @@ struct RawBackground {
 
 fn one() -> f32 {
     1.0
+}
+
+/// An emoji pack: files by emoji name, and a URL for the rest.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct RawEmoji {
+    #[serde(default)]
+    files: BTreeMap<String, String>,
+    #[serde(default)]
+    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -776,6 +805,9 @@ fn collect_paths(v: &Json, out: &mut BTreeSet<String>) {
             out.extend(m.values().filter_map(Json::as_str).map(str::to_string));
         }
     }
+    if let Some(Json::Object(m)) = o.get("emoji").and_then(|e| e.get("files")) {
+        out.extend(m.values().filter_map(Json::as_str).map(str::to_string));
+    }
     for key in ["dark", "light"] {
         if let Some(sub) = o.get(key) {
             collect_paths(sub, out);
@@ -808,12 +840,13 @@ fn values(
         || raw.background.is_some()
         || !raw.icons.is_empty()
         || !raw.sounds.is_empty()
+        || raw.emoji.is_some()
         || !raw.when.is_empty()
         || raw.effects.is_some()
         || raw.window.is_some();
     if later && !v2 {
         bail!(
-            "{at}fonts, background, icons, sounds, when, effects and window: write `\"rekindle-theme\": 2` to use them"
+            "{at}fonts, background, icons, sounds, emoji, when, effects and window: write `\"rekindle-theme\": 2` to use them"
         );
     }
     let mut out = layer(
@@ -946,6 +979,29 @@ fn values(
     for (name, path) in &raw.sounds {
         out.sounds
             .insert(name.clone(), cx.asset(&format!("{at}sounds.{name}"), path)?);
+    }
+    if let Some(e) = &raw.emoji {
+        for (name, path) in &e.files {
+            let here = format!("{at}emoji.files.{name}");
+            let Some(key) = crate::model::assets::emoji_name(name) else {
+                bail!(
+                    "{here}: an emoji is named by its codepoints in hex, as `1f525` or `2764-fe0f`"
+                );
+            };
+            out.emoji.insert(key, cx.asset(&here, path)?);
+        }
+        if let Some(url) = &e.url {
+            let host = url
+                .strip_prefix("https://")
+                .and_then(|r| r.split('/').next())
+                .unwrap_or("");
+            if host.is_empty() || !url.contains("{codepoints}") {
+                bail!(
+                    "{at}emoji.url: an `https` URL with `{{codepoints}}` where the emoji's name goes, not {url:?}"
+                );
+            }
+            out.emoji_url = Some(url.clone());
+        }
     }
     for (i, w) in raw.when.iter().enumerate() {
         let here = format!("{at}when[{i}].");
@@ -1473,6 +1529,10 @@ pub fn apply(
         (AssetKind::Fonts, !want.fonts.is_empty()),
         (AssetKind::Icons, !assets.icons.is_empty()),
         (AssetKind::Sounds, !assets.sounds.is_empty()),
+        (
+            AssetKind::Emoji,
+            !assets.emoji.is_empty() || assets.emoji_url.is_some(),
+        ),
     ];
     for (kind, used) in used {
         let (level, why) = asset_support(platform, kind);
@@ -1739,11 +1799,11 @@ mod tests {
     fn format_2_adds_styles_and_reads_format_1() {
         let t = parse(&file2(
             r#", "styles": [{"select": "channel-list", "radius": 12, "opacity": 0.9}],
-                 "effects": [], "variants": [{"name": "a", "styles": [{"select": "member-list", "hidden": true}], "emoji": {}}]"#,
+                 "effects": [], "variants": [{"name": "a", "styles": [{"select": "member-list", "hidden": true}], "requires": []}]"#,
         ))
         .unwrap();
         assert_eq!(t.base.styles.len(), 1);
-        // The variant's emoji is for a later version.
+        // The variant's `requires` is for a later version.
         assert_eq!(t.warnings.len(), 1, "{:?}", t.warnings);
         assert_eq!(t.resolved(None).styles.len(), 2);
         // Format 1 has none of it.
@@ -1892,6 +1952,49 @@ mod tests {
     }
 
     #[test]
+    fn an_emoji_pack_names_its_files_by_codepoints() {
+        let svg = "PHN2Zy8+";
+        let t = parse(&file2(&format!(
+            r#", "assets": {{"emoji/fire.svg": "{svg}", "emoji/heart.svg": "{svg}"}},
+                 "emoji": {{"files": {{"U+1F525": "emoji/fire.svg", "2764-fe0f": "emoji/heart.svg"}},
+                           "url": "https://packs.example/twemoji/{{codepoints}}.svg"}}"#
+        )))
+        .unwrap();
+        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+        let assets = t.resolved(None).theme_assets();
+        let names: Vec<&str> = assets.emoji.keys().map(String::as_str).collect();
+        assert_eq!(names, ["1f525", "2764"]);
+        assert_eq!(
+            assets.emoji_url.as_deref(),
+            Some("https://packs.example/twemoji/{codepoints}.svg")
+        );
+        let bad = |extra: &str| format!("{:#}", parse(&file2(extra)).unwrap_err());
+        assert!(
+            bad(&format!(
+                r#", "assets": {{"x.svg": "{svg}"}}, "emoji": {{"files": {{"fire": "x.svg"}}}}"#
+            ))
+            .contains("codepoints")
+        );
+        assert!(
+            bad(r#", "emoji": {"url": "http://packs.example/{codepoints}.svg"}"#).contains("https")
+        );
+        assert!(
+            bad(r#", "emoji": {"url": "https://packs.example/fire.svg"}"#).contains("{codepoints}")
+        );
+        assert!(err(r#", "emoji": {}"#).contains("rekindle-theme"));
+        // A theme kept as a folder reads its pack's files from beside it.
+        let folder = with_files(
+            &file2(r#", "emoji": {"files": {"1f525": "emoji/1f525.svg"}}"#),
+            |p| (p == "emoji/1f525.svg").then(|| b"<svg/>".to_vec()),
+        )
+        .unwrap();
+        assert_eq!(
+            &*parse(&folder).unwrap().resolved(None).theme_assets().emoji["1f525"],
+            b"<svg/>"
+        );
+    }
+
+    #[test]
     fn assets_when_layers_and_folders() {
         // A 1x1 PNG's first bytes are enough: assets aren't decoded here.
         let png = "iVBORw0KGgo=";
@@ -1921,8 +2024,8 @@ mod tests {
         let no_video = format!(
             "{:#}",
             parse(&file2(&format!(
-                r##", "assets": {{"bg.png": "{png}"}},
-                     "background": {{"image": "bg.png", "video": "gone.mp4"}}"##
+                r#", "assets": {{"bg.png": "{png}"}},
+                     "background": {{"image": "bg.png", "video": "gone.mp4"}}"#
             )))
             .unwrap_err()
         );

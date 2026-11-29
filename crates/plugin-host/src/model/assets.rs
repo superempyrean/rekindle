@@ -42,7 +42,7 @@ pub struct BackgroundImage {
     pub image: Option<Asset>,
     /// Its name in the theme, for logs.
     pub name: String,
-    /// A video drawn in place of the image, looped: MP4 (H.264) or WebM.
+    /// A video drawn in place of the image, looped: MP4 (H.264) or `WebM`.
     /// A backend that can't play it draws the image.
     #[serde(skip)]
     pub video: Option<Asset>,
@@ -75,8 +75,8 @@ impl std::fmt::Debug for BackgroundImage {
     }
 }
 
-/// A theme's files, by the client's own names: an icon's (`Settings`) or a
-/// sound's (`message1`).
+/// A theme's files, by the client's own names: an icon's (`Settings`), a
+/// sound's (`message1`) or an emoji's (`1f525`).
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeAssets {
     pub background: Option<BackgroundImage>,
@@ -86,12 +86,62 @@ pub struct ThemeAssets {
     /// Audio bytes (MP3, OGG or WAV) per sound name.
     #[serde(skip)]
     pub sounds: BTreeMap<String, Asset>,
+    /// SVG bytes per Unicode emoji, by its name as [`emoji_name`] gives it.
+    #[serde(skip)]
+    pub emoji: BTreeMap<String, Asset>,
+    /// Where the emoji the theme has no file for are fetched from: an
+    /// `https` URL with `{codepoints}` where the emoji's name goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji_url: Option<String>,
 }
 
 impl ThemeAssets {
     pub fn is_empty(&self) -> bool {
-        self.background.is_none() && self.icons.is_empty() && self.sounds.is_empty()
+        self.background.is_none()
+            && self.icons.is_empty()
+            && self.sounds.is_empty()
+            && self.emoji.is_empty()
+            && self.emoji_url.is_none()
     }
+}
+
+/// A Unicode emoji's name as the clients ask for its image: its
+/// codepoints in lowercase hex, `-` between them, without `fe0f` unless
+/// the sequence joins with `200d` (twemoji's names: `2764` for a red
+/// heart, `1f468-200d-1f4bb` for a technologist). Takes the same with
+/// `U+` prefixes, upper case, spaces or `_` between, or `fe0f` kept.
+/// `None` for anything that isn't a sequence of codepoints.
+pub fn emoji_name(name: &str) -> Option<String> {
+    let parts: Vec<String> = name
+        .split(['-', '_', ' '])
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            p.trim_start_matches("U+")
+                .trim_start_matches("u+")
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let valid = |p: &String| {
+        (1..=6).contains(&p.len())
+            && u32::from_str_radix(p, 16)
+                .ok()
+                .and_then(char::from_u32)
+                .is_some()
+    };
+    if parts.is_empty() || parts.len() > 16 || !parts.iter().all(valid) {
+        return None;
+    }
+    let parts: Vec<String> = parts
+        .into_iter()
+        .map(|p| format!("{:x}", u32::from_str_radix(&p, 16).unwrap_or(0)))
+        .collect();
+    let joined = parts.iter().any(|p| p == "200d");
+    let kept: Vec<&str> = parts
+        .iter()
+        .map(String::as_str)
+        .filter(|p| joined || *p != "fe0f")
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("-"))
 }
 
 impl std::fmt::Debug for ThemeAssets {
@@ -100,6 +150,8 @@ impl std::fmt::Debug for ThemeAssets {
             .field("background", &self.background)
             .field("icons", &self.icons.keys().collect::<Vec<_>>())
             .field("sounds", &self.sounds.keys().collect::<Vec<_>>())
+            .field("emoji", &self.emoji.len())
+            .field("emoji_url", &self.emoji_url)
             .finish()
     }
 }
@@ -112,14 +164,16 @@ pub enum AssetKind {
     Fonts,
     Icons,
     Sounds,
+    Emoji,
 }
 
 impl AssetKind {
-    pub const ALL: [AssetKind; 4] = [
+    pub const ALL: [AssetKind; 5] = [
         AssetKind::Background,
         AssetKind::Fonts,
         AssetKind::Icons,
         AssetKind::Sounds,
+        AssetKind::Emoji,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -128,6 +182,7 @@ impl AssetKind {
             AssetKind::Fonts => "fonts",
             AssetKind::Icons => "icons",
             AssetKind::Sounds => "sounds",
+            AssetKind::Emoji => "emoji",
         }
     }
 }
@@ -135,8 +190,15 @@ impl AssetKind {
 /// What `platform` draws of a theme's assets of `kind`.
 pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &'static str) {
     match (platform, kind) {
-        (Some(Platform::Preview), _)
-        | (Some(Platform::Desktop), _)
+        (Some(Platform::Desktop), AssetKind::Emoji) => (
+            Support::Approximate,
+            "The pack's files are drawn; an emoji it has no file for keeps the client's, since its URL isn't fetched yet.",
+        ),
+        (_, AssetKind::Emoji) => (
+            Support::None,
+            "The theme's emoji aren't drawn on this device yet.",
+        ),
+        (Some(Platform::Preview | Platform::Desktop), _)
         | (Some(Platform::Android | Platform::Ios), AssetKind::Icons)
         | (Some(Platform::Ios), AssetKind::Fonts) => (Support::Full, ""),
         (Some(Platform::Android | Platform::Ios), AssetKind::Background) => (
@@ -159,5 +221,35 @@ pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &
             Support::None,
             "The theme's sounds aren't played on this device yet.",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_emoji_is_named_as_the_clients_ask_for_it() {
+        assert_eq!(emoji_name("1f525").as_deref(), Some("1f525"));
+        assert_eq!(emoji_name("U+1F525").as_deref(), Some("1f525"));
+        // A lone variation selector goes; one in a joined sequence stays.
+        assert_eq!(emoji_name("2764-fe0f").as_deref(), Some("2764"));
+        assert_eq!(
+            emoji_name("1F3F3_FE0F_200D_1F308").as_deref(),
+            Some("1f3f3-fe0f-200d-1f308")
+        );
+        assert_eq!(emoji_name("0023 20e3").as_deref(), Some("23-20e3"));
+        for bad in ["", "fire", "1f525.svg", "110000", "d800", "fe0f"] {
+            assert_eq!(emoji_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn emoji_are_drawn_on_desktop_from_the_packs_files() {
+        let (level, why) = asset_support(Some(Platform::Desktop), AssetKind::Emoji);
+        assert_eq!(level, Support::Approximate);
+        assert!(why.contains("URL"));
+        let (level, _) = asset_support(Some(Platform::Android), AssetKind::Emoji);
+        assert_eq!(level, Support::None);
     }
 }
