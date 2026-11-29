@@ -4,11 +4,19 @@
 //! Keyed decorations (pushed from `presence` events) plus a setting from the
 //! manifest's schema that picks where they appear.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rekindle_sdk::decorations::{self, Decoration, MEMBER_LIST_TRAILING, NAME_BADGE};
 use rekindle_sdk::prelude::*;
 use rekindle_sdk::users::{ClientStatus, Presence};
 
-struct PlatformIndicators;
+struct PlatformIndicators {
+    /// Where the badges go, from the setting.
+    kinds: Vec<&'static str>,
+    /// The statuses each user's badge was last set from, so a presence
+    /// that changes nothing sets nothing.
+    shown: BTreeMap<u64, Shown>,
+}
 
 /// "online" -> green, "idle" -> amber, "dnd" -> red.
 fn status_color(s: &str) -> Color {
@@ -69,26 +77,43 @@ fn kinds() -> Vec<&'static str> {
     }
 }
 
-fn apply(p: &Presence) {
-    let d = decoration(&p.client_status);
-    for k in kinds() {
-        if let Err(e) = decorations::set(k, p.user, d.clone()) {
-            debug!("couldn't decorate user {} in {k}: {e:?}", p.user);
-        }
-    }
+/// The statuses a badge is made from: desktop, mobile and web.
+type Shown = [String; 3];
+
+fn shown(cs: &ClientStatus) -> Shown {
+    [cs.desktop.clone(), cs.mobile.clone(), cs.web.clone()]
 }
 
-fn refresh_all() {
-    decorations::clear(NAME_BADGE);
-    decorations::clear(MEMBER_LIST_TRAILING);
-    // Everyone the client has loaded in any guild.
-    let mut seen = std::collections::BTreeSet::new();
-    for g in state::guild_ids() {
-        for m in users::loaded_members(g, 1000).0 {
-            if seen.insert(m.user)
-                && let Some(p) = users::presence(m.user, None)
-            {
-                apply(&p);
+impl PlatformIndicators {
+    /// Badge `p`'s user, unless the badge already shows these statuses.
+    fn apply(&mut self, p: &Presence) {
+        let now = shown(&p.client_status);
+        if self.shown.get(&p.user) == Some(&now) {
+            return;
+        }
+        let d = decoration(&p.client_status);
+        for k in &self.kinds {
+            if let Err(e) = decorations::set(k, p.user, d.clone()) {
+                debug!("couldn't decorate user {} in {k}: {e:?}", p.user);
+            }
+        }
+        self.shown.insert(p.user, now);
+    }
+
+    fn refresh_all(&mut self) {
+        self.kinds = kinds();
+        self.shown.clear();
+        decorations::clear(NAME_BADGE);
+        decorations::clear(MEMBER_LIST_TRAILING);
+        // Everyone the client has loaded in any guild.
+        let mut seen = BTreeSet::new();
+        for g in state::guild_ids() {
+            for m in users::loaded_members(g, 1000).0 {
+                if seen.insert(m.user)
+                    && let Some(p) = users::presence(m.user, None)
+                {
+                    self.apply(&p);
+                }
             }
         }
     }
@@ -97,19 +122,31 @@ fn refresh_all() {
 impl Plugin for PlatformIndicators {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         events::subscribe(&[EventKind::Presence]);
-        refresh_all();
-        Ok(PlatformIndicators)
+        let mut me = PlatformIndicators {
+            kinds: Vec::new(),
+            shown: BTreeMap::new(),
+        };
+        me.refresh_all();
+        Ok(me)
     }
 
-    fn on_event(&mut self, event: Event) {
-        if let Event::Presence(p) = event {
-            apply(&p);
+    /// A reconnect replays a user's presences in one batch: the last one
+    /// is the one that counts.
+    fn on_events(&mut self, events: Vec<Event>) {
+        let mut last = BTreeMap::new();
+        for e in events {
+            if let Event::Presence(p) = e {
+                last.insert(p.user, p);
+            }
+        }
+        for p in last.values() {
+            self.apply(p);
         }
     }
 
     fn on_settings_changed(&mut self, key: &str) {
         if key == "where" {
-            refresh_all();
+            self.refresh_all();
         }
     }
 }

@@ -1,4 +1,4 @@
-use rekindle_plugin_host::api::{ClientStatus, Presence};
+use rekindle_plugin_host::api::{ClientStatus, Event, Presence};
 use rekindle_plugin_host::backend::fixtures::{ALICE, BOT, CAROL};
 use rekindle_plugin_host::model::Icon;
 use rekindle_plugin_host::settings::SettingValue;
@@ -55,6 +55,35 @@ fn follows_presence_updates() {
         h.decoration("user.name-badge", CAROL).is_none(),
         "offline everywhere"
     );
+}
+
+/// A reconnect replays presences in one batch, several of each user.
+#[test]
+fn a_burst_of_presences_badges_everyone() {
+    let mut h = Harness::for_crate(PLUGIN).unwrap();
+    let users = 9_000_000u64..9_000_100;
+    let rounds = ["online", "idle", "dnd", "", "online"];
+    let burst = (0..500)
+        .map(|i| {
+            let u = users.start + i % 100;
+            let mobile = rounds[(i / 100) as usize % rounds.len()];
+            Event::Presence(presence(u, "", mobile, ""))
+        })
+        .chain(
+            users
+                .clone()
+                .map(|u| Event::Presence(presence(u, "online", "", ""))),
+        )
+        .collect();
+    h.events(burst);
+    h.assert_active();
+    for u in users {
+        assert_eq!(
+            h.decoration("user.name-badge", u).map(|d| d.icon),
+            Some(Some(Icon::Screen)),
+            "{u}"
+        );
+    }
 }
 
 #[test]
