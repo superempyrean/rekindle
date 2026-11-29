@@ -23,6 +23,12 @@ pub struct Surface {
     pub path: String,
     /// Whether its parent is a `Div` that can take it out of the layout.
     pub removable: bool,
+    /// For a surface with one element selected at a time, such as a
+    /// channel's name: the prefix of the id whose bracketed part names it.
+    /// An element is selected while the bracketed part of its own id is
+    /// that of the latest id laid out with the prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_by: Option<String>,
 }
 
 /// The surface names in the table, whether the build has them or not.
@@ -103,6 +109,11 @@ const PLACES: &[(&str, &str)] = &[
     ("chat", "app-body > chat-pane"),
 ];
 
+/// The surfaces the client selects one of, and the prefix of the id that
+/// names the selected one: a channel's name is selected while its channel
+/// is the one the chat shows, `chat-rows[<channel>]`.
+const SELECTED: &[(&str, &str)] = &[("channel.name", "chat-rows[")];
+
 /// The surfaces whose ids are all in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<Vec<Surface>> {
     Ok(TABLE
@@ -112,6 +123,10 @@ pub fn resolve(image: &Image<'_>) -> Result<Vec<Surface>> {
             name: (*name).to_string(),
             path: (*path).to_string(),
             removable: *removable,
+            selected_by: SELECTED
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, prefix)| (*prefix).to_string()),
         })
         .collect())
 }
@@ -126,6 +141,7 @@ pub fn resolve_places(image: &Image<'_>) -> Vec<Surface> {
             name: (*name).to_string(),
             path: (*path).to_string(),
             removable: false,
+            selected_by: None,
         })
         .collect()
 }
@@ -185,6 +201,9 @@ mod tests {
         for (name, path, _) in TABLE {
             assert!(SURFACES.contains(name), "{name}");
             assert!(!path.contains("root"), "{path}");
+        }
+        for (name, _) in SELECTED {
+            assert!(TABLE.iter().any(|(n, _, _)| n == name), "{name}");
         }
     }
 
