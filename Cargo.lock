@@ -2884,6 +2884,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "rekindle-plugin-host",
  "rekindle-wire",

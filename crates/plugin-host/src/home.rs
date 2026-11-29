@@ -17,6 +17,8 @@
 //! storage/<id>.settings.json   plugin settings
 //! themes/quick.theme.css       the quick theme, the user's own (`theme::QUICK_ID`)
 //! themes/*.theme.{json,css}    theme files loaded as they are, reloaded when they change
+//! push/*.wasm, push/*.theme.json  a developer's build to install and reload now (`push_dir`)
+//! push/*.result                what came of one, for the tool that pushed it
 //! ```
 //!
 //! The trust model (owner decisions 2026-11-07 and 2026-11-14) has three
@@ -429,6 +431,14 @@ impl Home {
     /// loaded as they are while developer mode is on.
     pub fn themes_dir(&self) -> PathBuf {
         self.root.join("themes")
+    }
+
+    /// Where a developer's build goes to be installed and reloaded in the
+    /// running client at once, its storage kept: `rekindle dev --client`
+    /// on desktop, or a copy over adb or SSH on a phone. The client
+    /// replaces each file with `<file>.result`, which says what came of it.
+    pub fn push_dir(&self) -> PathBuf {
+        self.root.join("push")
     }
 
     /// The quick theme's file, written from rekindle's Themes page.

@@ -103,6 +103,8 @@ pub struct Rekindle {
     theme_files: std::collections::BTreeMap<PathBuf, (std::time::SystemTime, Option<String>)>,
     /// When the folder was last read.
     themes_read: Option<std::time::Instant>,
+    /// When the home's `push` folder was last read.
+    push_read: Option<std::time::Instant>,
     /// The network an import fetches a theme's stylesheets over.
     import_net: Arc<dyn NetClient>,
     /// An import running off the UI thread: the CSS and what it imports.
@@ -217,6 +219,7 @@ impl Rekindle {
             settings_shown: None,
             theme_files: std::collections::BTreeMap::new(),
             themes_read: None,
+            push_read: None,
             import_net,
             import: None,
             link_net,
@@ -380,6 +383,7 @@ impl Rekindle {
         self.runtime.follow_client_mode();
         if self.waiting.is_none() {
             self.watch_themes();
+            self.take_pushed();
         }
         self.take_pick();
         self.take_download();
@@ -845,6 +849,60 @@ impl Rekindle {
                 self.manager.set_notice(format!("{id} didn't start: {why}"));
             }
         }
+    }
+
+    /// Install and reload each build a developer put in the home's `push`
+    /// folder (`Home::push_dir`), and write what came of it beside it as
+    /// `<file>.result`: `ok <id> <version>`, or `error <why>`.
+    fn take_pushed(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+        if self.push_read.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.push_read = Some(std::time::Instant::now());
+        let Ok(entries) = std::fs::read_dir(self.manager.home().push_dir()) else {
+            return;
+        };
+        let files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                name.ends_with(".wasm") || theme::is_theme_file(&name)
+            })
+            .collect();
+        for path in files {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let _ = std::fs::remove_file(&path);
+            let line = match self.push(&bytes) {
+                Ok((id, version)) => {
+                    self.host_log(&id, LogLevel::Info, &format!("pushed {version}: reloaded"));
+                    format!("ok {id} {version}")
+                }
+                Err(e) => format!("error {e:#}"),
+            };
+            let mut result = path.into_os_string();
+            result.push(".result");
+            let _ = std::fs::write(result, line);
+        }
+    }
+
+    /// Install a pushed build over the installed plugin of its id, turn it
+    /// on and reload it. It installs as any file without a signature does:
+    /// a third-party one needs developer mode.
+    fn push(&mut self, bytes: &[u8]) -> Result<(String, String)> {
+        let m = rekindle_plugin_host::manifest::extract(bytes)?
+            .context("that file isn't a rekindle plugin or theme")?;
+        let home = self.manager.home().clone();
+        home.install(bytes, None)?;
+        home.set_enabled(&m.id, true)?;
+        let r = manager::sync(&home, &mut self.runtime, &m.id, true);
+        self.synced(&m.id, &r);
+        r?;
+        self.show_manager();
+        Ok((m.id, m.version))
     }
 
     /// Download a plugin or theme from a link on a thread of its own,

@@ -17,6 +17,7 @@ use rekindle_plugin_host::home::InstallState;
 use rekindle_plugin_host::runtime::StorageLocation;
 
 mod api;
+mod client;
 mod server;
 mod session;
 mod term;
@@ -44,6 +45,11 @@ pub(crate) enum Commands {
         /// Open the preview in your browser.
         #[arg(long)]
         open: bool,
+        /// Push each build into the running desktop client with this
+        /// process id instead of the preview: it replaces the installed
+        /// plugin and reloads it, keeping its storage.
+        #[arg(long, value_name = "PID")]
+        client: Option<u32>,
     },
     /// Build a plugin, run it in the simulated client, and run the project's tests against it.
     Test {
@@ -82,10 +88,17 @@ pub(crate) fn run(c: Commands) -> Result<()> {
     match c {
         Commands::Dev {
             path,
+            debug,
+            client: Some(pid),
+            ..
+        } => client::run(path, pid, debug),
+        Commands::Dev {
+            path,
             port,
             debug,
             fresh,
             open,
+            client: None,
         } => dev(path, port, debug, fresh, open),
         Commands::Test { path, debug, args } => test(path, debug, &args),
         Commands::TestServer { path, debug } => test_server(path, debug),
