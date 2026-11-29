@@ -14,12 +14,13 @@
 use std::collections::BTreeMap;
 
 use rekindle_plugin_host::model::effects::Effect;
+use rekindle_plugin_host::model::motion::{Easing, Timing, Transition};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use rekindle_plugin_host::model::style::Platform;
 use rekindle_plugin_host::model::style::{Fill, State, StyleRule};
 use rekindle_plugin_host::model::{Color, SurfaceStyle};
 use rekindle_wire_inject::style::{self, Shadow, Style};
-use rekindle_wire_inject::{RowRule, Selector};
+use rekindle_wire_inject::{Ease, RowRule, Selector};
 
 /// This platform, for the runtime's support table.
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -53,6 +54,45 @@ fn of_surface(s: &SurfaceStyle) -> Style {
         hidden: s.hidden,
         ..Style::default()
     }
+}
+
+/// A rule's transition as the guest's motion engine runs it, when it eases
+/// what a press changes on a phone: the fill, the border or the opacity.
+fn ease(t: &Transition) -> Option<Ease> {
+    use rekindle_plugin_host::model::style::Property::{Background, Border, Opacity};
+    if !t
+        .properties
+        .iter()
+        .any(|p| matches!(p, Background | Border | Opacity))
+    {
+        return None;
+    }
+    Some(match t.timing {
+        Timing::Curve { ms, easing } => {
+            let (easing, bezier) = match easing {
+                Easing::Linear => (0, [0.0; 4]),
+                Easing::EaseInOut => (1, [0.0; 4]),
+                Easing::EaseIn => (2, [0.0; 4]),
+                Easing::EaseOut => (3, [0.0; 4]),
+                Easing::EaseOutCubic => (4, [0.0; 4]),
+                Easing::Bezier(b) => (5, b),
+            };
+            Ease::Curve {
+                ms: ms as f32,
+                easing,
+                bezier,
+            }
+        }
+        Timing::Spring {
+            stiffness,
+            damping,
+            mass,
+        } => Ease::Spring {
+            mass,
+            stiffness,
+            damping,
+        },
+    })
 }
 
 /// The phones blur behind a sheet only, so a rule's `backdrop-blur` makes
@@ -129,12 +169,17 @@ pub(crate) fn rows(
             of_surface(s),
         );
     }
+    // How each surface moves into each state, the last rule's.
+    let mut eases: BTreeMap<(&str, Option<State>), Ease> = BTreeMap::new();
     for r in rules.iter().flat_map(|(_, r)| r) {
         let (style, blur) = by_surface
             .entry((&r.select.surface, r.select.state))
             .or_default();
         merge(style, of_rule(r));
         *blur = r.props.backdrop_blur.or(*blur);
+        if let Some(e) = r.transition.as_ref().and_then(ease) {
+            eases.insert((&r.select.surface, r.select.state), e);
+        }
     }
     let mut out = Vec::new();
     let mut states = Vec::new();
@@ -155,7 +200,15 @@ pub(crate) fn rows(
             Some(State::Selected) => style::State::Selected,
             Some(State::Hover | State::Focused) => continue,
         };
-        states.extend(style::state_rules(select.clone(), state, &s));
+        // A press moves in as the pressed rule's transition says, and back
+        // as the surface's own does; each stands in for the other.
+        let pressed = eases.get(&(name, Some(State::Pressed))).copied();
+        let rest = eases.get(&(name, None)).copied();
+        let motion = style::Motion {
+            press: pressed.or(rest),
+            release: rest.or(pressed),
+        };
+        states.extend(style::state_rules(select.clone(), state, &s, motion));
     }
     out.extend(states);
     out
@@ -464,9 +517,61 @@ pub(crate) struct Drawn {
     pub(crate) rows: Vec<RowRule>,
 }
 
+/// The names the guest gives an emoji's image (`emoji://<name>`) for a
+/// pack's `name`: the guest keeps `fe0f` where the pack's names leave it
+/// out (`2764-fe0f` for `2764`, `0023-fe0f-20e3` for `23-20e3`).
+fn emoji_names(name: &str) -> Vec<String> {
+    let parts: Vec<&str> = name.split('-').collect();
+    let mut firsts = vec![parts[0].to_string()];
+    if parts[0].len() < 4 {
+        firsts.push(format!("{:0>4}", parts[0]));
+    }
+    let mut out = Vec::new();
+    for first in firsts {
+        let rest = parts[1..].join("-");
+        let with = |mid: &str| {
+            [first.as_str(), mid, rest.as_str()]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
+        out.push(with(""));
+        if !parts.contains(&"200d") {
+            out.push(format!("{}-fe0f", with("")));
+            if parts.len() > 1 {
+                out.push(with("fe0f"));
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// The rule that draws the packs' emoji (name to file) in place of the
+/// guest's own, on every image whose `uri` is `emoji://`.
+fn emoji_rule(emoji: &BTreeMap<String, String>) -> RowRule {
+    let uri = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
+    let to = emoji
+        .iter()
+        .flat_map(|(name, file)| {
+            emoji_names(name)
+                .into_iter()
+                .map(move |n| (format!("emoji://{n}"), file.clone()))
+        })
+        .collect();
+    RowRule {
+        select: Selector::Prefix {
+            prop: uri,
+            prefix: "emoji://".into(),
+        },
+        action: rekindle_wire_inject::RowAction::Map { prop: uri, to },
+    }
+}
+
 /// The themes' files (`assets`, as the Driver holds them) as mounts and
 /// rules on the nodes `map` finds, and the sound pack written under `dir`.
-/// A later theme's background, icon or sound wins.
+/// A later theme's background, icon, sound or emoji wins.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn assets(
     assets: &[(String, rekindle_plugin_host::model::assets::ThemeAssets)],
@@ -484,6 +589,7 @@ pub(crate) fn assets(
                 .filter_map(|b| b.image.as_ref())
                 .chain(a.icons.values())
                 .chain(a.sounds.values())
+                .chain(a.emoji.values())
                 .map(|f| (f.as_ptr() as usize, f.len()))
         })
         .collect();
@@ -495,8 +601,10 @@ pub(crate) fn assets(
     drawn.rows.clear();
     let mut icons = BTreeMap::new();
     let mut sounds = BTreeMap::new();
+    let mut emoji = BTreeMap::new();
     let mut shown = None;
     for (plugin, a) in assets {
+        emoji.extend(a.emoji.iter().map(|(k, v)| (k.clone(), data_uri(v))));
         if a.background.as_ref().is_some_and(|b| b.image.is_some()) {
             shown = a.background.clone();
         }
@@ -519,6 +627,9 @@ pub(crate) fn assets(
     set_sounds(sounds);
     for (name, svg) in &icons {
         drawn.rows.push(icon_rule(name, &data_uri(svg)));
+    }
+    if !emoji.is_empty() {
+        drawn.rows.push(emoji_rule(&emoji));
     }
     if let Some(b) = shown {
         let place = match b.under {
@@ -572,6 +683,22 @@ mod asset_tests {
         .unwrap();
         assert_eq!(vignette.colors, [0x008a_6dff, 0x808a_6dff]);
         assert!(overlay_of(&Effect::Grain { amount: 0.1 }).is_none());
+    }
+
+    #[test]
+    fn a_packs_emoji_takes_the_names_the_guest_gives_it() {
+        assert_eq!(emoji_names("1f525"), ["1f525", "1f525-fe0f"]);
+        assert_eq!(emoji_names("2764"), ["2764", "2764-fe0f"]);
+        assert!(emoji_names("23-20e3").contains(&"0023-fe0f-20e3".to_string()));
+        assert_eq!(emoji_names("1f636-200d-1f32b"), ["1f636-200d-1f32b"]);
+        let rule = emoji_rule(&[("2764".to_string(), "data:x".to_string())].into());
+        let rekindle_wire_inject::RowAction::Map { to, .. } = rule.action else {
+            panic!("a map")
+        };
+        assert_eq!(
+            to.get("emoji://2764-fe0f").map(String::as_str),
+            Some("data:x")
+        );
     }
 
     #[test]
