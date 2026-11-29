@@ -1647,11 +1647,6 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
     rows.extend(media_rules(driver, surfaces));
     rows.extend(drawn.rows);
     rows.extend(named.rows);
-    rows.extend(crate::styles::rows(
-        &driver.surface_styles(),
-        &driver.style_rules(),
-        &surfaces.named,
-    ));
     crate::styles::assets(
         &driver.theme_assets(),
         &surfaces.named,
@@ -1661,6 +1656,19 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
             super::sounds::set_pack(pack);
         },
     );
+    let style_rules = driver.style_rules();
+    let (glass, glassed) = super::glass::mounts(
+        &crate::styles::blurs(&style_rules),
+        &surfaces.named,
+        surfaces.assets.picture.as_ref(),
+    );
+    mounts.extend(glass);
+    rows.extend(crate::styles::rows(
+        &driver.surface_styles(),
+        &style_rules,
+        &surfaces.named,
+        &glassed,
+    ));
     rows.extend(surfaces.assets.rows.iter().cloned());
     // The client's mode for the themes' `dark` and `light` values and
     // `when` layers: the palette the guest named last.

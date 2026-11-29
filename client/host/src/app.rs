@@ -61,6 +61,7 @@
 mod database;
 mod db_resolve;
 pub(crate) mod fonts;
+pub(crate) mod glass;
 mod menus;
 mod player;
 mod runtime;
@@ -358,6 +359,7 @@ pub fn woken() {
 /// Read a test run's files: a press, and gateway dispatches. The platform
 /// calls it every second.
 pub fn poll() {
+    glass::poll();
     poll_test_press();
     poll_test_gateway();
     poll_tree_dump();

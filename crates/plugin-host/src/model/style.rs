@@ -447,11 +447,20 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
         return (Support::None, "This client draws no style rules.");
     };
     match (platform, property) {
-        // The phones draw `backdropBlur` only for sheets and overlays; on
-        // another surface the blur becomes a denser translucent fill.
-        (Android | Ios, BackdropBlur) => (
+        // The guest's own `backdropBlur` is for sheets and overlays, and
+        // Android blurs a view's own content only. Its host blurs a copy of
+        // the theme's picture in a layer at the back of the surface, where
+        // a theme puts one under the app, from Android 12 on; elsewhere the
+        // blur becomes a denser translucent fill.
+        (Android, BackdropBlur) => (
             Approximate,
-            "Backdrop blur is drawn as a denser translucent fill on this device.",
+            "On Android 12 and later the theme's background picture is blurred under the surface, without the client's own fills between them. Without a picture, or before Android 12, the blur is a denser translucent fill.",
+        ),
+        // iOS blurs what is behind the surface with one of UIKit's
+        // materials.
+        (Ios, BackdropBlur) => (
+            Approximate,
+            "The blur is the nearest of the system's materials to its radius, which tints it lightly.",
         ),
         // The desktop blurs what the client drew under the surface, from a
         // copy it takes in the middle of the client's draw. The copy finds
@@ -1030,7 +1039,8 @@ mod tests {
         assert_eq!(r[0].props.backdrop_blur, Some(18.0));
         assert_eq!(r[0].props.properties(), [Property::BackdropBlur]);
         // Desktop blurs what the client drew under it, but not under a
-        // gradient fill; the phones approximate it with a denser fill.
+        // gradient fill; Android blurs the theme's picture, and iOS with
+        // the system's materials.
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
         assert_eq!(desktop[0].props.backdrop_blur, Some(18.0));
         assert_eq!(notes.len(), 1, "{notes:?}");
@@ -1039,6 +1049,10 @@ mod tests {
         // Approximate properties are kept for the backend; a note explains.
         assert_eq!(android[0].props.backdrop_blur, Some(18.0));
         assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("Android 12"), "{notes:?}");
+        let (ios, notes) = for_platform(Some(Platform::Ios), &r);
+        assert_eq!(ios[0].props.backdrop_blur, Some(18.0));
+        assert!(notes[0].contains("materials"), "{notes:?}");
     }
 
     #[test]

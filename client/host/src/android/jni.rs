@@ -185,6 +185,34 @@ impl Env {
         (!v.is_null()).then_some(v)
     }
 
+    /// A `float` field's value; `None` when the class has no such field.
+    pub(crate) fn field_float(&self, o: Obj, class: Obj, name: &CStr) -> Option<f32> {
+        let id: unsafe extern "C" fn(Table, Obj, *const c_char, *const c_char) -> Obj =
+            unsafe { self.f(94) };
+        let f = unsafe { id(self.0, class, name.as_ptr(), c"F".as_ptr()) };
+        if self.threw() || f.is_null() {
+            return None;
+        }
+        let get: unsafe extern "C" fn(Table, Obj, Obj) -> f32 = unsafe { self.f(102) };
+        Some(unsafe { get(self.0, o, f) })
+    }
+
+    /// A new `int[]` of `n` zeros.
+    pub(crate) fn int_array(&self, n: i32) -> Option<Obj> {
+        let new: unsafe extern "C" fn(Table, i32) -> Obj = unsafe { self.f(179) };
+        let a = unsafe { new(self.0, n) };
+        (!self.threw() && !a.is_null()).then_some(a)
+    }
+
+    /// The first `N` elements of an `int[]`.
+    pub(crate) fn ints<const N: usize>(&self, array: Obj) -> [i32; N] {
+        let mut out = [0i32; N];
+        let get: unsafe extern "C" fn(Table, Obj, i32, i32, *mut i32) = unsafe { self.f(203) };
+        unsafe { get(self.0, array, 0, N as i32, out.as_mut_ptr()) };
+        self.threw();
+        out
+    }
+
     /// A static `int` field's value.
     pub(crate) fn static_int(&self, class: Obj, name: &CStr) -> Option<i32> {
         let id: unsafe extern "C" fn(Table, Obj, *const c_char, *const c_char) -> Obj =

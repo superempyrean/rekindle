@@ -106,9 +106,9 @@ fn ease(t: &Transition) -> Option<Ease> {
     })
 }
 
-/// The phones blur behind a sheet only, so a rule's `backdrop-blur` makes
-/// its translucent fill denser instead: half of what shows through is
-/// covered at a blur of 20 or more, less below.
+/// Where a phone can't blur behind a surface (`crate::app::glass`), a
+/// rule's `backdrop-blur` makes its translucent fill denser instead: half of
+/// what shows through is covered at a blur of 20 or more, less below.
 fn denser(f: style::Fill, blur: Option<f32>) -> style::Fill {
     let Some(b) = blur.filter(|b| *b > 0.0) else {
         return f;
@@ -166,16 +166,42 @@ fn merge(base: &mut Style, over: Style) {
 /// A style and the blur its rules ask for behind the surface.
 type Blurred = (Style, Option<f32>);
 
+/// The blur each surface's rules ask for behind it, the last rule's, by
+/// name.
+pub(crate) fn blurs(rules: &[(String, Vec<StyleRule>)]) -> Vec<(String, f32)> {
+    let mut out: BTreeMap<&str, f32> = BTreeMap::new();
+    for r in rules.iter().flat_map(|(_, r)| r) {
+        if r.select.state.is_none()
+            && let Some(b) = r.props.backdrop_blur
+        {
+            out.insert(&r.select.surface, b);
+        }
+    }
+    out.into_iter()
+        .filter(|(_, b)| *b > 0.0)
+        .map(|(n, b)| (n.to_string(), b))
+        .collect()
+}
+
 /// The row rules for the plugins' surface styles (`surfaces`, the style
 /// that applies per surface) and style rules (`rules`, each plugin's in the
 /// order they were set), on the nodes `map` finds. The format-2 rules go
 /// over the format-1 styles, and a later rule for a surface over an
-/// earlier one.
+/// earlier one. A surface in `glassed` is blurred behind for real, and
+/// keeps its fill.
 pub(crate) fn rows(
     surfaces: &[(String, SurfaceStyle)],
     rules: &[(String, Vec<StyleRule>)],
     map: &BTreeMap<String, Selector>,
+    glassed: &std::collections::BTreeSet<String>,
 ) -> Vec<RowRule> {
+    let fill = |name: &str, f: style::Fill, blur: Option<f32>| {
+        if glassed.contains(name) {
+            f
+        } else {
+            denser(f, blur)
+        }
+    };
     // Each surface's style, and the blur its rules ask for behind it.
     let mut by_surface: BTreeMap<(&str, Option<State>), Blurred> = BTreeMap::new();
     for (name, s) in surfaces {
@@ -204,7 +230,7 @@ pub(crate) fn rows(
         .iter()
         .filter(|((_, state), _)| state.is_none())
         .map(|((name, _), (s, blur))| {
-            let fill = s.background.map(|f| denser(f, *blur));
+            let fill = s.background.map(|f| fill(name, f, *blur));
             let rest = EasedRest {
                 background: fill.map(|f| match f {
                     style::Fill::Solid(c) | style::Fill::Linear { from: c, .. } => c,
@@ -222,7 +248,7 @@ pub(crate) fn rows(
         let Some(select) = map.get(name) else {
             continue;
         };
-        s.background = s.background.map(|f| denser(f, blur));
+        s.background = s.background.map(|f| fill(name, f, blur));
         let state = match state {
             None => {
                 if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
@@ -338,6 +364,7 @@ mod tests {
             &[],
             &[("dev.x".to_string(), vec![selected, hover, base])],
             &map,
+            &Default::default(),
         );
         // channel.name's colour (its text, then the node), then the
         // selected row's (its text, then the node): hover draws nothing.
@@ -403,7 +430,7 @@ mod tests {
                 ),
             ],
         )];
-        let out = rows(&v1, &v2, &map);
+        let out = rows(&v1, &v2, &map, &Default::default());
         assert_eq!(out.len(), 2);
         let RowAction::Cells(cells) = &out[0].action else {
             panic!("channel-list is restyled")
@@ -550,18 +577,28 @@ pub(crate) fn icon_rule(name: &str, uri: &str) -> RowRule {
 /// The mount that draws a theme's background image (`uri`) under the
 /// node `under` finds, at `dim`.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn background(under: &Selector, picture: &style::Picture) -> rekindle_wire_inject::Mount {
-    style::backdrop(under.clone(), BACKDROP_IDS, picture, None)
+pub(crate) fn background(
+    under: &Selector,
+    picture: &style::Picture,
+) -> rekindle_wire_inject::Mount {
+    style::backdrop(
+        under.clone(),
+        BACKDROP_IDS,
+        picture,
+        Some(crate::app::glass::PICTURE_TAG),
+    )
 }
 
 /// What the themes' files make on the phone: the background's mount, the
-/// icon rules, and the sound pack, kept while the files stay the same.
+/// icon rules, and the sound pack, kept while the files stay the same, and
+/// the picture under the app that a blurred surface's glass copies.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 pub(crate) struct Drawn {
     key: Vec<(usize, usize)>,
     pub(crate) mounts: Vec<rekindle_wire_inject::Mount>,
     pub(crate) rows: Vec<RowRule>,
+    pub(crate) picture: Option<style::Picture>,
 }
 
 /// The names the guest gives an emoji's image (`emoji://<name>`) for a
@@ -646,6 +683,7 @@ pub(crate) fn assets(
     drawn.key = key;
     drawn.mounts.clear();
     drawn.rows.clear();
+    drawn.picture = None;
     let mut icons = BTreeMap::new();
     let mut sounds = BTreeMap::new();
     let mut emoji = BTreeMap::new();
@@ -696,6 +734,9 @@ pub(crate) fn assets(
                 dim: b.dim,
             };
             drawn.mounts.push(background(under, &picture));
+            if b.under == Under::App {
+                drawn.picture = Some(picture.clone());
+            }
             // The phones stack the chat's panel over the channel list's,
             // so under translucent fills the list shows through the chat.
             // The picture goes under the chat's panel too, and covers it.
