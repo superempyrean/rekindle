@@ -599,7 +599,16 @@ impl Surfaces {
 /// Bring the runtime up and serve it until the process ends.
 fn run(rx: &mpsc::Receiver<Request>) {
     let started = Instant::now();
-    let (mut driver, home) = match up() {
+    // The plugins load while the client starts, and compile when the cache
+    // has no copy. At the background priority the client's threads come
+    // first. The compiler's threads start from this one and keep the
+    // background priority.
+    #[cfg(target_os = "android")]
+    crate::android::set_nice(crate::android::NICE_BACKGROUND);
+    let up = up();
+    #[cfg(target_os = "android")]
+    crate::android::set_nice(crate::android::NICE_DEFAULT);
+    let (mut driver, home) = match up {
         Ok(d) => d,
         Err(e) => {
             log(&format!("runtime: not started: {}", crate::err(&e)));

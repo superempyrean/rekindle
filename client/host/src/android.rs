@@ -859,6 +859,25 @@ fn host_call(frame: &[u8]) -> Option<Vec<u8>> {
     reply
 }
 
+/// Android's `THREAD_PRIORITY_DEFAULT` and `THREAD_PRIORITY_BACKGROUND`, as
+/// nice values.
+pub(crate) const NICE_DEFAULT: i32 = 0;
+pub(crate) const NICE_BACKGROUND: i32 = 10;
+
+/// Set the calling thread's nice value, which the threads it starts
+/// afterwards take too. A thread started from the library's initializer
+/// takes the main thread's priority, which is the UI's.
+pub(crate) fn set_nice(nice: i32) {
+    let tid = gettid();
+    // SAFETY: changes only the calling thread's priority.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, nice) } != 0 {
+        log(&format!(
+            "priority: thread {tid} keeps its priority, not {nice}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+}
+
 fn gettid() -> i64 {
     // SAFETY: `gettid` takes no arguments and always succeeds.
     i64::from(unsafe { libc::gettid() })

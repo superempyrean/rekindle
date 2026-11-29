@@ -198,6 +198,9 @@ fn desktop_worker() {
 /// file, then log the running counts while the app runs.
 #[cfg(target_os = "android")]
 fn android_worker() {
+    // Started from the main thread, the worker and every thread it starts
+    // would run at the UI's priority.
+    android::set_nice(android::NICE_DEFAULT);
     let report = std::panic::catch_unwind(android::run_worker)
         .unwrap_or_else(|_| format!("{} error=panic", report_head()));
     android::log(&report);
