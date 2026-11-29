@@ -168,6 +168,7 @@ type Blurred = (Style, Option<f32>);
 
 /// The blur each surface's rules ask for behind it, the last rule's, by
 /// name.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn blurs(rules: &[(String, Vec<StyleRule>)]) -> Vec<(String, f32)> {
     let mut out: BTreeMap<&str, f32> = BTreeMap::new();
     for r in rules.iter().flat_map(|(_, r)| r) {
@@ -364,7 +365,7 @@ mod tests {
             &[],
             &[("dev.x".to_string(), vec![selected, hover, base])],
             &map,
-            &Default::default(),
+            &std::collections::BTreeSet::new(),
         );
         // channel.name's colour (its text, then the node), then the
         // selected row's (its text, then the node): hover draws nothing.
@@ -430,7 +431,7 @@ mod tests {
                 ),
             ],
         )];
-        let out = rows(&v1, &v2, &map, &Default::default());
+        let out = rows(&v1, &v2, &map, &std::collections::BTreeSet::new());
         assert_eq!(out.len(), 2);
         let RowAction::Cells(cells) = &out[0].action else {
             panic!("channel-list is restyled")
