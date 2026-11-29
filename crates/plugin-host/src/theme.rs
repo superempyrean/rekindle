@@ -189,6 +189,9 @@ pub struct Layer {
 pub struct Background {
     /// An asset path.
     pub image: String,
+    /// An asset path: a video drawn in place of the image where the
+    /// platform plays one.
+    pub video: Option<String>,
     pub under: Under,
     pub fit: Fit,
     pub blur: f32,
@@ -290,6 +293,8 @@ impl Layer {
             background: self.background.clone().flatten().map(|b| BackgroundImage {
                 image: get(&b.image),
                 name: b.image,
+                video: b.video.as_ref().and_then(get),
+                video_name: b.video,
                 under: b.under,
                 fit: b.fit,
                 blur: b.blur,
@@ -456,7 +461,8 @@ struct RawBackground {
     dim: f32,
     #[serde(default = "one")]
     opacity: f32,
-    /// Later versions draw a video; its poster is the image.
+    /// A video drawn in place of the image, which is its still where the
+    /// platform plays no video.
     #[serde(default)]
     video: Option<String>,
 }
@@ -756,12 +762,14 @@ fn collect_paths(v: &Json, out: &mut BTreeSet<String>) {
             }
         }
     }
-    if let Some(img) = o
-        .get("background")
-        .and_then(|b| b.get("image"))
-        .and_then(Json::as_str)
-    {
-        out.insert(img.to_string());
+    for key in ["image", "video"] {
+        if let Some(path) = o
+            .get("background")
+            .and_then(|b| b.get(key))
+            .and_then(Json::as_str)
+        {
+            out.insert(path.to_string());
+        }
     }
     for key in ["icons", "sounds"] {
         if let Some(Json::Object(m)) = o.get(key) {
@@ -904,13 +912,12 @@ fn values(
                 if !(0.0..=64.0).contains(&b.blur) {
                     bail!("{here}.blur must be between 0 and 64, not {}", b.blur);
                 }
-                if b.video.is_some() {
-                    warnings.push(format!(
-                        "{here}.video: this version of rekindle draws the image only"
-                    ));
-                }
                 Some(Background {
                     image: cx.asset(&here, &b.image)?,
+                    video: match &b.video {
+                        Some(v) => Some(cx.asset(&format!("{here}.video"), v)?),
+                        None => None,
+                    },
                     under: b.under,
                     fit: b.fit,
                     blur: b.blur,
@@ -1890,9 +1897,10 @@ mod tests {
         let png = "iVBORw0KGgo=";
         let svg = "PHN2Zy8+";
         let t = parse(&file2(&format!(
-            r##", "assets": {{"bg.png": "{png}", "gear.svg": "{svg}", "Inter.ttf": "AAEAAA=="}},
+            r##", "assets": {{"bg.png": "{png}", "gear.svg": "{svg}", "Inter.ttf": "AAEAAA==",
+                              "loop.mp4": "AAAAIGZ0eXA="}},
                  "fonts": {{"Inter": ["Inter.ttf"], "roles": {{"font-primary": "Inter"}}}},
-                 "background": {{"image": "bg.png", "under": "chat", "blur": 6, "dim": 0.3}},
+                 "background": {{"image": "bg.png", "video": "loop.mp4", "under": "chat", "blur": 6, "dim": 0.3}},
                  "icons": {{"Settings": "gear.svg"}},
                  "when": [{{"guild": "42", "tokens": {{"background-brand": "#ff0000"}}}},
                           {{"client-theme": "light", "background": null}}]"##
@@ -1906,6 +1914,19 @@ mod tests {
             assets.background.as_ref().map(|b| b.under),
             Some(Under::Chat)
         );
+        let bg = assets.background.as_ref().unwrap();
+        assert_eq!(bg.video_name.as_deref(), Some("loop.mp4"));
+        assert_eq!(bg.video.as_deref().map(<[u8]>::len), Some(8));
+        assert!(bg.image.is_some(), "the image stays, as the video's still");
+        let no_video = format!(
+            "{:#}",
+            parse(&file2(&format!(
+                r##", "assets": {{"bg.png": "{png}"}},
+                     "background": {{"image": "bg.png", "video": "gone.mp4"}}"##
+            )))
+            .unwrap_err()
+        );
+        assert!(no_video.contains("no file `gone.mp4`"), "{no_video}");
         assert!(assets.icons.contains_key("Settings"));
         let in_guild = l.for_shown(Shown {
             guild: Some(42),

@@ -42,6 +42,13 @@ pub struct BackgroundImage {
     pub image: Option<Asset>,
     /// Its name in the theme, for logs.
     pub name: String,
+    /// A video drawn in place of the image, looped: MP4 (H.264) or WebM.
+    /// A backend that can't play it draws the image.
+    #[serde(skip)]
+    pub video: Option<Asset>,
+    /// The video's name in the theme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_name: Option<String>,
     pub under: Under,
     pub fit: Fit,
     /// Gaussian blur radius in logical pixels.
@@ -57,6 +64,8 @@ impl std::fmt::Debug for BackgroundImage {
         f.debug_struct("BackgroundImage")
             .field("name", &self.name)
             .field("bytes", &self.image.as_ref().map(|i| i.len()))
+            .field("video", &self.video_name)
+            .field("video_bytes", &self.video.as_ref().map(|v| v.len()))
             .field("under", &self.under)
             .field("fit", &self.fit)
             .field("blur", &self.blur)
@@ -127,12 +136,12 @@ impl AssetKind {
 pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &'static str) {
     match (platform, kind) {
         (Some(Platform::Preview), _)
-        | (Some(Platform::Desktop), AssetKind::Icons | AssetKind::Sounds | AssetKind::Fonts)
+        | (Some(Platform::Desktop), _)
         | (Some(Platform::Android | Platform::Ios), AssetKind::Icons)
         | (Some(Platform::Ios), AssetKind::Fonts) => (Support::Full, ""),
         (Some(Platform::Android | Platform::Ios), AssetKind::Background) => (
             Support::Approximate,
-            "The background image is drawn without its blur.",
+            "The background image is drawn without its blur, and in place of a video.",
         ),
         (_, AssetKind::Background) => (
             Support::None,

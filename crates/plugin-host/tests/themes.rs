@@ -453,6 +453,26 @@ fn a_first_party_theme_updates_through_the_release_channel() {
     assert_eq!(value(&b, "text-muted"), default_muted);
 }
 
+/// The background example: a still variant, and a video variant that keeps
+/// the image for the platforms that draw no video.
+#[test]
+fn the_backdrop_demo_has_a_still_and_a_video() {
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/backdrop-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let still = t.resolved(Some(0)).theme_assets().background.unwrap();
+    assert!(still.image.is_some());
+    assert!(still.video.is_none());
+    let video = t.resolved(Some(1)).theme_assets().background.unwrap();
+    assert!(video.image.is_some());
+    // An MP4: its first box is `ftyp`.
+    assert!(video.video.as_ref().is_some_and(|v| &v[4..8] == b"ftyp"));
+    assert!(bytes.len() < 300 * 1024, "{} bytes", bytes.len());
+}
+
 /// The format 2 example: style rules using every style property on several
 /// surfaces, a palette, light values, effects and a window backdrop.
 #[test]
