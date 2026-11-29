@@ -29,11 +29,20 @@ pub struct Surface {
     /// that of the latest id laid out with the prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_by: Option<String>,
+    /// The places (`move-to`) the surface moves to on this build: each
+    /// [`crate::moves::Move`] of it whose ids are all in the image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<String>,
 }
 
 /// The surface names in the table, whether the build has them or not.
 pub fn names() -> impl Iterator<Item = &'static str> {
     TABLE.iter().map(|(name, _, _)| *name)
+}
+
+/// Each surface's name, path and whether its parent can take it out.
+pub(crate) fn table() -> impl Iterator<Item = &'static (&'static str, &'static str, bool)> {
+    TABLE.iter()
 }
 
 /// (name, path, removable). `*` stands for any text in an id.
@@ -127,6 +136,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Vec<Surface>> {
                 .iter()
                 .find(|(n, _)| n == name)
                 .map(|(_, prefix)| (*prefix).to_string()),
+            moves: crate::moves::moves_in(image, name, has_ids),
         })
         .collect())
 }
@@ -142,6 +152,7 @@ pub fn resolve_places(image: &Image<'_>) -> Vec<Surface> {
             path: (*path).to_string(),
             removable: false,
             selected_by: None,
+            moves: Vec::new(),
         })
         .collect()
 }
@@ -152,7 +163,7 @@ pub fn places() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// Whether every id of `path` is a string of `image`.
-fn has_ids(image: &Image<'_>, path: &str) -> bool {
+pub(crate) fn has_ids(image: &Image<'_>, path: &str) -> bool {
     path.split('>')
         .map(str::trim)
         .flat_map(|id| id.split('*'))

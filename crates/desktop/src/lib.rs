@@ -27,6 +27,7 @@ pub mod image;
 pub mod keys;
 pub mod media;
 pub mod menu;
+pub mod moves;
 pub mod native;
 pub mod net;
 pub mod palette;

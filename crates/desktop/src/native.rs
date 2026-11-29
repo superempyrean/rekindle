@@ -279,6 +279,149 @@ pub fn write_rule(offsets: &StyleOffsets, buffer: &mut [u8], rule: &RuleStyle) -
     skipped
 }
 
+/// Layout fields written into one of the client's own elements: where it
+/// goes and how much room it takes. `None` keeps the client's value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutStyle {
+    pub direction: Option<GpuiAxis>,
+    pub width: Option<GpuiLen>,
+    pub height: Option<GpuiLen>,
+    pub min_width: Option<GpuiLen>,
+    pub max_width: Option<GpuiLen>,
+    pub min_height: Option<GpuiLen>,
+    pub max_height: Option<GpuiLen>,
+    pub flex_grow: Option<f32>,
+    pub flex_shrink: Option<f32>,
+    /// The gap between children along each axis, x then y.
+    pub gap: Option<[f32; 2]>,
+    /// `align_items: center`.
+    pub center_items: bool,
+    /// Scroll along x instead of y: `overflow` x `Scroll`, y `Visible`.
+    pub scroll_x: bool,
+    /// An absolutely placed element's edges, top, right, bottom and left.
+    /// `Auto` leaves an edge free.
+    pub inset: [Option<GpuiLen>; 4],
+}
+
+impl LayoutStyle {
+    /// Every field the client's.
+    pub const NONE: LayoutStyle = LayoutStyle {
+        direction: None,
+        width: None,
+        height: None,
+        min_width: None,
+        max_width: None,
+        min_height: None,
+        max_height: None,
+        flex_grow: None,
+        flex_shrink: None,
+        gap: None,
+        center_items: false,
+        scroll_x: false,
+        inset: [None; 4],
+    };
+}
+
+impl Default for LayoutStyle {
+    fn default() -> Self {
+        LayoutStyle::NONE
+    }
+}
+
+/// `Option<FlexDirection>`: `Row`, `Column`, `RowReverse`, `ColumnReverse`.
+const FLEX_ROW: u8 = 0;
+const FLEX_COLUMN: u8 = 1;
+/// `Option<Overflow>`: `Visible`, `Clip`, `Hidden`, `Scroll`.
+const OVERFLOW_VISIBLE: u8 = 0;
+const OVERFLOW_SCROLL: u8 = 3;
+/// gpui's `AlignItems::Center`: `Start`, `End`, `FlexStart`, `FlexEnd`,
+/// then `Center`. `Some` is the variant's own byte.
+const ALIGN_ITEMS_CENTER: u8 = 4;
+
+/// Write `layout` into `buffer`, a `StyleRefinement`, at the offsets the
+/// build's `Debug` named. The names of the fields it had no offset for are
+/// returned.
+pub fn write_layout(
+    offsets: &StyleOffsets,
+    buffer: &mut [u8],
+    layout: &LayoutStyle,
+) -> Vec<String> {
+    let len = buffer.len();
+    let mut skipped = Vec::new();
+    let mut at = |name: &str, width: usize| -> Option<usize> {
+        let found = offsets
+            .fields
+            .get(name)
+            .copied()
+            .filter(|o| o + width <= len);
+        if found.is_none() {
+            skipped.push(name.to_string());
+        }
+        found
+    };
+    if let Some(d) = layout.direction
+        && let Some(o) = at("flex_direction", 1)
+    {
+        buffer[o] = match d {
+            GpuiAxis::Row => FLEX_ROW,
+            GpuiAxis::Column => FLEX_COLUMN,
+        };
+    }
+    for (field, axis, value) in [
+        ("size", 0, layout.width),
+        ("size", 1, layout.height),
+        ("min_size", 0, layout.min_width),
+        ("min_size", 1, layout.min_height),
+        ("max_size", 0, layout.max_width),
+        ("max_size", 1, layout.max_height),
+    ] {
+        if let Some(v) = value
+            && let Some(o) = at(field, 16)
+        {
+            write_length(&mut buffer[o + axis * 8..o + axis * 8 + 8], v);
+        }
+    }
+    for (name, value) in [
+        ("flex_grow", layout.flex_grow),
+        ("flex_shrink", layout.flex_shrink),
+    ] {
+        if let Some(v) = value
+            && let Some(o) = at(name, 8)
+        {
+            write_f32_option(&mut buffer[o..o + 8], v);
+        }
+    }
+    if let Some(gap) = layout.gap
+        && let Some(o) = at("gap", 16)
+    {
+        for (i, g) in gap.iter().enumerate() {
+            write_length(&mut buffer[o + i * 8..o + i * 8 + 8], GpuiLen::Px(*g));
+        }
+    }
+    if layout.center_items
+        && let Some(o) = at("align_items", 1)
+    {
+        buffer[o] = ALIGN_ITEMS_CENTER;
+    }
+    if layout.scroll_x
+        && let Some(o) = at("overflow", 2)
+    {
+        buffer[o] = OVERFLOW_SCROLL;
+        buffer[o + 1] = OVERFLOW_VISIBLE;
+    }
+    if layout.inset.iter().any(Option::is_some)
+        && let Some(o) = at("inset", 32)
+    {
+        // Edges<Option<Length>>: top, right, bottom, left.
+        for (i, edge) in layout.inset.iter().enumerate() {
+            if let Some(v) = edge {
+                write_length(&mut buffer[o + i * 8..o + i * 8 + 8], *v);
+            }
+        }
+    }
+    skipped
+}
+
 /// A `BoxShadow`: its colour, offset, blur and spread radii, and `inset`
 /// last.
 #[must_use]
