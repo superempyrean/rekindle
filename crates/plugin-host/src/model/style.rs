@@ -361,6 +361,13 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
             Approximate,
             "Backdrop blur is drawn as a denser translucent fill on this device.",
         ),
+        // The desktop blurs the theme's background image or video under
+        // the surface; a copy of what the client drew there would cost a
+        // copy of the frame in the middle of drawing it.
+        (Desktop, BackdropBlur) => (
+            Approximate,
+            "Backdrop blur blurs the theme's background image under the surface; without one, the surface keeps its translucent fill.",
+        ),
         // Text the client lays out with its HTML renderer, such as a
         // message's time, takes its colour from the client's style sheet.
         (Desktop, Color) => (
@@ -792,10 +799,12 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(r[0].props.backdrop_blur, Some(18.0));
         assert_eq!(r[0].props.properties(), [Property::BackdropBlur]);
-        // Desktop draws it; the phones approximate it with a denser fill.
+        // Desktop blurs the theme's background under it; the phones
+        // approximate it with a denser fill.
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
         assert_eq!(desktop[0].props.backdrop_blur, Some(18.0));
-        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("background image"), "{notes:?}");
         let (android, notes) = for_platform(Some(Platform::Android), &r);
         // Approximate properties are kept for the backend; a note explains.
         assert_eq!(android[0].props.backdrop_blur, Some(18.0));
@@ -872,7 +881,7 @@ mod tests {
     #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 22);
+        assert_eq!(t.len(), 23);
         assert!(
             t.iter()
                 .any(|s| s.property == "transition:radius" && s.level == Support::None)
