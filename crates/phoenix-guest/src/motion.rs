@@ -478,4 +478,76 @@ mod tests {
         );
         assert!(fills(6).is_empty(), "{:x?}", fills(6));
     }
+
+    /// The engine runs `sampled` beside a view's `press_look`, on the value
+    /// that eases its looks, so a radius moves between two numbers along
+    /// the same transitions. rekindle's eased rows put a style's radius
+    /// there.
+    #[test]
+    #[ignore = "needs PHOENIX_TEST_SO=<path to liblibdiscord_wasm_host.so>"]
+    fn a_second_worklet_eases_a_radius_on_the_real_engine() {
+        use rekindle_wire::motion::worklet::{PressLook, Sampled, Transition};
+        let Some(so) = std::env::var_os("PHOENIX_TEST_SO") else {
+            return;
+        };
+        let mut o = crate::Options::new(so);
+        o.trace = 0;
+        let lib = crate::load(&o).unwrap();
+        let m = lib.motion().unwrap();
+        let timing = |kind: u32, ms: f32| Transition {
+            kind,
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 10.0,
+            clamp: 0,
+            rest_displacement: 0.0,
+            rest_speed: 0.0,
+            ms,
+            easing: 0,
+            bezier: [0.0; 4],
+        };
+        let look = PressLook {
+            press: 0x1800,
+            scale: 0x17ff,
+            look: 0x1801,
+            portal_slot: u32::MAX,
+            shrink: 0.0,
+            pressed_scale: 1.0,
+            scale_transition: timing(0, 0.0),
+            looks: vec![],
+            opacity: [f32::NAN, f32::NAN],
+            press_transition: timing(2, 160.0),
+            release_transition: timing(2, 320.0),
+            tail: vec![],
+        };
+        let mut words = Vec::new();
+        look.to_worklet().to_op(5).encode(&mut words);
+        Sampled::radius(0x1801, 0.0, 24.0)
+            .to_worklet()
+            .to_op_as(5, 0x524b)
+            .encode(&mut words);
+        m.apply(&words);
+        let radii = |words: &[u32], frames: usize| -> Vec<f32> {
+            m.apply(words);
+            (0..frames)
+                .flat_map(|_| m.tick(16.0).writes)
+                .filter(|w| (w.0, w.1) == (5, 9))
+                .map(|w| f32::from_bits(w.2))
+                .collect()
+        };
+        assert_eq!(radii(&[], 2), [0.0]);
+        // 160 ms at 16 ms a frame: even steps of 2.4.
+        let up = radii(&[1, 0x1800, 1.0f32.to_bits()], 12);
+        assert_eq!(up.len(), 10, "{up:?}");
+        assert!(
+            up.iter()
+                .enumerate()
+                .all(|(i, r)| (r - 2.4 * (i + 1) as f32).abs() < 0.01),
+            "{up:?}"
+        );
+        let down = radii(&[1, 0x1800, 0.0f32.to_bits()], 24);
+        assert_eq!((down.len(), down.last()), (20, Some(&0.0)), "{down:?}");
+        // Unbound, it writes nothing more.
+        assert!(radii(&[4, 5, 0x524b, 1, 0x1800, 1.0f32.to_bits()], 12).is_empty());
+    }
 }

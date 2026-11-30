@@ -3234,6 +3234,179 @@ fn a_pressed_row_eases_on_its_pressed_input_and_a_button_keeps_its_own() {
     assert_eq!(button.looks[0].pressed, 0xff3a_2c70);
 }
 
+/// The worklets a turn's Motion ops bind beside the `worklet` cells', and
+/// the nodes they unbind.
+fn bound_radii(turn: &Turn) -> (Vec<(NodeId, Vec<u32>)>, Vec<NodeId>) {
+    use rekindle_wire::motion::op::{Field, Program, code};
+    let (mut bound, mut unbound) = (Vec::new(), Vec::new());
+    for op in Program::decode(&motion_words(turn)).ops {
+        let node = op.word(0).unwrap();
+        match (op.opcode, op.word(1)) {
+            (code::BIND, Some(RADIUS_KIND)) => {
+                assert_eq!(
+                    op.word(2),
+                    Some(rekindle_wire::motion::worklet::ids::SAMPLED)
+                );
+                let Some(Field::Words(args)) = op.fields.get(3) else {
+                    panic!("{op:?}");
+                };
+                bound.push((node, args.clone()));
+            }
+            (code::UNBIND, Some(RADIUS_KIND)) => unbound.push(node),
+            _ => {}
+        }
+    }
+    (bound, unbound)
+}
+
+fn radius_args(value: u32, rest: f32, to: f32) -> Vec<u32> {
+    let one = 1.0f32.to_bits();
+    vec![value, 2, 0, one, 1, 9, 2, rest.to_bits(), to.to_bits()]
+}
+
+#[test]
+fn a_selections_radius_eases_on_a_second_worklet() {
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        radius: Some(6.0),
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::state_rules(
+            list,
+            style::State::Selected,
+            &style,
+            eased_motion(style::Eases {
+                radius: true,
+                ..style::Eases::default()
+            }),
+        ),
+        ..Work::default()
+    });
+    let radius = PropId::from_name("radius").unwrap();
+    let corner = PropId::from_name("radiusTopLeft").unwrap();
+    let mut t = rows_with_states();
+    t.push(NodeOp::Update {
+        node: 2,
+        props: vec![(radius, Value::F64(12.0))],
+    });
+    // Row 4's corners differ.
+    t.push(NodeOp::Update {
+        node: 4,
+        props: vec![(corner, Value::F64(20.0))],
+    });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    let first = EASED_VALUES;
+    // Rows 2 and 3 ease on the value their `press_look` moves, from the
+    // row's own radius or square.
+    assert!(press_look(&host, 2).unwrap().looks.is_empty());
+    assert_eq!(
+        bound_radii(&applied).0,
+        [
+            (2, radius_args(first + 1, 12.0, 6.0)),
+            (3, radius_args(first + 3, 0.0, 6.0)),
+        ]
+    );
+    // Their cells hold the radius at rest, the selected row's too.
+    let get = |host: &Tree, n: NodeId, p: PropId| host.props().get(n, p).cloned();
+    assert_eq!(get(&host, 3, radius), Some(Value::F64(0.0)));
+    assert_eq!(get(&host, 2, corner), Some(Value::F64(12.0)));
+    // Row 4 isn't selected and keeps its corners, and takes the radius at
+    // once when it is.
+    assert_eq!(get(&host, 4, corner), Some(Value::F64(20.0)));
+    let mut t = Turn::new();
+    for (node, on) in [(3, false), (4, true)] {
+        t.push(NodeOp::Update {
+            node,
+            props: vec![(a11y::SELECTED, Value::Bool(on))],
+        });
+    }
+    let (applied, _) = send(&mut e, &mut host, &t);
+    assert_eq!(get(&host, 4, corner), Some(Value::F64(6.0)));
+    assert_eq!(get(&host, 4, radius), Some(Value::F64(6.0)));
+    // A bound worklet isn't bound again.
+    assert_eq!(bound_radii(&applied), (vec![], vec![]));
+    // A row created again has a new view, which is bound.
+    let mut t = Turn::new();
+    t.push(NodeOp::Delete { nodes: vec![2] });
+    t.push(NodeOp::Create {
+        node: 2,
+        kind: ElementKind::VIEW,
+        props: vec![(a11y::SELECTED, Value::Bool(false))],
+    });
+    t.push(NodeOp::Children {
+        node: 1,
+        children: vec![2, 3, 4, 5],
+    });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    let bound = bound_radii(&applied).0;
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].0, 2);
+    assert_eq!(bound[0].1[7..], radius_args(0, 0.0, 6.0)[7..]);
+    // With the rules gone, they are unbound.
+    e.set_work(Work::default()).unwrap();
+    let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    assert_eq!(bound_radii(&applied), (vec![], vec![2, 3]));
+}
+
+#[test]
+fn a_pressed_buttons_radius_eases_on_its_own_value() {
+    let list = Selector::cell(a11y::ID, "list");
+    let style = style::Style {
+        radius: Some(16.0),
+        border: Some((1.0, 0xffff_0000)),
+        ..style::Style::default()
+    };
+    let eases = |radius| style::Eases {
+        radius,
+        ..style::Eases::default()
+    };
+    let rules = |radius| {
+        style::state_rules(
+            list.clone(),
+            style::State::Pressed,
+            &style,
+            eased_motion(eases(radius)),
+        )
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: rules(true),
+        radius_scale: Some(2.0),
+        ..Work::default()
+    });
+    let mut t = rows_with_states();
+    t.push(NodeOp::Update {
+        node: 5,
+        props: vec![(PropId::from_name("radius").unwrap(), Value::F64(4.0))],
+    });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    let bound = bound_radii(&applied).0;
+    // The rows, on their own values, and the button on its look's.
+    assert_eq!(bound.len(), 4);
+    assert_eq!(bound[3], (5, radius_args(11, 8.0, 16.0)));
+    let button = press_look(&host, 5).unwrap();
+    assert_eq!(
+        (button.press_transition.kind, button.press_transition.ms),
+        (2, 300.0)
+    );
+    // Its border is drawn at rest too, so no colour of the release stays.
+    let border = button.looks.iter().find(|l| l.channel == 10).unwrap();
+    assert_eq!((border.rest, border.only_pressed), (0x00ff_0000, 0));
+    // A transition that names no radius leaves it to change at once.
+    e.set_work(Work {
+        rows: rules(false),
+        ..Work::default()
+    })
+    .unwrap();
+    let (applied, _) = send(&mut e, &mut host, &Turn::new());
+    assert_eq!(bound_radii(&applied), (vec![], vec![2, 3, 4, 5]));
+    assert_eq!(
+        host.props()
+            .get(2, PropId::from_name("activeRadius").unwrap()),
+        Some(&Value::F64(16.0))
+    );
+}
+
 #[test]
 fn an_eased_text_colour_holds_its_cell_over_the_selected_rule() {
     // The text in a selected row: its colour eases, so the rule that

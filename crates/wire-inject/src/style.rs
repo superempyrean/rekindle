@@ -31,8 +31,8 @@
 //! is pressed, and through the pressed colours of a `press_look` worklet,
 //! which the guest's motion engine eases; selected, on the nodes the guest
 //! marks `accessibilitySelected`. A style with a transition eases its fill,
-//! border colour, opacity and a text's colour on the motion engine: a
-//! button through its own worklet, and a row or a selection through a
+//! border colour, radius, opacity and a text's colour on the motion engine:
+//! a button through its own worklet, and a row or a selection through a
 //! worklet of rekindle's ([`RowAction::Eased`]).
 
 use rekindle_wire::{PropId, Value};
@@ -220,6 +220,7 @@ pub struct Motion {
 pub struct Eases {
     pub background: bool,
     pub border: bool,
+    pub radius: bool,
     pub opacity: bool,
     pub color: bool,
 }
@@ -250,6 +251,7 @@ impl Style {
             by,
             background: None,
             border: None,
+            radius: None,
             opacity: None,
             color: None,
             rest: motion.rest,
@@ -267,6 +269,10 @@ impl Style {
             // The width still changes at once, under the eased colour.
             at_once.border = Some((width, motion.rest.border.unwrap_or(c)));
         }
+        if eases.radius && self.radius.is_some() {
+            e.radius = self.radius;
+            at_once.radius = None;
+        }
         if eases.opacity && self.opacity.is_some() {
             e.opacity = self.opacity;
             at_once.opacity = None;
@@ -275,8 +281,7 @@ impl Style {
             e.color = self.color;
             at_once.color = None;
         }
-        let any = (e.background, e.border, e.opacity, e.color) != (None, None, None, None);
-        (any.then_some(e), at_once)
+        (e.moves().then_some(e), at_once)
     }
 }
 
@@ -365,6 +370,7 @@ fn pressed_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRul
         let own = Style {
             background: eased.background.and(style.background),
             border: eased.border.and(style.border),
+            radius: eased.radius,
             opacity: eased.opacity,
             ..Style::default()
         };
@@ -388,11 +394,14 @@ fn pressed_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRul
         background: style.fill_color(),
         border: style.border.map(|(_, c)| c),
         opacity: style.opacity,
+        // Without a transition of the theme's the radius is the `active`
+        // cells', which change at once.
+        radius: eased.and_then(|e| e.radius),
+        radius_rest: eased.and_then(|e| e.radius.and(e.rest.radius)),
         press: motion.press,
         release: motion.release,
     };
-    if !style.hidden && (pressed.background, pressed.border, pressed.opacity) != (None, None, None)
-    {
+    if !style.hidden && pressed.draws() {
         out.push(RowRule {
             select: Selector::All(vec![worklet, in_surface]),
             action: RowAction::Pressed(pressed),

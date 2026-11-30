@@ -96,7 +96,7 @@ use rekindle_wire::a11y::ids as a11y;
 use rekindle_wire::event::{self, Event, UiEvent};
 use rekindle_wire::frame::{self, Frame};
 use rekindle_wire::motion::ids::WORKLET;
-use rekindle_wire::motion::worklet::{PressLook, Worklet};
+use rekindle_wire::motion::worklet::{PressLook, Sampled, Worklet};
 use rekindle_wire::turn::{ON, SPANS, create_props};
 use rekindle_wire::{DecodeError, ElementKind, NodeId, NodeOp, PropId, Tree, Turn, Value};
 
@@ -125,6 +125,9 @@ pub const EASED_VALUES: u32 = 0x1800;
 pub const EASED_NODES: u32 = 1024;
 /// The value every eased worklet's scale reads, which never moves.
 const EASED_SCALE: u32 = EASED_VALUES - 1;
+/// The kind of worklet that eases a node's radius, beside the one in its
+/// `worklet` cell. The platform's kinds are 0 to 2.
+const RADIUS_KIND: u32 = 0x524b;
 
 /// A field's second submit within this long of its first is dropped.
 const SUBMIT_AGAIN: std::time::Duration = std::time::Duration::from_millis(400);
@@ -259,7 +262,15 @@ pub struct Engine {
     /// pair never handed out.
     eased_free: Vec<u32>,
     eased_next: u32,
+    /// The worklet that eases a node's radius, by node, as the engine last
+    /// bound it.
+    radii: BTreeMap<NodeId, Sampled>,
 }
+
+/// The cells rekindle writes on a node.
+type Cells = Vec<(PropId, Value)>;
+/// The cells rekindle writes, a later one over an earlier.
+type Writes = Vec<(NodeId, Cells)>;
 
 /// A node a [`RowAction::Eased`] rule finds in a turn: the rule, whether
 /// the node is in its state (for a selection), its look outside the eased
@@ -269,6 +280,8 @@ struct EasedFind {
     eased: Eased,
     on: Option<bool>,
     own: EasedRest,
+    /// Its corners have one radius at rest, so the radius can ease.
+    round: bool,
     text: bool,
     view_motion: Option<Vec<u32>>,
 }
@@ -321,6 +334,7 @@ impl Engine {
             eased: BTreeMap::new(),
             eased_free: Vec::new(),
             eased_next: EASED_VALUES,
+            radii: BTreeMap::new(),
         };
         engine.mount_cells();
         Ok(engine)
@@ -1434,7 +1448,7 @@ impl Engine {
             }
         }
         let mut ruled = self.rule_writes();
-        let motion = self.eased_writes(&mut ruled);
+        let motion = self.eased_writes(&mut ruled, turn);
         let now: BTreeSet<(NodeId, PropId)> = ruled
             .iter()
             .flat_map(|(n, cells)| cells.iter().map(move |(p, _)| (*n, *p)))
@@ -1540,11 +1554,12 @@ impl Engine {
 
     /// The cells the `cells`, `labels` and row rules write this turn, before
     /// the ones the host's tree already holds are left out.
-    fn rule_writes(&self) -> Vec<(NodeId, Vec<(PropId, Value)>)> {
+    fn rule_writes(&self) -> Writes {
         let pairs = |cells: &[Cell]| -> Vec<(PropId, Value)> {
             cells.iter().map(|c| (c.prop, c.value.clone())).collect()
         };
         let mut writes = Vec::new();
+        let mut pressed = Vec::new();
         let mirror = select::View::new(&self.mirror);
         for w in &self.work.cells {
             for n in mirror.select(&w.select) {
@@ -1580,13 +1595,10 @@ impl Engine {
                         }
                     }
                 }
-                RowAction::Pressed(pressed) => {
-                    let to = self.recolor_map();
+                RowAction::Pressed(p) => {
                     for n in guest.select(&rule.select) {
-                        if self.mirror.node(n).is_some()
-                            && let Some(w) = self.pressed_worklet(n, pressed, &to)
-                        {
-                            writes.push((n, vec![(WORKLET, w)]));
+                        if self.mirror.node(n).is_some() && self.press_look(n).is_some() {
+                            pressed.push((n, p));
                         }
                     }
                 }
@@ -1611,20 +1623,30 @@ impl Engine {
         let ruled: BTreeSet<(NodeId, PropId)> = writes
             .iter()
             .flat_map(|(n, cells)| cells.iter().map(move |(p, _)| (*n, *p)))
+            .chain(pressed.iter().map(|(n, _)| (*n, WORKLET)))
             .collect();
         writes.append(&mut self.recolor_writes(&ruled));
+        // Last, so a look at rest is the one the other rules draw.
+        let to = self.recolor_map();
+        for (n, p) in pressed {
+            if let Some(w) = self.pressed_worklet(n, p, &to, &writes) {
+                writes.push((n, vec![(WORKLET, w)]));
+            }
+        }
         writes
     }
 
     /// The cells the [`RowAction::Eased`] rules write this turn, added to
     /// `ruled`, the other rules' writes, and the Motion op words that set
     /// the eased nodes' values: a node's two values when it starts to ease,
-    /// its state when a selection changes, and a drop of the values of a
-    /// node that stopped. The first rule that finds a node eases it.
-    fn eased_writes(&mut self, ruled: &mut Vec<(NodeId, Vec<(PropId, Value)>)>) -> Vec<u32> {
+    /// its state when a selection changes, a drop of the values of a node
+    /// that stopped, and the worklet that eases a radius. The first rule
+    /// that finds a node eases it.
+    fn eased_writes(&mut self, ruled: &mut Writes, turn: &Turn) -> Vec<u32> {
         use rekindle_wire::motion::op::code;
         let found = self.eased_finds(ruled);
-        if found.is_empty() && self.eased.is_empty() {
+        let mut radii = self.pressed_radii();
+        if found.is_empty() && self.eased.is_empty() && radii.is_empty() && self.radii.is_empty() {
             return Vec::new();
         }
         let mut words = Vec::new();
@@ -1642,7 +1664,8 @@ impl Engine {
             }
         }
         for f in found {
-            if let Some(cells) = self.eased_node(&f, &mut words) {
+            if let Some((cells, radius)) = self.eased_node(&f, &mut words) {
+                radii.extend(radius.map(|r| (f.node, r)));
                 // The eased look holds the cells it writes, over another
                 // rule's in the state.
                 for (_, earlier) in ruled.iter_mut().filter(|(n, _)| *n == f.node) {
@@ -1651,24 +1674,83 @@ impl Engine {
                 ruled.push((f.node, cells));
             }
         }
+        self.bind_radii(radii, turn, &mut words);
         words
+    }
+
+    /// The worklets that ease the radius of the buttons a
+    /// [`RowAction::Pressed`] rule gives one, on the value that eases the
+    /// button's own looks. A button whose corners differ has none.
+    fn pressed_radii(&self) -> BTreeMap<NodeId, Sampled> {
+        let mut out = BTreeMap::new();
+        let guest = select::View::new(&self.guest);
+        let scale = self.work.radius_scale.unwrap_or(1.0);
+        for rule in &self.work.rows {
+            let RowAction::Pressed(pressed) = &rule.action else {
+                continue;
+            };
+            let Some(to) = pressed.radius else { continue };
+            for n in guest.select(&rule.select) {
+                let cell = |p| self.guest.props().get(n, p);
+                let Some(look) = self.press_look(n) else {
+                    continue;
+                };
+                let value = if look.look == u32::MAX {
+                    look.press
+                } else {
+                    look.look
+                };
+                let own = || {
+                    one_radius(radius_props().map(|p| match cell(p) {
+                        Some(Value::F64(r)) => Some(*r as f32 * scale),
+                        _ => None,
+                    }))
+                };
+                if value != u32::MAX
+                    && self.mirror.node(n).is_some()
+                    && let Some(rest) = pressed.radius_rest.or_else(own)
+                {
+                    out.insert(n, Sampled::radius(value, rest, to.max(0.0)));
+                }
+            }
+        }
+        out
+    }
+
+    /// The Motion op words that make `radii` the worklets easing the nodes'
+    /// radii, added to `words`. A node `turn` deletes or creates lost its
+    /// worklet with its view.
+    fn bind_radii(&mut self, radii: BTreeMap<NodeId, Sampled>, turn: &Turn, words: &mut Vec<u32>) {
+        use rekindle_wire::motion::op::code;
+        for op in &turn.ops {
+            match op {
+                NodeOp::Create { node, .. } => {
+                    self.radii.remove(node);
+                }
+                NodeOp::Delete { nodes } => {
+                    self.radii.retain(|n, _| !nodes.contains(n));
+                }
+                _ => {}
+            }
+        }
+        for n in self.radii.keys().filter(|n| !radii.contains_key(n)) {
+            words.extend([code::UNBIND, *n, RADIUS_KIND]);
+        }
+        for (n, r) in &radii {
+            if self.radii.get(n) != Some(r) {
+                r.to_worklet().to_op_as(*n, RADIUS_KIND).encode(words);
+            }
+        }
+        self.radii = radii;
     }
 
     /// The guest's nodes the [`RowAction::Eased`] rules find this turn, the
     /// first rule's for a node two find, with their look outside the rules
     /// (`ruled`, the other rules' writes, over the guest's cells).
-    fn eased_finds(&self, ruled: &[(NodeId, Vec<(PropId, Value)>)]) -> Vec<EasedFind> {
+    fn eased_finds(&self, ruled: &[(NodeId, Cells)]) -> Vec<EasedFind> {
         use rekindle_wire::ids::{BACKGROUND, BORDER_COLOR, COLOR};
         use rekindle_wire::motion::ids::{OPACITY, VIEW_MOTION};
-        let own = |n: NodeId, p: PropId| -> Option<Value> {
-            ruled
-                .iter()
-                .rev()
-                .filter(|(m, _)| *m == n)
-                .find_map(|(_, cells)| cells.iter().rev().find(|(q, _)| *q == p))
-                .map(|(_, v)| v.clone())
-                .or_else(|| self.guest.props().get(n, p).cloned())
-        };
+        let own = |n: NodeId, p: PropId| self.drawn(n, p, ruled);
         let guest = select::View::new(&self.guest);
         let selected = Selector::Cell {
             prop: a11y::SELECTED,
@@ -1689,9 +1771,13 @@ impl Engine {
                     .node(node)
                     .is_some_and(|g| g.kind == ElementKind::TEXT);
                 // A text colour alone eases only on a text node.
-                if (eased.background, eased.border, eased.opacity) == (None, None, None) && !text {
+                if !eased.moves_shape() && !text {
                     continue;
                 }
+                let round = one_radius(radius_props().map(|p| match own(node, p) {
+                    Some(Value::F64(r)) => Some(r as f32),
+                    _ => None,
+                }));
                 found.push(EasedFind {
                     node,
                     eased,
@@ -1699,12 +1785,14 @@ impl Engine {
                     own: EasedRest {
                         background: own(node, BACKGROUND).and_then(|v| v.as_color()),
                         border: own(node, BORDER_COLOR).and_then(|v| v.as_color()),
+                        radius: round,
                         opacity: own(node, OPACITY).and_then(|v| match v {
                             Value::F64(o) => Some(o as f32),
                             _ => None,
                         }),
                         color: own(node, COLOR).and_then(|v| v.as_color()),
                     },
+                    round: round.is_some(),
                     text,
                     view_motion: self
                         .guest
@@ -1718,8 +1806,13 @@ impl Engine {
     }
 
     /// The cells that ease `f`'s node, with the words that set its values
-    /// added to `words`. `None` when every pair of values is in use.
-    fn eased_node(&mut self, f: &EasedFind, words: &mut Vec<u32>) -> Option<Vec<(PropId, Value)>> {
+    /// added to `words`, and the worklet that eases its radius. `None` when
+    /// every pair of values is in use.
+    fn eased_node(
+        &mut self,
+        f: &EasedFind,
+        words: &mut Vec<u32>,
+    ) -> Option<(Cells, Option<Sampled>)> {
         use rekindle_wire::motion::ids::VIEW_MOTION;
         use rekindle_wire::motion::op::{code, input};
         let state = f.on.unwrap_or(false);
@@ -1761,7 +1854,22 @@ impl Engine {
         if !state {
             node.own = f.own;
         }
-        let (look, mut cells) = eased_look(&f.eased, node.own, f.text);
+        let mut eased = f.eased;
+        let uneven = if f.round { None } else { eased.radius.take() };
+        let (look, mut cells) = eased_look(&eased, node.own, f.text);
+        // Corners that differ at rest go to the state's radius at once.
+        if uneven.is_some() {
+            let at_once = style::Style {
+                radius: uneven,
+                ..style::Style::default()
+            };
+            let drawn = match (eased.by, state) {
+                (EasedBy::Pressed, _) => at_once.pressed_cells(),
+                (EasedBy::Selected, true) => at_once.cells(),
+                (EasedBy::Selected, false) => Vec::new(),
+            };
+            cells.extend(drawn.into_iter().map(|c| (c.prop, c.value)));
+        }
         let worklet = PressLook {
             press: node.values,
             scale: EASED_SCALE,
@@ -1774,15 +1882,15 @@ impl Engine {
             program.extend([code::FOLLOW, node.values, input::PRESSED, u32::MAX, 0]);
             cells.push((VIEW_MOTION, Value::words(&program)));
         }
-        Some(cells)
+        let radius = eased.radius.map(|to| {
+            Sampled::radius(node.values + 1, eased_radius(&eased, node.own), to.max(0.0))
+        });
+        Some((cells, radius))
     }
 
     /// The cells the recolours write, from the colours in the guest's tree,
     /// except the ones in `ruled`, which a rule writes.
-    fn recolor_writes(
-        &self,
-        ruled: &BTreeSet<(NodeId, PropId)>,
-    ) -> Vec<(NodeId, Vec<(PropId, Value)>)> {
+    fn recolor_writes(&self, ruled: &BTreeSet<(NodeId, PropId)>) -> Writes {
         let scale = self
             .work
             .radius_scale
@@ -1882,19 +1990,24 @@ impl Engine {
 
     /// The node's `press_look` worklet with the recolours applied and
     /// `pressed`'s colours drawn while it is pressed. `None` for a node
-    /// without one, or one whose looks don't ease.
-    fn pressed_worklet(&self, node: NodeId, pressed: &Pressed, to: &RecolorMap) -> Option<Value> {
+    /// without one, or one whose looks don't ease. `writes` is what the
+    /// other rules write.
+    fn pressed_worklet(
+        &self,
+        node: NodeId,
+        pressed: &Pressed,
+        to: &RecolorMap,
+        writes: &[(NodeId, Cells)],
+    ) -> Option<Value> {
         use rekindle_wire::motion::Channel;
-        let cell = self.guest.props().get(node, WORKLET)?;
-        let mut look = PressLook::from_worklet(&Worklet::from_value(cell)?)?;
+        let mut look = self.press_look(node)?;
         look.recolor(|c| to.get(c, ColorRole::Fill).map(|t| recolored(c >> 24, t)));
-        // A look of rekindle's eases from the node's own colour, or from
-        // the pressed colour made clear.
+        let own: Vec<u32> = look.looks.iter().map(|l| l.channel).collect();
+        // A look of rekindle's eases from the colour the node has at rest,
+        // or from the pressed colour made clear.
         let rest = |prop: PropId, c: u32| {
-            self.guest
-                .props()
-                .get(node, prop)
-                .and_then(Value::as_color)
+            self.drawn(node, prop, writes)
+                .and_then(|v| v.as_color())
                 .unwrap_or(c & 0x00ff_ffff)
         };
         // A button that only shrinks has no value to ease its looks with,
@@ -1916,6 +2029,20 @@ impl Engine {
                 rest(rekindle_wire::ids::BORDER_COLOR, c),
                 c,
             );
+        }
+        // Its radius eases on the same value ([`Engine::pressed_radii`]).
+        drawn |= pressed.radius.is_some() && look.look != u32::MAX;
+        // Written at rest too, since the engine writes nothing more once the
+        // press is back at 0 and would leave the last colour of the release.
+        // A gradient is the node's own to draw at rest.
+        let gradient = matches!(
+            self.drawn(node, rekindle_wire::ids::BACKGROUND_GRADIENT, writes),
+            Some(v) if v != Value::Null
+        );
+        for l in &mut look.looks {
+            if !own.contains(&l.channel) {
+                l.only_pressed = u32::from(gradient && l.channel == Channel::Background.id());
+            }
         }
         if let Some(o) = pressed.opacity
             && look.look != u32::MAX
@@ -1940,13 +2067,30 @@ impl Engine {
         drawn.then(|| look.to_worklet().to_value())
     }
 
+    /// The node's `press_look` worklet, if that is the one it has.
+    fn press_look(&self, node: NodeId) -> Option<PressLook> {
+        let cell = self.guest.props().get(node, WORKLET)?;
+        PressLook::from_worklet(&Worklet::from_value(cell)?)
+    }
+
+    /// What cell `prop` of `node` holds once `writes` are applied over the
+    /// guest's own.
+    fn drawn(&self, node: NodeId, prop: PropId, writes: &[(NodeId, Cells)]) -> Option<Value> {
+        writes
+            .iter()
+            .rev()
+            .filter(|(n, _)| *n == node)
+            .find_map(|(_, cells)| cells.iter().rev().find(|(p, _)| *p == prop))
+            .map(|(_, v)| v.clone())
+            .or_else(|| self.guest.props().get(node, prop).cloned())
+    }
+
     /// The node's `worklet` cell with the recolours applied to its colours,
     /// if it is a `press_look` and one of them changed. The worklet paints
     /// a button's fill each frame from its own colours, over the
     /// `background` cell.
     fn recolored_worklet(&self, node: NodeId, to: &RecolorMap) -> Option<Value> {
-        let cell = self.guest.props().get(node, WORKLET)?;
-        let mut look = PressLook::from_worklet(&Worklet::from_value(cell)?)?;
+        let mut look = self.press_look(node)?;
         look.recolor(|c| to.get(c, ColorRole::Fill).map(|t| recolored(c >> 24, t)))
             .then(|| look.to_worklet().to_value())
     }
@@ -2010,6 +2154,10 @@ fn eased_look(e: &Eased, own: EasedRest, text: bool) -> (PressLook, Vec<(PropId,
             only_pressed: 0,
         });
         cells.push((prop, Value::color(rest)));
+    }
+    if e.radius.is_some() {
+        let rest = f64::from(eased_radius(e, own));
+        cells.extend(radius_props().map(|p| (p, Value::F64(rest))));
     }
     let mut opacity = [f32::NAN; 2];
     if let Some(to) = e.opacity {
@@ -2089,6 +2237,23 @@ impl RecolorMap {
 /// The value a recolour gives cell `prop` holding `value`, if it gives one:
 /// `prop` is a colour cell and `value` a colour the map names for the
 /// cell's role.
+/// The one radius of a node's corners, from its `radius` and each corner's
+/// cell ([`radius_props`]), 0 with none. `None` when they differ.
+fn one_radius([all, corners @ ..]: [Option<f32>; 5]) -> Option<f32> {
+    let of = |c: Option<f32>| c.or(all).unwrap_or(0.0);
+    let first = of(corners[0]);
+    corners
+        .into_iter()
+        .all(|c| (of(c) - first).abs() < 0.01)
+        .then_some(first)
+}
+
+/// The radius at rest of a node an [`Eased`] rule eases, whose own look is
+/// `own`.
+fn eased_radius(e: &Eased, own: EasedRest) -> f32 {
+    e.rest.radius.or(own.radius).unwrap_or(0.0).max(0.0)
+}
+
 /// `radius` and each corner's.
 fn radius_props() -> [PropId; 5] {
     [

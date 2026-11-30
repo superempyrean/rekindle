@@ -26,6 +26,8 @@ pub mod ids {
     pub const TRANSITION_STYLE: u32 = 0x9524_55ed;
     /// `libdiscord_motion_kit::keyboard_follow::keyboard_pad`.
     pub const KEYBOARD_PAD: u32 = 0x0fd3_0db4;
+    /// `libdiscord_worklets::builtin::sampled`, [`super::Sampled`].
+    pub const SAMPLED: u32 = 0x8f57_bba9;
 }
 
 /// A `worklet` cell: the worklet's id and its arguments.
@@ -65,11 +67,18 @@ impl Worklet {
     /// The op the Android platform sends `apply` for this cell on `view`:
     /// op 3 with kind 0, the id, and the arguments as its word list.
     pub fn to_op(&self, view: u32) -> Op {
+        self.to_op_as(view, 0)
+    }
+
+    /// The op 3 that binds it to `view` as its `kind`. A view has one
+    /// worklet of each kind, and the engine runs them all. The platform uses
+    /// 0 for the `worklet` cell and 1 and 2 for the gestures'.
+    pub fn to_op_as(&self, view: u32, kind: u32) -> Op {
         Op {
             opcode: code::BIND,
             fields: vec![
                 Field::Word(view),
-                Field::Word(0),
+                Field::Word(kind),
                 Field::Word(self.id),
                 Field::Words(self.args.clone()),
             ],
@@ -313,6 +322,47 @@ impl PressLook {
             }
         }
         changed
+    }
+}
+
+/// `sampled`, the engine's own worklet that writes channels from tables of
+/// one value (`0x65cef41` in 356207's `x86_64` library, its arguments read by
+/// `0x65d2547`). Each frame the value changes, each track's channel gets the
+/// output at the value, straight between the two nearest inputs. A colour
+/// channel's outputs blend as colours and the others as numbers, unlike a
+/// [`PressLook`]'s, which all blend as colours. A radius is at least 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sampled {
+    pub value: u32,
+    pub inputs: Vec<f32>,
+    /// A channel and its output at each input: a colour `0xAARRGGBB`, or a
+    /// number's bits.
+    pub tracks: Vec<(u32, Vec<u32>)>,
+}
+
+impl Sampled {
+    /// The radius going from `rest` to `to` as `value` goes from 0 to 1, in
+    /// logical pixels.
+    pub fn radius(value: u32, rest: f32, to: f32) -> Sampled {
+        Sampled {
+            value,
+            inputs: vec![0.0, 1.0],
+            tracks: vec![(Channel::Radius.id(), vec![rest.to_bits(), to.to_bits()])],
+        }
+    }
+
+    pub fn to_worklet(&self) -> Worklet {
+        let mut args = vec![self.value, self.inputs.len() as u32];
+        args.extend(self.inputs.iter().map(|x| x.to_bits()));
+        args.push(self.tracks.len() as u32);
+        for (channel, outputs) in &self.tracks {
+            args.extend([*channel, outputs.len() as u32]);
+            args.extend(outputs);
+        }
+        Worklet {
+            id: ids::SAMPLED,
+            args,
+        }
     }
 }
 

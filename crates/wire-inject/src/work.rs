@@ -266,6 +266,11 @@ pub struct Eased {
     /// The border's colour, `0xAARRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border: Option<u32>,
+    /// The corners' radius, in logical pixels, eased by a second worklet on
+    /// the node. A node whose corners differ at rest changes at once, since
+    /// the engine moves one radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
     /// 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
@@ -281,6 +286,21 @@ pub struct Eased {
     pub release: Ease,
 }
 
+impl Eased {
+    /// Whether the rule moves anything.
+    pub fn moves(&self) -> bool {
+        self.moves_shape() || self.color.is_some()
+    }
+
+    /// Whether it moves more than a text node's colour.
+    pub fn moves_shape(&self) -> bool {
+        self.background.is_some()
+            || self.border.is_some()
+            || self.radius.is_some()
+            || self.opacity.is_some()
+    }
+}
+
 /// The look at rest of an [`Eased`] rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,6 +309,8 @@ pub struct EasedRest {
     pub background: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,13 +331,30 @@ pub struct Pressed {
     /// 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
-    /// How the colours move in when the node is pressed. `None` keeps the
+    /// The corners' radius, and the one at rest where a rule sets it, eased
+    /// by a second worklet on the node. A node whose corners differ at rest
+    /// changes at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_rest: Option<f32>,
+    /// How the look moves in when the node is pressed. `None` keeps the
     /// worklet's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press: Option<Ease>,
     /// How they move back when it is let go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<Ease>,
+}
+
+impl Pressed {
+    /// Whether the rule draws anything.
+    pub fn draws(&self) -> bool {
+        self.background.is_some()
+            || self.border.is_some()
+            || self.radius.is_some()
+            || self.opacity.is_some()
+    }
 }
 
 /// How the motion engine moves a value: a timed curve or a spring.

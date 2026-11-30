@@ -10,8 +10,8 @@
 //! `selected` is drawn in the state the guest marks
 //! (`rekindle_wire_inject::style::state_rules`), after every rule without
 //! a state so it wins on the same cell. A `transition` there eases the
-//! fill, the border's colour, the opacity and a text's colour on the
-//! guest's motion engine. The phones have no pointer and draw no `hover`,
+//! fill, the border's colour, the radius, the opacity and a text's colour on
+//! the guest's motion engine. The phones have no pointer and draw no `hover`,
 //! and no `focused`. The moves (`move-to`) don't reach the phones: the
 //! support table has none for them.
 
@@ -61,12 +61,13 @@ fn of_surface(s: &SurfaceStyle) -> Style {
 }
 
 /// What a rule's transition eases on a phone: the fill, the border's
-/// colour, the opacity and a text's colour.
+/// colour, the radius, the opacity and a text's colour.
 fn eases(t: &Transition) -> Eases {
     use rekindle_plugin_host::model::style::Property;
     Eases {
         background: t.animates(Property::Background),
         border: t.animates(Property::Border),
+        radius: t.animates(Property::Radius),
         opacity: t.animates(Property::Opacity),
         color: t.animates(Property::Color),
     }
@@ -237,6 +238,7 @@ pub(crate) fn rows(
                     style::Fill::Solid(c) | style::Fill::Linear { from: c, .. } => c,
                 }),
                 border: s.border.map(|(_, c)| c),
+                radius: s.radius,
                 opacity: s.opacity,
                 color: s.color,
             };
@@ -275,6 +277,7 @@ pub(crate) fn rows(
             eases: Eases {
                 background: a.background || b.background,
                 border: a.border || b.border,
+                radius: a.radius || b.radius,
                 opacity: a.opacity || b.opacity,
                 color: a.color || b.color,
             },

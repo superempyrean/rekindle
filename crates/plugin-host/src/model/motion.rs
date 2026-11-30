@@ -239,8 +239,8 @@ pub fn transition_support(
     match (platform, property) {
         // The phones ease a state's look on the client's motion engine, a
         // button's through its own worklet and a row's or a selection's
-        // through one of rekindle's. The engine eases colours and opacity,
-        // not sizes.
+        // through one of rekindle's. The engine moves one radius a view, so
+        // corners that differ at rest change at once.
         (Some(Desktop), Background | Border | Radius | Color)
         | (Some(Android | Ios), Background | Opacity) => (Support::Full, ""),
         // The frames of a transition change what the client drew last,
@@ -249,6 +249,10 @@ pub fn transition_support(
         (Some(Desktop), Opacity) => (
             Support::Approximate,
             "During an opacity transition the surface's children keep their opacity, and take the new one when it ends.",
+        ),
+        (Some(Android | Ios), Radius) => (
+            Support::Approximate,
+            "A radius eases where the surface's corners are equal; corners that differ change at once.",
         ),
         (Some(Android | Ios), Border) => (
             Support::Approximate,
@@ -486,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_animates_the_quad_and_phones_change_at_once() {
+    fn each_platform_says_what_it_animates() {
         let desktop = Some(Platform::Desktop);
         assert_eq!(
             transition_support(desktop, Property::Background).0,
@@ -498,6 +502,10 @@ mod tests {
         );
         assert_eq!(
             transition_support(Some(Platform::Android), Property::Radius).0,
+            Support::Approximate
+        );
+        assert_eq!(
+            transition_support(Some(Platform::Preview), Property::Radius).0,
             Support::None
         );
     }
