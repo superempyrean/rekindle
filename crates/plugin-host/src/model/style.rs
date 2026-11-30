@@ -490,12 +490,13 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
             (Support::None, "The preview keeps the client's layout.")
         }
         // The host writes the server list's width into its view's cached
-        // style. The channel and member lists are sized by their own roots
-        // inside views the client renders in place, before any hook sees
-        // them; the parts of a row and the buttons by what they hold.
+        // style, and the channel list's where the client keeps it. The
+        // member list is sized by its own root inside a view the client
+        // renders in place, before any hook sees it; the parts of a row and
+        // the buttons by what they hold.
         (Desktop, Property::Width) => (
             Approximate,
-            "Width is drawn on the server list; the channel and member lists and other surfaces keep the client's sizes.",
+            "Width is drawn on the server and channel lists; the member list and other surfaces keep the client's sizes.",
         ),
         // The width is the guest's own `width` cell on the surface's node;
         // a region its parent sizes can keep the parent's size.
@@ -537,7 +538,7 @@ pub fn move_support(
         // row. The host takes it out and draws a row of its own.
         (Some(Desktop), "guild-list") => (
             Support::Approximate,
-            "The server list becomes a row of rekindle's own across the top: Home, then each server by its initials in the user's order, folders flattened, without unread or mention badges.",
+            "The server list becomes a row of rekindle's own across the top: Home, then the servers in the user's order with their icons, unread marks and mentions. A folder opens into the row. Unread direct messages and the buttons that add or find a server aren't in it.",
         ),
         (Some(Desktop), _) => (Support::Full, ""),
         // The phones show the members on their own screen, not beside the

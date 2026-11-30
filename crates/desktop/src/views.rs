@@ -80,7 +80,9 @@ fn offsets(insns: &[Instruction]) -> Option<Views> {
         .iter()
         .filter_map(|i| {
             let imm = match i.code() {
-                Code::Add_rm64_imm32 if i.op0_kind() == OpKind::Register => i.immediate32() as u64,
+                Code::Add_rm64_imm32 if i.op0_kind() == OpKind::Register => {
+                    u64::from(i.immediate32())
+                }
                 Code::Lea_r64_m if i.memory_index() == iced_x86::Register::None => {
                     i.memory_displacement64()
                 }

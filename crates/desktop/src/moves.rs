@@ -107,16 +107,24 @@ const MOVES: &[Move] = &[MEMBERS_LEFT, GUILDS_TOP];
 /// which the view lays out inside that box. The user panels are as wide as
 /// the server and channel lists and narrow with them.
 ///
-/// The channel and member lists aren't here. Each one's width is the style
-/// of its own root, `sidebar-nav` (the width the resize handle sets) and
-/// `member-list-aside`, inside a view the client renders in place with an
-/// element that isn't a `Div`, so no child loop sees them before they lay
-/// out. The elements around them can be resized, but the lists would be
-/// cut off, not narrowed.
+/// The channel list's is the width the client keeps for its sidebar, which
+/// the resize handle sets ([`crate::sidebar`]), so its relayout names
+/// [`SIDEBAR`] for a child. The client then sizes the list, the column
+/// beside it and the user panels itself.
+///
+/// The member list isn't here. The widths the client keeps are the sidebars',
+/// not the member list's, whose width is the style of its own root, `member-list-aside`, inside a view the client
+/// renders in place with an element that isn't a `Div`, so no child loop
+/// sees it before it lays out. The elements around it can be resized, but
+/// the list would be cut off, not narrowed.
 pub struct Width {
     pub surface: &'static str,
     pub relayout: &'static [(&'static str, &'static str, bool, LayoutStyle)],
 }
+
+/// The child of a relayout whose width goes where the client keeps its
+/// sidebar's ([`crate::sidebar`]). No element has the id.
+pub const SIDEBAR: &str = "#sidebar";
 
 /// A relayout that takes the theme's width and gives room.
 const ROOM: LayoutStyle = LayoutStyle {
@@ -124,27 +132,33 @@ const ROOM: LayoutStyle = LayoutStyle {
     ..LayoutStyle::NONE
 };
 
-const WIDTHS: &[Width] = &[Width {
-    surface: "guild-list",
-    relayout: &[
-        ("app-body", "@rail-nav", true, ROOM),
-        (
-            "app-body > ~(rail-nav)",
-            "rail-nav",
-            true,
-            LayoutStyle::NONE,
-        ),
-        (
-            "app-body > ~(user-panels)",
-            "user-panels",
-            false,
-            LayoutStyle {
-                narrow_by_room: true,
-                ..LayoutStyle::NONE
-            },
-        ),
-    ],
-}];
+const WIDTHS: &[Width] = &[
+    Width {
+        surface: "channel-list",
+        relayout: &[("app-body", SIDEBAR, true, LayoutStyle::NONE)],
+    },
+    Width {
+        surface: "guild-list",
+        relayout: &[
+            ("app-body", "@rail-nav", true, ROOM),
+            (
+                "app-body > ~(rail-nav)",
+                "rail-nav",
+                true,
+                LayoutStyle::NONE,
+            ),
+            (
+                "app-body > ~(user-panels)",
+                "user-panels",
+                false,
+                LayoutStyle {
+                    narrow_by_room: true,
+                    ..LayoutStyle::NONE
+                },
+            ),
+        ],
+    },
+];
 
 /// Where `surface`'s `width` is laid out, if this table knows.
 pub fn width(surface: &str) -> Option<&'static Width> {
@@ -182,12 +196,7 @@ pub(crate) fn moves_in(
                 .chain(m.relayout.iter().flat_map(|(p, c, _)| [*p, *c]))
                 .chain(m.bar)
                 .filter(|p| *p != "~")
-                .all(|p| {
-                    has_ids(
-                        image,
-                        &p.replace("~(", "").replace(')', "").replace('@', ""),
-                    )
-                })
+                .all(|p| has_ids(image, &p.replace("~(", "").replace([')', '@'], "")))
         })
         .map(|m| m.place.to_string())
         .collect()
