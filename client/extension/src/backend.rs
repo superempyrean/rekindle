@@ -515,6 +515,25 @@ impl ClientBackend for DetourBackend {
         client::read(client::Client::guild_ids).unwrap_or_default()
     }
 
+    fn guild_folders(&self) -> Vec<api::GuildFolder> {
+        cache().map_or_else(Vec::new, |c| c.guild_folders())
+    }
+
+    fn read_state(&self, channel: u64) -> Option<api::ReadState> {
+        cache()?.read_state(channel)
+    }
+
+    fn guild_read_state(&self, guild: u64) -> api::GuildReadState {
+        match cache() {
+            Some(c) => c.guild_read_state(guild),
+            None => api::GuildReadState {
+                guild,
+                unread: false,
+                mentions: 0,
+            },
+        }
+    }
+
     fn guild(&self, id: u64) -> Option<api::Guild> {
         if let Some(c) = cache() {
             return c.guild(id);

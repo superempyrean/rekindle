@@ -24,6 +24,8 @@
 //! | `relationships` | user | `{id, type, user_id, since}` |
 //! | `messages` | channel:message | a message, with its author |
 //! | `user_guild_settings` | guild | the guild's notification settings, with `muted` |
+//! | `read_states` | channel | `{ack_message_id, last_message_id, mention_count, flags}` |
+//! | `user_settings_proto` | `settings.v2` | `{guild_folders, guild_positions}` |
 //!
 //! The store holds what the client keeps between launches: every guild, its
 //! channels and roles, the members and users the client has seen, and the
@@ -31,7 +33,7 @@
 //! else answers nothing.
 
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::api;
 use crate::backend::gateway::convert;
@@ -410,6 +412,104 @@ impl CacheStore {
         convert::relationship(&r).map(|r| r.kind)
     }
 
+    /// The sidebar as folders, top to bottom. A guild outside any folder is
+    /// a folder of its own with no id. The client lists those above the
+    /// folders, the newest guild first.
+    pub fn guild_folders(&self) -> Vec<api::GuildFolder> {
+        let ids = self.guild_ids();
+        let stored: StoredSettings = self
+            .row("user_settings_proto", "settings.v2")
+            .unwrap_or_default();
+        let folders: Vec<api::GuildFolder> = stored
+            .guild_folders
+            .into_iter()
+            .map(|f| api::GuildFolder {
+                id: f.id,
+                name: f.name.filter(|n| !n.is_empty()),
+                color: f.color.map(convert::rgb),
+                guilds: f
+                    .guild_ids
+                    .into_iter()
+                    .filter(|g| ids.contains(g))
+                    .collect(),
+            })
+            .filter(|f| !f.guilds.is_empty())
+            .collect();
+        let placed: BTreeSet<u64> = folders.iter().flat_map(|f| f.guilds.clone()).collect();
+        let mut loose: Vec<u64> = ids.into_iter().filter(|g| !placed.contains(g)).collect();
+        loose.sort_unstable_by(|a, b| b.cmp(a));
+        loose
+            .into_iter()
+            .map(|g| api::GuildFolder {
+                id: None,
+                name: None,
+                color: None,
+                guilds: vec![g],
+            })
+            .chain(folders)
+            .collect()
+    }
+
+    /// A channel's read state. A channel without a row of its own was read
+    /// up to when the user joined its guild.
+    pub fn read_state(&self, channel: u64) -> Option<api::ReadState> {
+        let (guild, c) = self.locate(channel)?;
+        let stored: Option<StoredReadState> = self.row("read_states", &key(channel));
+        let joined = self.guild_record(guild).and_then(|g| g.joined_at_ms);
+        Some(api::ReadState {
+            channel,
+            unread: unread(c.last_message_id, stored.as_ref(), joined),
+            mentions: stored.as_ref().map_or(0, |s| s.mention_count),
+            last_read: stored.as_ref().and_then(|s| s.ack_message_id),
+            manual: false,
+        })
+    }
+
+    /// A guild's read state over the channels the user can view. It is
+    /// unread when a text or announcement channel that isn't muted has a
+    /// message after the user's last read one, and never in a muted guild.
+    /// The mentions count every channel, muted or not.
+    pub fn guild_read_state(&self, guild: u64) -> api::GuildReadState {
+        let channels = self.channels(guild, false);
+        let keys: Vec<String> = channels.iter().map(|c| key(c.id)).collect();
+        let states: BTreeMap<u64, StoredReadState> = self
+            .reader
+            .get_many("read_states", &keys)
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.parse().ok()?, parse(&v)?)))
+            .collect();
+        let settings: StoredGuildSettings = self
+            .row("user_guild_settings", &key(guild))
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let muted: BTreeSet<u64> = settings
+            .channel_overrides
+            .iter()
+            .filter(|o| o.muted && !expired(o.mute_config.as_ref(), now))
+            .map(|o| o.channel_id)
+            .collect();
+        let guild_muted = settings.muted && !expired(settings.mute_config.as_ref(), now);
+        let joined = self.guild_record(guild).and_then(|g| g.joined_at_ms);
+        let mut out = api::GuildReadState {
+            guild,
+            unread: false,
+            mentions: 0,
+        };
+        for c in &channels {
+            let s = states.get(&c.id);
+            out.mentions += s.map_or(0, |s| s.mention_count);
+            let quiet = guild_muted
+                || muted.contains(&c.id)
+                || c.parent.is_some_and(|p| muted.contains(&p));
+            if !quiet && UNREAD_KINDS.contains(&c.kind) && unread(c.last_message, s, joined) {
+                out.unread = true;
+            }
+        }
+        out
+    }
+
     pub fn relationships(&self) -> Vec<api::Relationship> {
         self.reader
             .scan("relationships", "")
@@ -600,6 +700,84 @@ impl CacheStore {
         roles.sort_by_key(|r| std::cmp::Reverse(r.position));
         roles.first().map(|r| r.color)
     }
+}
+
+/// The channel kinds whose new messages mark a guild unread: text and
+/// announcement channels.
+const UNREAD_KINDS: [u16; 2] = [0, 5];
+/// Discord's epoch, in Unix milliseconds.
+const DISCORD_EPOCH: u64 = 1_420_070_400_000;
+
+/// A `read_states` row.
+#[derive(serde::Deserialize)]
+struct StoredReadState {
+    #[serde(default, deserialize_with = "wire::opt_snowflake")]
+    ack_message_id: Option<u64>,
+    /// The channel's newest message, as the client last saw it.
+    #[serde(default, deserialize_with = "wire::opt_snowflake")]
+    last_message_id: Option<u64>,
+    #[serde(default, deserialize_with = "wire::nullable")]
+    mention_count: u32,
+}
+
+/// Whether a channel whose newest message is `last` has one after the
+/// user's last read one. Without a row, that is the guild's join time.
+fn unread(last: Option<u64>, s: Option<&StoredReadState>, joined_ms: Option<u64>) -> bool {
+    let last = last.max(s.and_then(|s| s.last_message_id)).unwrap_or(0);
+    let ack = match s.and_then(|s| s.ack_message_id) {
+        Some(ack) => ack,
+        None => joined_ms.map_or(u64::MAX, |ms| ms.saturating_sub(DISCORD_EPOCH) << 22),
+    };
+    last > ack
+}
+
+/// A `user_guild_settings` row, as much as the read state needs.
+#[derive(serde::Deserialize, Default)]
+struct StoredGuildSettings {
+    #[serde(default, deserialize_with = "wire::nullable")]
+    muted: bool,
+    mute_config: Option<MuteConfig>,
+    #[serde(default, deserialize_with = "wire::nullable")]
+    channel_overrides: Vec<StoredOverride>,
+}
+
+#[derive(serde::Deserialize)]
+struct StoredOverride {
+    #[serde(deserialize_with = "wire::snowflake")]
+    channel_id: u64,
+    #[serde(default, deserialize_with = "wire::nullable")]
+    muted: bool,
+    mute_config: Option<MuteConfig>,
+}
+
+#[derive(serde::Deserialize)]
+struct MuteConfig {
+    end_time: Option<String>,
+}
+
+/// Whether a mute with `config` ended before `now`. A mute without an end
+/// lasts until the user turns it off.
+fn expired(config: Option<&MuteConfig>, now: u64) -> bool {
+    config
+        .and_then(|c| c.end_time.as_deref())
+        .and_then(convert::iso_ms)
+        .is_some_and(|end| end <= now)
+}
+
+/// `user_settings_proto`'s `settings.v2`: the sidebar's folders.
+#[derive(serde::Deserialize, Default)]
+struct StoredSettings {
+    #[serde(default, deserialize_with = "wire::nullable")]
+    guild_folders: Vec<StoredFolder>,
+}
+
+#[derive(serde::Deserialize)]
+struct StoredFolder {
+    id: Option<u64>,
+    name: Option<String>,
+    color: Option<u32>,
+    #[serde(default, deserialize_with = "wire::snowflakes")]
+    guild_ids: Vec<u64>,
 }
 
 /// A guild's row: the gateway's `properties`, its roles and counts.

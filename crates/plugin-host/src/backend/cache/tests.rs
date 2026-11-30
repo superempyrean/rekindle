@@ -285,3 +285,110 @@ fn the_users_own_membership_is_kept_apart() {
     assert_eq!(me.roles, [7]);
     assert!(s.member(GUILD, FRIEND).is_none());
 }
+
+#[test]
+fn read_states_and_folders_come_from_the_store() {
+    const LOUD: u64 = 500;
+    const QUIET: u64 = 600;
+    const NEW: u64 = 700;
+    const LEFT: u64 = 800;
+    const JOINED_MS: u64 = 1_700_000_000_000;
+    let joined = (JOINED_MS - DISCORD_EPOCH) << 22;
+    let (before, after) = (joined - (5 << 22), joined + (5 << 22));
+    let text = |id: u64, guild: u64, last: u64| json!({"id": id.to_string(), "type": 0, "guild_id": guild.to_string(), "name": "c", "position": 0, "nsfw": false, "recipients": [], "last_message_id": last.to_string()});
+    let mut m = Memory::default();
+    m.put("meta", "me", &user(ME));
+    m.put(
+        "meta",
+        "guild_order",
+        &json!([LOUD.to_string(), QUIET.to_string(), NEW.to_string()]),
+    );
+    for g in [LOUD, QUIET, NEW] {
+        m.put(
+            "guilds",
+            &key(g),
+            &json!({
+                "properties": {"id": g.to_string(), "name": "g", "owner_id": ME.to_string(), "features": []},
+                "roles": [{"id": g.to_string(), "name": "@everyone", "color": 0, "position": 0, "permissions": "1024"}],
+                "joined_at_ms": JOINED_MS
+            }),
+        );
+        m.put("members", &pair(g, ME), &member(ME, &[], None));
+    }
+    // LOUD: one channel read up to 1000 with two mentions, one muted with a
+    // mention, one without a row whose newest message is after the join.
+    m.put("channels", &pair(LOUD, 501), &text(501, LOUD, 2000));
+    m.put("channels", &pair(LOUD, 502), &text(502, LOUD, 3000));
+    m.put("channels", &pair(LOUD, 503), &text(503, LOUD, after));
+    m.put(
+        "read_states",
+        &key(501),
+        &json!({"ack_message_id": "1000", "mention_count": 2}),
+    );
+    m.put(
+        "read_states",
+        &key(502),
+        &json!({"ack_message_id": "1", "mention_count": 1, "last_message_id": "3000"}),
+    );
+    m.put(
+        "user_guild_settings",
+        &key(LOUD),
+        &json!({"muted": false, "channel_overrides": [{"channel_id": "502", "muted": true, "mute_config": null}]}),
+    );
+    // QUIET: muted with no end, so its mentions show and its unread doesn't.
+    m.put("channels", &pair(QUIET, 601), &text(601, QUIET, 5));
+    m.put(
+        "read_states",
+        &key(601),
+        &json!({"ack_message_id": "1", "mention_count": 3}),
+    );
+    m.put(
+        "user_guild_settings",
+        &key(QUIET),
+        &json!({"muted": true, "mute_config": {"end_time": null}}),
+    );
+    // NEW: a mute that ended, a channel without a row from before the join
+    // and one read up to 10 with a newer message.
+    m.put("channels", &pair(NEW, 701), &text(701, NEW, before));
+    m.put("channels", &pair(NEW, 702), &text(702, NEW, 20));
+    m.put("read_states", &key(702), &json!({"ack_message_id": "10"}));
+    m.put(
+        "user_guild_settings",
+        &key(NEW),
+        &json!({"muted": true, "mute_config": {"end_time": "2020-01-01T00:00:00.000000+00:00"}}),
+    );
+    m.put(
+        "user_settings_proto",
+        "settings.v2",
+        &json!({"guild_folders": [{"id": 9, "name": "", "color": 255, "guild_ids": [QUIET.to_string(), LEFT.to_string()]}], "guild_positions": []}),
+    );
+    let s = CacheStore::new(Box::new(m));
+
+    let loud = s.guild_read_state(LOUD);
+    assert!(loud.unread);
+    assert_eq!(loud.mentions, 3);
+    let quiet = s.guild_read_state(QUIET);
+    assert!(!quiet.unread);
+    assert_eq!(quiet.mentions, 3);
+    assert!(s.guild_read_state(NEW).unread);
+
+    let read = s.read_state(501).unwrap();
+    assert!(read.unread);
+    assert_eq!((read.mentions, read.last_read), (2, Some(1000)));
+    assert!(s.read_state(503).unwrap().unread);
+    assert!(!s.read_state(701).unwrap().unread);
+
+    let folders = s.guild_folders();
+    let shape: Vec<(Option<u64>, Vec<u64>)> =
+        folders.iter().map(|f| (f.id, f.guilds.clone())).collect();
+    assert_eq!(
+        shape,
+        [
+            (None, vec![NEW]),
+            (None, vec![LOUD]),
+            (Some(9), vec![QUIET])
+        ]
+    );
+    assert_eq!(folders[2].name, None);
+    assert_eq!(folders[2].color, Some(convert::rgb(255)));
+}
