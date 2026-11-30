@@ -3,7 +3,7 @@
 //! process's wasmtime engine, which compiles it.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -66,7 +66,8 @@ impl Inspection {
     }
 }
 
-/// The process's wasmtime engine and the thread that advances its epoch.
+/// The process's wasmtime engine and the thread that advances its epoch
+/// while a call with a time limit runs ([`Timed`]).
 struct Shared {
     engine: Engine,
     ticker: std::thread::JoinHandle<()>,
@@ -75,6 +76,35 @@ struct Shared {
 static ENGINE: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
 static UNLOADABLE: AtomicBool = AtomicBool::new(false);
 static STOP_TICKER: AtomicBool = AtomicBool::new(false);
+/// The [`Timed`] calls running in the process.
+static TIMED: AtomicUsize = AtomicUsize::new(0);
+/// How often the epoch thread has advanced the epoch.
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// A call into a plugin with a time limit. The epoch thread advances the
+/// epoch while one lives, which is when a store checks its limit, and is
+/// parked the rest of the time.
+pub(super) struct Timed(());
+
+impl Timed {
+    pub(super) fn start() -> Self {
+        // The epoch thread parks only after it reads a count of zero, and an
+        // unpark before the park makes that park return, so the order of the
+        // two can't leave it parked with a call running.
+        if TIMED.fetch_add(1, Ordering::SeqCst) == 0
+            && let Some(shared) = &*ENGINE.lock().unwrap()
+        {
+            shared.ticker.thread().unpark();
+        }
+        Timed(())
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        TIMED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Build the engine without wasmtime's process-wide trap handler and
 /// without its compiler's thread pool, whose threads never end, so that the
@@ -92,9 +122,10 @@ pub fn shutdown_engine() {
     let Some(shared) = ENGINE.lock().unwrap().take() else {
         return;
     };
-    STOP_TICKER.store(true, Ordering::Relaxed);
+    STOP_TICKER.store(true, Ordering::SeqCst);
+    shared.ticker.thread().unpark();
     let _ = shared.ticker.join();
-    STOP_TICKER.store(false, Ordering::Relaxed);
+    STOP_TICKER.store(false, Ordering::SeqCst);
 }
 
 /// The process's wasmtime engine, shared by every runtime: a compiled
@@ -110,7 +141,8 @@ pub fn engine() -> Result<Engine> {
     config.wasm_component_model(true);
     config.consume_fuel(true);
     // Running wasm checks the engine's epoch, which a thread advances every
-    // EPOCH_TICK, so a call's wall-clock limit is enforced to about a tick.
+    // EPOCH_TICK while a call with a time limit runs, so the limit is
+    // enforced to about a tick.
     config.epoch_interruption(true);
     // Without the trap handler and the compiler's thread pool, nothing of
     // the engine's outlives it.
@@ -147,9 +179,14 @@ pub fn engine() -> Result<Engine> {
     let ticker = std::thread::Builder::new()
         .name("rekindle-epoch".into())
         .spawn(move || {
-            while !STOP_TICKER.load(Ordering::Relaxed) {
+            while !STOP_TICKER.load(Ordering::SeqCst) {
+                if TIMED.load(Ordering::SeqCst) == 0 {
+                    std::thread::park();
+                    continue;
+                }
                 std::thread::sleep(EPOCH_TICK);
                 ticker.increment_epoch();
+                TICKS.fetch_add(1, Ordering::Relaxed);
             }
         })
         .context("starting the epoch thread")?;
@@ -260,4 +297,34 @@ fn interface_of(name: &str) -> Result<&str> {
         );
     }
     Ok(iface)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// How often the epoch advanced while `d` passed.
+    fn ticks_in(d: Duration) -> u64 {
+        let before = TICKS.load(Ordering::Relaxed);
+        std::thread::sleep(d);
+        TICKS.load(Ordering::Relaxed) - before
+    }
+
+    /// No other unit test of this crate makes a call with a time limit.
+    #[test]
+    fn the_epoch_advances_only_while_a_timed_call_runs() {
+        engine().unwrap();
+        for _ in 0..2 {
+            let call = Timed::start();
+            let nested = Timed::start();
+            assert!(ticks_in(Duration::from_millis(200)) > 2);
+            drop(nested);
+            assert!(ticks_in(Duration::from_millis(200)) > 2);
+            drop(call);
+            // The tick under way when the last call ended.
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(ticks_in(Duration::from_millis(100)), 0);
+        }
+    }
 }

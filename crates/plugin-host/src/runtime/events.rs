@@ -146,6 +146,7 @@ impl Runtime {
                 continue;
             }
             let limit = self.config.limits.event_time;
+            let _ticking = super::inspect::Timed::start();
             self.plugins[idx].store.data_mut().clock = Some(state::EventClock::new(limit));
             self.call(idx, |h, store| match &h.events {
                 Some(e) => e.call_on_events(store, &batch),
