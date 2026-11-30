@@ -370,10 +370,8 @@ pub fn poll() {
 }
 
 /// A test run hands the plugins a REST request the client would send by
-/// writing it to this file in the config dir, one `METHOD URL` a line with
-/// its body after a tab. The host runs it past the plugins' `http-filter`s
-/// and logs what they made of it. Nothing is sent: a run can check a
-/// plugin that rewrites a message without sending one.
+/// writing it to this file in the config dir, as
+/// [`crate::embedded::net::test_requests`] reads it.
 const TEST_HTTP: &str = "http.txt";
 
 fn poll_test_http() {
@@ -386,21 +384,7 @@ fn poll_test_http() {
     }
     // Written in place, as the app can't create files in the config dir.
     let _ = std::fs::write(&path, "");
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let (head, body) = match line.split_once('\t') {
-            Some((h, b)) => (h, Some(b)),
-            None => (line, None),
-        };
-        let Some((method, url)) = head.trim().split_once(' ') else {
-            log(&format!("test http {head:?}: want METHOD URL"));
-            continue;
-        };
-        let (decision, _) = crate::embedded::net::http_request(method, url.trim(), body);
-        log(&format!(
-            "test http {method} {} -> {decision:?}",
-            url.trim()
-        ));
-    }
+    crate::embedded::net::test_requests(&text, log);
 }
 
 /// A picker asks for the next press by leaving `press` in this file in the

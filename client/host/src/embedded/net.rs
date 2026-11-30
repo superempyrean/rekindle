@@ -298,6 +298,26 @@ pub fn http_request(method: &str, url: &str, body: Option<&str>) -> (Decision, O
     (wait(&answer, HTTP_WAIT).unwrap_or(Decision::Pass), Some(id))
 }
 
+/// Run a test run's requests past the plugins' `http-filter`s, one `METHOD
+/// URL` a line with its body after a tab, and log what they made of each.
+/// Nothing is sent, so a run can check a plugin that rewrites a message
+/// without sending one.
+pub fn test_requests(text: &str, log: impl Fn(&str)) {
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (head, body) = match line.split_once('\t') {
+            Some((h, b)) => (h, Some(b)),
+            None => (line, None),
+        };
+        let Some((method, url)) = head.trim().split_once(' ') else {
+            log(&format!("test http {head:?}: want METHOD URL"));
+            continue;
+        };
+        let url = url.trim();
+        let (decision, _) = http_request(method, url, body);
+        log(&format!("test http {method} {url} -> {decision:?}"));
+    }
+}
+
 /// Run the response to request `id` past the plugins' `http-filter`s,
 /// before the client reads it. `Some` with the body to read instead.
 #[must_use]
