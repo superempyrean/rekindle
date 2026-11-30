@@ -237,7 +237,12 @@ pub fn transition_support(
         "Transitions aren't drawn on this device; the surface changes at once.",
     );
     match (platform, property) {
-        (Some(Desktop), Background | Border | Radius | Color) => (Support::Full, ""),
+        // The phones ease a state's look on the client's motion engine, a
+        // button's through its own worklet and a row's or a selection's
+        // through one of rekindle's. The engine eases colours and opacity,
+        // not sizes.
+        (Some(Desktop), Background | Border | Radius | Color)
+        | (Some(Android | Ios), Background | Opacity) => (Support::Full, ""),
         // The frames of a transition change what the client drew last,
         // which holds the surface's own fill, border and text, not its
         // children's.
@@ -245,11 +250,6 @@ pub fn transition_support(
             Support::Approximate,
             "During an opacity transition the surface's children keep their opacity, and take the new one when it ends.",
         ),
-        // The phones ease a state's look on the client's motion engine, a
-        // button's through its own worklet and a row's or a selection's
-        // through one of rekindle's. The engine eases colours and opacity,
-        // not sizes.
-        (Some(Android | Ios), Background | Opacity) => (Support::Full, ""),
         (Some(Android | Ios), Border) => (
             Support::Approximate,
             "A border's colour eases and its width changes at once.",
