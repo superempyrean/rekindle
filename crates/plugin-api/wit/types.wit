@@ -215,6 +215,7 @@ interface types {
         roles: list<snowflake>,
         joined-ms: option<u64>,
         boosting-since-ms: option<u64>,
+        /// When the member's timeout ends; none once it has.
         timed-out-until-ms: option<u64>,
         /// Membership screening not yet passed.
         pending: bool,

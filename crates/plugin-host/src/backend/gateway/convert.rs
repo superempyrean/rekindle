@@ -588,6 +588,18 @@ pub fn voice_state(v: &wire::VoiceState) -> Option<api::VoiceState> {
     })
 }
 
+/// When a timeout ends, unless it has: Discord keeps the time on the member
+/// afterwards.
+fn timeout_end(until: Option<&str>, now_ms: u64) -> Option<u64> {
+    until.and_then(iso_ms).filter(|&t| t > now_ms)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 pub fn member(guild: u64, m: &wire::Member) -> Option<api::Member> {
     Some(api::Member {
         guild,
@@ -596,7 +608,7 @@ pub fn member(guild: u64, m: &wire::Member) -> Option<api::Member> {
         roles: m.roles.clone(),
         joined_ms: m.joined_at.as_deref().and_then(iso_ms),
         boosting_since_ms: m.premium_since.as_deref().and_then(iso_ms),
-        timed_out_until_ms: m.communication_disabled_until.as_deref().and_then(iso_ms),
+        timed_out_until_ms: timeout_end(m.communication_disabled_until.as_deref(), now_ms()),
         pending: m.pending,
         avatar: m.avatar.clone(),
         banner: m.banner.clone(),
@@ -607,4 +619,18 @@ pub fn member(guild: u64, m: &wire::Member) -> Option<api::Member> {
         deaf: m.deaf,
         unusual_dm_activity_until_ms: m.unusual_dm_activity_until.as_deref().and_then(iso_ms),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ended_timeout_is_none() {
+        let text = "2026-11-30T12:00:00.000000+00:00";
+        let (until, end) = (Some(text), iso_ms(text).unwrap());
+        assert_eq!(timeout_end(until, end - 1), Some(end));
+        assert_eq!(timeout_end(until, end), None);
+        assert_eq!(timeout_end(None, 0), None);
+    }
 }
