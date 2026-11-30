@@ -43,12 +43,28 @@ pub(crate) struct MessageMap {
     /// group. Without it a message read from the screen has no author.
     #[serde(default)]
     pub(crate) author_prefix: Option<String>,
+    /// The `accessibilityId`s of a row's other nodes, before the message's
+    /// id. A message with no text has no content node.
+    #[serde(default)]
+    pub(crate) row_prefixes: Vec<String>,
 }
 
 impl MessageMap {
     /// The content of message `id`.
     pub(crate) fn content(&self, id: u64) -> Selector {
         Selector::cell(a11y::ID, &format!("{}{id}", self.content_prefix))
+    }
+
+    /// Any node the guest gives message `id`'s id.
+    pub(crate) fn node_of(&self, id: u64) -> Selector {
+        let prefixes = std::iter::once(&self.content_prefix)
+            .chain(&self.author_prefix)
+            .chain(&self.row_prefixes);
+        Selector::Any(
+            prefixes
+                .map(|p| Selector::cell(a11y::ID, &format!("{p}{id}")))
+                .collect(),
+        )
     }
 }
 

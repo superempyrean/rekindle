@@ -271,9 +271,13 @@ pub(crate) fn mounts(
             right: ROW_PADDING,
             gutter: messages.indent - ROW_PADDING,
         });
+        // Each goes right after its row, ahead of the ones before it in the
+        // list, so the oldest of a row's ghosts is last here.
+        let mut ghosts: Vec<_> = ghosts.iter().collect();
+        ghosts.sort_by_key(|(g, _)| std::cmp::Reverse(g.id));
         out.extend(
             ghosts
-                .iter()
+                .into_iter()
                 .filter_map(|(g, after)| ghost(messages, row, shape, g, *after)),
         );
     }
@@ -439,7 +443,7 @@ fn ghost(
     ];
     let row = Selector::All(vec![
         Selector::cell(a11y::ID, row),
-        Selector::Has(Box::new(messages.content(after))),
+        Selector::Has(Box::new(messages.node_of(after))),
     ]);
     Some(Mount {
         under: row.clone().parent_of(),
@@ -627,6 +631,73 @@ mod tests {
         .unwrap();
         e.filter(&t.to_bytes()).unwrap();
         assert_eq!(e.mirror().node(1).unwrap().children, [2, 4, mount.root, 6]);
+    }
+
+    /// An image with no text has no content node, so its row is found by
+    /// another of the message's ids.
+    #[test]
+    fn a_ghost_follows_the_row_of_a_message_without_text() {
+        use rekindle_wire::{NodeOp, Turn};
+        let g = GhostItem {
+            plugin: "dev.test.log".into(),
+            channel: 5,
+            id: 30,
+            author: "someone".into(),
+            text: "gone".into(),
+            style: "deleted".into(),
+        };
+        for id in ["message.author:20", "message.avatar:20"] {
+            let messages: MessageMap = serde_json::from_str(
+                r#"{"content_prefix": "message.content:", "highlight": "f0b232ff",
+                    "row": "message-row", "indent": 68,
+                    "author_prefix": "message.author:",
+                    "row_prefixes": ["message.avatar:"]}"#,
+            )
+            .unwrap();
+            let later = GhostItem {
+                id: 35,
+                ..g.clone()
+            };
+            let m = mounts(
+                &map(),
+                Some(&messages),
+                &[],
+                (&[], None),
+                &[(g.clone(), 20), (later, 20)],
+                &BTreeMap::new(),
+            );
+            let [second, first] = &m[..] else {
+                panic!("{m:?}")
+            };
+            let mut t = Turn::new();
+            for (node, aid) in [(1, ""), (2, "message-row"), (3, id), (4, "message-row")] {
+                t.push(NodeOp::Create {
+                    node,
+                    kind: ElementKind::VIEW,
+                    props: vec![(a11y::ID, Value::Str(aid.into()))],
+                });
+            }
+            t.push(NodeOp::Children {
+                node: 2,
+                children: vec![3],
+            });
+            t.push(NodeOp::Children {
+                node: 1,
+                children: vec![2, 4],
+            });
+            t.push(NodeOp::Root { node: 1 });
+            let mut e = rekindle_wire_inject::Engine::new(rekindle_wire_inject::Work {
+                mounts: m.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            e.filter(&t.to_bytes()).unwrap();
+            assert_eq!(
+                e.mirror().node(1).unwrap().children,
+                [2, first.root, second.root, 4],
+                "{id}, the older ghost first"
+            );
+        }
     }
 
     #[test]
