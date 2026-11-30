@@ -1670,6 +1670,9 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         &glassed,
     ));
     rows.extend(surfaces.assets.rows.iter().cloned());
+    if cfg!(target_os = "android") && back.is_some() {
+        rows.extend(super::with_engine(|e| crate::rows::navigators(e.guest())).unwrap_or_default());
+    }
     // The client's mode for the themes' `dark` and `light` values and
     // `when` layers: the palette the guest named last.
     let shown = super::theme::shown();

@@ -21,8 +21,11 @@ use rekindle_plugin_host::manager;
 use rekindle_ui_hook::panel::rows::{End, Item, Page, widget_items};
 use rekindle_ui_hook::{LiveToast, PanelItem, ToastStyle, UiInput, Widget};
 use rekindle_wire::a11y::{Role, ids as a11y};
+use rekindle_wire::turn::ON;
 use rekindle_wire::{ElementKind, NodeId, PropId, Value};
-use rekindle_wire_inject::{Cell, Handler, Mount, MountNode, RESERVED, Selector, TEXT};
+use rekindle_wire_inject::{
+    Cell, Handler, Mount, MountNode, RESERVED, RowAction, RowRule, Selector, TEXT,
+};
 
 pub(crate) use crate::look::Look;
 
@@ -194,6 +197,43 @@ pub(crate) fn page(look: &Look, page: &Page, block: usize) -> Rendered {
 /// does.
 pub(crate) fn page_back() -> Handler {
     handler(manager::OWNER, PAGE, PAGE_BACK)
+}
+
+/// The rules that have the system back reach rekindle while one of its pages
+/// or modals is up. The platform hands the back to the innermost navigator
+/// with a screen to go back to, which leaves that screen by itself and only
+/// then tells the guest with a `navigate` event. A navigator the guest
+/// doesn't hear `navigate` from is passed over, so without it the back comes
+/// as a UI event and [`rekindle_wire_inject::Work::back`] takes it.
+pub(crate) fn navigators(tree: &rekindle_wire::Tree) -> Vec<RowRule> {
+    const NAVIGATE: &str = "navigate";
+    let is_navigate = |v: &Value| matches!(v, Value::Str(s) if s == NAVIGATE);
+    let mut listened: Vec<&Vec<Value>> = Vec::new();
+    for n in tree.nodes() {
+        if n.kind == ElementKind::NAVIGATOR
+            && let Some(Value::Array(on)) = tree.props().get(n.id, ON)
+            && on.iter().any(is_navigate)
+            && !listened.contains(&on)
+        {
+            listened.push(on);
+        }
+    }
+    listened
+        .into_iter()
+        .map(|on| RowRule {
+            select: Selector::All(vec![
+                Selector::Kind(ElementKind::NAVIGATOR),
+                Selector::Cell {
+                    prop: ON,
+                    value: Value::Array(on.clone()),
+                },
+            ]),
+            action: RowAction::Cells(vec![Cell::new(
+                ON,
+                Value::Array(on.iter().filter(|v| !is_navigate(v)).cloned().collect()),
+            )]),
+        })
+        .collect()
 }
 
 /// What the system back does while `plugin`'s modal is shown: close it.
@@ -696,6 +736,53 @@ mod tests {
     use rekindle_wire_inject::Work;
 
     use super::*;
+
+    #[test]
+    fn a_navigator_the_guest_listens_to_loses_navigate_while_a_page_is_up() {
+        use rekindle_wire::{NodeOp, Turn};
+        let list =
+            |names: &[&str]| Value::Array(names.iter().map(|n| Value::Str((*n).into())).collect());
+        let mut t = Turn::new();
+        for (node, kind, on) in [
+            (1, ElementKind::NAVIGATOR, list(&["navigate", "appeared"])),
+            (2, ElementKind::NAVIGATOR, list(&["navigate", "appeared"])),
+            (3, ElementKind::NAVIGATOR, list(&["appeared"])),
+            (4, ElementKind::VIEW, list(&["navigate"])),
+        ] {
+            t.push(NodeOp::Create {
+                node,
+                kind,
+                props: vec![(ON, on)],
+            });
+        }
+        t.push(NodeOp::Children {
+            node: 1,
+            children: vec![2, 3, 4],
+        });
+        t.push(NodeOp::Root { node: 1 });
+        let mut e = rekindle_wire_inject::Engine::new(Work::default()).unwrap();
+        e.filter(&t.to_bytes()).unwrap();
+        let rows = navigators(e.guest());
+        assert_eq!(rows.len(), 1, "one rule for the two that listen alike");
+        let on = |e: &rekindle_wire_inject::Engine, n| e.mirror().props().get(n, ON).cloned();
+        e.set_work(Work {
+            rows,
+            ..Work::default()
+        })
+        .unwrap();
+        let _ = e.flush();
+        assert_eq!(on(&e, 1), Some(list(&["appeared"])));
+        assert_eq!(on(&e, 2), Some(list(&["appeared"])));
+        assert_eq!(on(&e, 4), Some(list(&["navigate"])));
+        assert_eq!(
+            navigators(e.guest()).len(),
+            1,
+            "read from the guest's own tree"
+        );
+        e.set_work(Work::default()).unwrap();
+        let _ = e.flush();
+        assert_eq!(on(&e, 1), Some(list(&["navigate", "appeared"])));
+    }
 
     pub(super) fn look() -> Look {
         Look::from_json(
