@@ -500,7 +500,11 @@ pub fn property_support(platform: Option<Platform>, property: Property) -> (Supp
         ),
         // The width is the guest's own `width` cell on the surface's node;
         // a region its parent sizes can keep the parent's size.
-        (Android | Ios, Property::Width) => (
+        (Ios, Property::Width) => (
+            Approximate,
+            "Width is drawn on every surface but a message, which keeps the list's width. The server list's column keeps its room.",
+        ),
+        (Android, Property::Width) => (
             Approximate,
             "Width is written on the surface's own node; a region the screen around it sizes may keep its size.",
         ),

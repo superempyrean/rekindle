@@ -20,7 +20,8 @@
 //!   set. Android draws a shadow without `shadowOutset` as a faint
 //!   elevation from the node's outline, and the iPhone draws both the same;
 //! - opacity is `opacity`;
-//! - a width is `width`, in logical pixels;
+//! - a width is `width`, in logical pixels, and a node that would grow along
+//!   its row has its `flex` set to 0, which wins over a width;
 //! - an order places the node among its siblings ([`RowAction::Order`]).
 //!
 //! The host's support table says what each platform draws of them.
@@ -435,6 +436,16 @@ pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
                 Selector::Within(Box::new(select.clone())),
             ]),
             action: RowAction::Cells(vec![Cell::new(prop("color"), Value::color(c))]),
+        });
+    }
+    if style.width.is_some() && !style.hidden {
+        out.push(RowRule {
+            select: Selector::All(vec![
+                select.clone(),
+                Selector::HasCell(prop("flex")),
+                Selector::ChildOf(Box::new(Selector::cell(prop("direction"), "row"))),
+            ]),
+            action: RowAction::Cells(vec![Cell::new(prop("flex"), num(0.0))]),
         });
     }
     let cells = style.cells();

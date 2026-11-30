@@ -257,6 +257,19 @@ pub(crate) fn rows(
                 if let (Some(o), true, false) = (s.opacity, IOS, s.hidden) {
                     out.push(stack_opacity(select, o));
                 }
+                // The iPhone's lists draw a row at their own width and lay
+                // its content out at the row's.
+                if let (Some(_), true) = (s.width, IOS) {
+                    let width = Style {
+                        width: s.width.take(),
+                        ..Style::default()
+                    };
+                    let list = Selector::Kind(rekindle_wire::ElementKind::LIST);
+                    let in_list = Selector::ChildOf(Box::new(list));
+                    let select =
+                        Selector::All(vec![select.clone(), Selector::Not(Box::new(in_list))]);
+                    out.extend(style::rules(select, &width));
+                }
                 out.extend(style::rules(select.clone(), &s));
                 continue;
             }
