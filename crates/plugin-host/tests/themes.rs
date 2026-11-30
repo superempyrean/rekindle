@@ -554,7 +554,7 @@ fn motion_demo_has_states_and_transitions() {
     assert!(timings.iter().any(|t| matches!(t, Timing::Spring { .. })));
     assert!(timings.iter().any(|t| matches!(t, Timing::Curve { .. })));
     // Desktop keeps every rule; the phones keep all but hover, and ease a
-    // fill, a border and opacity only.
+    // fill, a border, a text colour and opacity only.
     let (desktop, _) = for_platform(Some(Platform::Desktop), &layer.styles);
     assert_eq!(desktop.len(), layer.styles.len());
     let (android, _) = for_platform(Some(Platform::Android), &layer.styles);
@@ -567,7 +567,10 @@ fn motion_demo_has_states_and_transitions() {
                 t.properties.iter().all(|p| {
                     matches!(
                         p,
-                        Property::Background | Property::Border | Property::Opacity
+                        Property::Background
+                            | Property::Border
+                            | Property::Color
+                            | Property::Opacity
                     )
                 })
             })
