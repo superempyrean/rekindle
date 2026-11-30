@@ -4,9 +4,10 @@
 //! Here each item becomes a mount of the engine's: a decoration is a `text`
 //! at the end of the node its key names, and an accessory a column of
 //! `text`s after the message's content, in the content's parent. A ghost
-//! row goes in the message list after the row of the message the client
-//! stores just before it, since the client takes a deleted message's own
-//! row out: its author and its text, in red for a deleted message.
+//! row goes at the end of the row of the message the client stores just
+//! before it, since the client takes a deleted message's own row out: its
+//! author and its text, in red for a deleted message. A row of its own in
+//! the list would shift the index the platform counts each later row by.
 //!
 //! The wire map says where each kind's nodes are, as the `accessibilityId`
 //! the guest gives them before the key (`navigation.channel:<channel>`), and
@@ -271,10 +272,8 @@ pub(crate) fn mounts(
             right: ROW_PADDING,
             gutter: messages.indent - ROW_PADDING,
         });
-        // Each goes right after its row, ahead of the ones before it in the
-        // list, so the oldest of a row's ghosts is last here.
         let mut ghosts: Vec<_> = ghosts.iter().collect();
-        ghosts.sort_by_key(|(g, _)| std::cmp::Reverse(g.id));
+        ghosts.sort_by_key(|(g, _)| g.id);
         out.extend(
             ghosts
                 .into_iter()
@@ -373,8 +372,8 @@ pub(crate) fn shape(tree: &rekindle_wire::Tree, messages: &MessageMap, row: &str
     None
 }
 
-/// Ghost row `g`, after the row whose `accessibilityId` is `row` and that
-/// holds message `after`.
+/// Ghost row `g`, at the end of the row whose `accessibilityId` is `row` and
+/// that holds message `after`.
 fn ghost(
     messages: &MessageMap,
     row: &str,
@@ -441,13 +440,12 @@ fn ghost(
         text(root + 4, &format!("{} ({label})", g.author), color),
         text(root + 5, &g.text, color),
     ];
-    let row = Selector::All(vec![
-        Selector::cell(a11y::ID, row),
-        Selector::Has(Box::new(messages.node_of(after))),
-    ]);
     Some(Mount {
-        under: row.clone().parent_of(),
-        after: Some(row),
+        under: Selector::All(vec![
+            Selector::cell(a11y::ID, row),
+            Selector::Has(Box::new(messages.node_of(after))),
+        ]),
+        after: None,
         before: None,
         root,
         nodes,
@@ -630,7 +628,8 @@ mod tests {
         })
         .unwrap();
         e.filter(&t.to_bytes()).unwrap();
-        assert_eq!(e.mirror().node(1).unwrap().children, [2, 4, mount.root, 6]);
+        assert_eq!(e.mirror().node(1).unwrap().children, [2, 4, 6]);
+        assert_eq!(e.mirror().node(4).unwrap().children, [5, mount.root]);
     }
 
     /// An image with no text has no content node, so its row is found by
@@ -666,7 +665,7 @@ mod tests {
                 &[(g.clone(), 20), (later, 20)],
                 &BTreeMap::new(),
             );
-            let [second, first] = &m[..] else {
+            let [first, second] = &m[..] else {
                 panic!("{m:?}")
             };
             let mut t = Turn::new();
@@ -693,8 +692,8 @@ mod tests {
             .unwrap();
             e.filter(&t.to_bytes()).unwrap();
             assert_eq!(
-                e.mirror().node(1).unwrap().children,
-                [2, first.root, second.root, 4],
+                e.mirror().node(2).unwrap().children,
+                [3, first.root, second.root],
                 "{id}, the older ghost first"
             );
         }

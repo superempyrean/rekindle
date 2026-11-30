@@ -2626,6 +2626,66 @@ fn has_matches_a_descendant_at_any_depth() {
     assert!(json.starts_with(r#"{"has":"#), "{json}");
 }
 
+/// A list of rows 17 to 19, with one of rekindle's own after the first. The
+/// host counts it, and the guest doesn't.
+#[test]
+fn a_list_event_names_the_guests_row() {
+    let prop = |n| PropId::from_name(n).unwrap();
+    let mut t = Turn::new();
+    t.push(NodeOp::Create {
+        node: 1,
+        kind: ElementKind::LIST,
+        props: vec![(prop("first"), Value::I32(17))],
+    });
+    for node in [2, 3, 4] {
+        t.push(NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props: vec![(a11y::ID, str(&format!("row:{node}")))],
+        });
+    }
+    t.push(NodeOp::Children {
+        node: 1,
+        children: vec![2, 3, 4],
+    });
+    t.push(NodeOp::Root { node: 1 });
+    let own = RESERVED + 1;
+    let mut e = Engine::new(Work {
+        mounts: vec![Mount {
+            under: Selector::Kind(ElementKind::LIST),
+            after: Some(Selector::cell(a11y::ID, "row:2")),
+            before: None,
+            root: own,
+            nodes: vec![MountNode {
+                id: own,
+                kind: ElementKind::VIEW,
+                cells: vec![],
+                children: vec![],
+                on_press: None,
+            }],
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    e.filter(&t.to_bytes()).unwrap();
+    assert_eq!(e.mirror().node(1).unwrap().children, [2, own, 3, 4]);
+    let at = |index| Event {
+        node: 1,
+        name: prop("rowLongPress"),
+        value: Value::Object(vec![
+            (prop("index"), Value::I32(index)),
+            (prop("epoch"), Value::I64(1)),
+        ]),
+    };
+    let mut event = |index| e.event(&at(index).to_bytes()).unwrap();
+    assert_eq!(event(17), Verdict::Pass);
+    assert_eq!(event(18), Verdict::Consume(None), "rekindle's own row");
+    assert_eq!(event(19), Verdict::Replace(at(18)));
+    assert_eq!(event(20), Verdict::Replace(at(19)));
+    assert_eq!(event(21), Verdict::Pass, "past the rows the host holds");
+    assert_eq!(e.last_event(prop("rowLongPress")), Some(&at(21)));
+}
+
 #[test]
 fn last_of_is_the_latest_of_the_names() {
     let mut e = Engine::new(Work::default()).unwrap();

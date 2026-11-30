@@ -27,6 +27,9 @@
 //!   press on rekindle's own nodes is always consumed, after its
 //!   [`Handler`] runs. A [`Handler::Plugin`] keeps the press for the host to
 //!   deliver ([`Engine::take_presses`]).
+//! - **Row events.** An event on a list names a row by its index, which the
+//!   host counts in its own tree. It is given the guest's index, and a
+//!   press on a row of rekindle's own is consumed.
 //! - **Back.** While the work has a back handler, the system back reaches
 //!   it as a press instead of reaching the guest, so a page of rekindle's
 //!   closes before the client's own screen does.
@@ -897,6 +900,12 @@ impl Engine {
             self.picked = pick::pick(&self.guest, ev.node);
             return Ok(Verdict::Consume(None));
         }
+        let row = self.row_event(&ev);
+        let ev = match &row {
+            Row::Same => ev,
+            Row::Own => return Ok(Verdict::Consume(None)),
+            Row::At(at) => at.clone(),
+        };
         self.events += 1;
         self.last.insert(ev.name, (self.events, ev.clone()));
         if let Some(typed) = self.typed_command(&ev) {
@@ -905,7 +914,10 @@ impl Engine {
         }
         if !ev.is_press() {
             self.fields.on_event(&ev);
-            return Ok(Verdict::Pass);
+            return Ok(match row {
+                Row::At(at) => Verdict::Replace(at),
+                _ => Verdict::Pass,
+            });
         }
         let guest = select::View::new(&self.guest);
         for rule in &self.work.presses {
@@ -939,6 +951,60 @@ impl Engine {
             }
         }
         Ok(Verdict::Pass)
+    }
+
+    /// The row a list's event names, as the guest counts it. The host
+    /// counts the rows of its own tree, which holds rekindle's mounts and
+    /// lacks the nodes rekindle took out, from the list's `first`.
+    fn row_event(&self, ev: &Event) -> Row {
+        let (Some(index), Some(first)) = (PropId::from_name("index"), PropId::from_name("first"))
+        else {
+            return Row::Same;
+        };
+        let Value::Object(fields) = &ev.value else {
+            return Row::Same;
+        };
+        let Some(Value::I32(at)) = fields.iter().find(|(p, _)| *p == index).map(|(_, v)| v) else {
+            return Row::Same;
+        };
+        let (Some(guest), Some(host)) = (self.guest.node(ev.node), self.mirror.node(ev.node))
+        else {
+            return Row::Same;
+        };
+        if guest.kind != ElementKind::LIST || guest.children == host.children {
+            return Row::Same;
+        }
+        let first = match self.guest.props().get(ev.node, first) {
+            Some(Value::I32(n)) => *n,
+            _ => 0,
+        };
+        let Some(row) = usize::try_from(at - first)
+            .ok()
+            .and_then(|i| host.children.get(i))
+        else {
+            return Row::Same;
+        };
+        let Some(i) = guest.children.iter().position(|c| c == row) else {
+            return Row::Own;
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "a row index"
+        )]
+        let to = first + i as i32;
+        if to == *at {
+            return Row::Same;
+        }
+        let mut ev = ev.clone();
+        if let Value::Object(fields) = &mut ev.value {
+            for (p, v) in fields {
+                if *p == index {
+                    *v = Value::I32(to);
+                }
+            }
+        }
+        Row::At(ev)
     }
 
     /// The system back: consumed and kept as a press while the work has a
@@ -2379,6 +2445,16 @@ fn placed(guest: &select::View<'_>, mut node: NodeId) -> NodeId {
         node = p;
     }
     node
+}
+
+/// The row an event on a list names.
+enum Row {
+    /// As the host counts it, or the event names none.
+    Same,
+    /// One of rekindle's own.
+    Own,
+    /// The event with the row as the guest counts it.
+    At(Event),
 }
 
 /// Where mount `m` goes in `list`: before the first child its `before`
