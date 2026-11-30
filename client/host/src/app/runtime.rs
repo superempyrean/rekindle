@@ -40,7 +40,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rekindle_extension::theme::ThemeProfile;
 use rekindle_extension::{Driver, ExtArgs, RecoveredProfile};
@@ -58,6 +58,7 @@ use rekindle_wire_inject::{Handler, Mount, PluginPress, PluginText, Recolor, Wri
 use super::log;
 use crate::gateway::{Decision, Passed};
 use crate::messages::MessageMap;
+use crate::pace::{Every, Pace};
 use crate::rows::{self, Look, Press};
 use crate::wire::{MenuMap, SlotMap};
 
@@ -68,10 +69,8 @@ pub(crate) const PALETTE: &str = "palette.json";
 const LOOK: &str = "panel.json";
 /// The wire map, in the config dir: where the chat-bar slot is.
 const WIRE_MAP: &str = "wire.json";
-/// How long the runtime waits for a request between ticks.
-const TICK: Duration = Duration::from_millis(50);
-/// How many ticks the home's developer mode is read again after.
-const DEVELOPER_MODE_EVERY: u32 = 20;
+/// How often the home's developer mode is read again.
+const DEVELOPER_MODE_EVERY: Duration = Duration::from_secs(1);
 /// How long a press on one of rekindle's nodes waits for the runtime.
 pub(crate) const ANSWER_WAIT: Duration = Duration::from_millis(50);
 /// How long a press on rekindle's menu or a page waits. The Manager reads
@@ -153,6 +152,19 @@ enum Request {
     /// A REST request or response for the plugins' `http-filter`s, from
     /// [`crate::http`] by the path desktop's hooks take.
     Net(crate::embedded::net::Request),
+    /// Something the next tick reads changed ([`wake`]).
+    Wake,
+}
+
+/// Asked for since the runtime's last tick.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+/// Have the runtime tick soon: the guest sent a turn, or received an event.
+/// Any thread.
+pub(crate) fn wake() {
+    if !WOKEN.swap(true, Ordering::SeqCst) {
+        send(Request::Wake);
+    }
 }
 
 /// The event kinds some plugin's event filter sees, as bits by
@@ -405,10 +417,14 @@ struct Surfaces {
     read_at: Option<u64>,
     message_cells: Vec<Write>,
     home: Home,
-    /// The home's developer mode, read every [`DEVELOPER_MODE_EVERY`]
-    /// ticks and after a press.
+    /// The home's developer mode, read every [`DEVELOPER_MODE_EVERY`] and
+    /// after a press.
     developer_mode: bool,
-    ticks: u32,
+    developer_mode_read: Every,
+    /// When the messages are read again with no new turn, and the theme
+    /// report is made again.
+    messages_again: Every,
+    theme_report_again: Every,
     /// What a press on each of rekindle's rows reports, by handler surface
     /// and element, from the last render.
     presses: BTreeMap<(String, String), Press>,
@@ -507,7 +523,9 @@ impl Surfaces {
             message_cells: Vec::new(),
             home,
             developer_mode,
-            ticks: 0,
+            developer_mode_read: Every::new(DEVELOPER_MODE_EVERY),
+            messages_again: Every::new(MESSAGES_EVERY),
+            theme_report_again: Every::new(THEME_REPORT_EVERY),
             presses: BTreeMap::new(),
             menu: Vec::new(),
             page: None,
@@ -666,8 +684,20 @@ fn run(rx: &mpsc::Receiver<Request>) {
     publish(&mut driver, &mut surfaces);
     let mut received = 0u64;
     let mut net = crate::embedded::net::Pending::default();
+    let mut pace = Pace::new(Instant::now());
     loop {
-        match rx.recv_timeout(TICK) {
+        // Whether the tick follows a request, which may leave something for
+        // the one after.
+        let mut served = true;
+        let wait = pace.wait(Instant::now(), driver.rekindle().next_watch());
+        match rx.recv_timeout(wait) {
+            Ok(Request::Wake) => {
+                pace.woken();
+                if !pace.due(Instant::now()) {
+                    continue;
+                }
+                served = false;
+            }
             Ok(Request::Text { typed, done }) => {
                 // Only a tree's field reports its submit.
                 if !typed.submit || typed.press.surface == crate::tree::SURFACE {
@@ -703,9 +733,17 @@ fn run(rx: &mpsc::Receiver<Request>) {
                 // The command may have stopped waiting.
                 let _ = done.send(run_slash(&mut driver, &text));
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Between ticks, only the home's folders are read.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                served = driver.rekindle().watch();
+                if !served && !pace.due(Instant::now()) {
+                    continue;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        // Before the tick reads anything: a change it misses asks again.
+        WOKEN.store(false, Ordering::SeqCst);
         driver.tick();
         crate::embedded::net::publish(driver.rekindle());
         let kinds = driver.rekindle().intercepted_kinds();
@@ -716,20 +754,23 @@ fn run(rx: &mpsc::Receiver<Request>) {
         if report_health(&mut driver) {
             surfaces.menu = driver.rekindle().menu();
         }
-        surfaces.ticks = surfaces.ticks.wrapping_add(1);
-        if surfaces.ticks.is_multiple_of(DEVELOPER_MODE_EVERY) {
+        if surfaces.developer_mode_read.due() {
             let now = surfaces.home.developer_mode().unwrap_or(false);
             if now != surfaces.developer_mode {
                 surfaces.developer_mode = now;
                 surfaces.menu = driver.rekindle().menu();
             }
         }
-        publish(&mut driver, &mut surfaces);
+        let (_, changed) = publish(&mut driver, &mut surfaces);
         let (records, next) = driver.rekindle().logs_since(logs);
         logs = next;
         for r in records {
             log(&format!("plugin {} {:?}: {}", r.plugin, r.level, r.message));
         }
+        // A page shows what other threads finish: downloads, thumbnails,
+        // the console's lines. A toast goes when its time is up.
+        let more = served || changed || surfaces.page.is_some() || !surfaces.toasts.is_empty();
+        pace.ticked(Instant::now(), more, driver.rekindle().next_timer());
     }
 }
 
@@ -851,7 +892,7 @@ fn serve(
     }
     driver.pump();
     surfaces.developer_mode = surfaces.home.developer_mode().unwrap_or(false);
-    let state = publish(driver, surfaces);
+    let (state, _) = publish(driver, surfaces);
     let load = driver.rekindle().last_load();
     let started: Vec<&String> = state.running.difference(&before).collect();
     let stopped: Vec<&String> = before.difference(&state.running).collect();
@@ -931,14 +972,13 @@ fn page_title(state: &State) -> String {
         .map_or_else(|| "-".into(), |c| format!("{:?}", c.value))
 }
 
-/// How many ticks the messages are read again after, with no new turn:
-/// a renderer's settings may have changed.
-const MESSAGES_EVERY: u32 = 20;
+/// How often the messages are read again with no new turn: a renderer's
+/// settings may have changed.
+const MESSAGES_EVERY: Duration = Duration::from_secs(1);
 
 /// The cells the plugins' message renderers write on the messages the
 /// guest shows. The guest's tree is read only after it sent a turn, or
-/// every [`MESSAGES_EVERY`] ticks, and only while a plugin renders
-/// messages.
+/// every [`MESSAGES_EVERY`], and only while a plugin renders messages.
 fn message_cells(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<Write> {
     let Some(map) = surfaces.messages.clone() else {
         return Vec::new();
@@ -954,7 +994,7 @@ fn message_cells(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<Write> {
         return Vec::new();
     }
     let turns = super::TURNS.load(Ordering::Relaxed);
-    if surfaces.read_at == Some(turns) && !surfaces.ticks.is_multiple_of(MESSAGES_EVERY) {
+    if surfaces.read_at == Some(turns) && !surfaces.messages_again.due() {
         return surfaces.message_cells.clone();
     }
     surfaces.read_at = Some(turns);
@@ -1215,8 +1255,8 @@ fn picker(driver: &mut Driver, surfaces: &mut Surfaces) -> crate::picker::Drawn 
     drawn
 }
 
-/// How often, in ticks, the theme report is made.
-const THEME_REPORT_EVERY: u32 = 40;
+/// How often the theme report is made.
+const THEME_REPORT_EVERY: Duration = Duration::from_secs(2);
 
 /// The recolours for the plugins' theme in the palette the guest named
 /// last. Plugins' reads of a token follow that palette too.
@@ -1236,7 +1276,7 @@ fn live_recolors(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<Recolor> {
     let recolors = super::theme::recolors();
     // The report walks the guest's tree under the engine's lock.
     if !recolors.is_empty()
-        && surfaces.ticks.is_multiple_of(THEME_REPORT_EVERY)
+        && surfaces.theme_report_again.due()
         && let Some(report) = super::with_engine(|e| super::theme::report(e))
         && report != surfaces.theme_report
     {
@@ -1435,8 +1475,9 @@ fn previous(channel: u64, id: u64) -> Option<u64> {
         .max()
 }
 
-/// Hand the engine what the plugins make now, if it changed.
-fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
+/// Hand the engine what the plugins make now, if it changed. Returns that,
+/// and whether it did.
+fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
     let running = running(driver);
     let mut mounts = Vec::new();
     let mut back = None;
@@ -1718,6 +1759,6 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> State {
         focus,
         radius_scale: driver.radius_scale(),
     };
-    super::set_plugins(state.clone());
-    state
+    let changed = super::set_plugins(state.clone());
+    (state, changed)
 }

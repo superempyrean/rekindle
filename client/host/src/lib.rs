@@ -59,6 +59,8 @@ mod media;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod messages;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
+mod pace;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod picker;
 mod profile;
 #[cfg(any(target_os = "android", target_os = "ios", test))]

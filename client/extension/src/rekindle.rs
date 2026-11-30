@@ -123,6 +123,18 @@ pub struct Rekindle {
     previews_asked: BTreeSet<String>,
 }
 
+/// How often the home's `themes` folder is read.
+const THEMES_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// How often the home's `push` folder is read.
+const PUSH_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether a folder last read at `read` is read again. Reads due within a
+/// few milliseconds of each other are made on one tick.
+fn watch_due(read: Option<std::time::Instant>, every: std::time::Duration) -> bool {
+    const TOGETHER: std::time::Duration = std::time::Duration::from_millis(20);
+    read.is_none_or(|t| t.elapsed() + TOGETHER >= every)
+}
+
 /// What fetching a theme to import gives: its CSS and the stylesheets it
 /// imports.
 type Fetching = Result<(String, theme_import::Fetches)>;
@@ -381,10 +393,7 @@ impl Rekindle {
             self.host_log(&plugin, LogLevel::Warn, &message);
         }
         self.runtime.follow_client_mode();
-        if self.waiting.is_none() {
-            self.watch_themes();
-            self.take_pushed();
-        }
+        self.watch();
         self.take_welcome();
         self.take_pick();
         self.take_download();
@@ -399,15 +408,38 @@ impl Rekindle {
             self.show_manager();
         }
     }
+
+    /// Read the home's `themes` and `push` folders, each when it is due.
+    /// [`Rekindle::poll`] does it too. Whether one had something new.
+    pub fn watch(&mut self) -> bool {
+        self.waiting.is_none() && (self.watch_themes() | self.take_pushed())
+    }
+
+    /// How long until [`Rekindle::watch`] has a folder to read.
+    #[must_use]
+    pub fn next_watch(&self) -> std::time::Duration {
+        let due = |read: Option<std::time::Instant>, every: std::time::Duration| {
+            read.map_or(std::time::Duration::ZERO, |t| {
+                every.saturating_sub(t.elapsed())
+            })
+        };
+        due(self.themes_read, THEMES_EVERY).min(due(self.push_read, PUSH_EVERY))
+    }
+
+    /// How long until the first timer of a running plugin is due.
+    #[must_use]
+    pub fn next_timer(&self) -> Option<std::time::Duration> {
+        self.runtime.next_timer()
+    }
+
     /// Load the theme files of the home's `themes` folder that are new or
     /// changed, and unload the ones that are gone, every half second. The
     /// quick theme and the user's own themes (`local.*.theme.json`, which
     /// an import or the theme editor wrote) always load; other files load
-    /// only while developer mode is on.
-    fn watch_themes(&mut self) {
-        const EVERY: std::time::Duration = std::time::Duration::from_millis(500);
-        if self.themes_read.is_some_and(|t| t.elapsed() < EVERY) {
-            return;
+    /// only while developer mode is on. Whether any was.
+    fn watch_themes(&mut self) -> bool {
+        if !watch_due(self.themes_read, THEMES_EVERY) {
+            return false;
         }
         self.themes_read = Some(std::time::Instant::now());
         let developer = self.home.developer_mode().unwrap_or(false);
@@ -433,6 +465,7 @@ impl Rekindle {
             .filter(|p| !now.contains_key(*p))
             .cloned()
             .collect();
+        let unloaded = !gone.is_empty();
         for path in gone {
             if let Some((_, Some(id))) = self.theme_files.remove(&path)
                 && self.runtime.unload(&id).is_ok()
@@ -497,6 +530,7 @@ impl Rekindle {
         if changed {
             self.show_manager();
         }
+        changed || unloaded
     }
 
     // ---- rekindle's own settings panel ----
@@ -855,15 +889,15 @@ impl Rekindle {
 
     /// Install and reload each build a developer put in the home's `push`
     /// folder (`Home::push_dir`), and write what came of it beside it as
-    /// `<file>.result`: `ok <id> <version>`, or `error <why>`.
-    fn take_pushed(&mut self) {
-        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
-        if self.push_read.is_some_and(|t| t.elapsed() < EVERY) {
-            return;
+    /// `<file>.result`: `ok <id> <version>`, or `error <why>`. Whether there
+    /// was one.
+    fn take_pushed(&mut self) -> bool {
+        if !watch_due(self.push_read, PUSH_EVERY) {
+            return false;
         }
         self.push_read = Some(std::time::Instant::now());
         let Ok(entries) = std::fs::read_dir(self.manager.home().push_dir()) else {
-            return;
+            return false;
         };
         let files: Vec<PathBuf> = entries
             .flatten()
@@ -873,6 +907,7 @@ impl Rekindle {
                 name.ends_with(".wasm") || theme::is_theme_file(&name)
             })
             .collect();
+        let any = !files.is_empty();
         for path in files {
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
@@ -889,6 +924,7 @@ impl Rekindle {
             result.push(".result");
             let _ = std::fs::write(result, line);
         }
+        any
     }
 
     /// Install a pushed build over the installed plugin of its id, turn it

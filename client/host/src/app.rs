@@ -133,6 +133,7 @@ pub fn report_integrations(points: Vec<Integration>) {
     *INTEGRATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(points);
+    runtime::wake();
 }
 
 /// The points [`report_integrations`] last reported, once.
@@ -226,6 +227,8 @@ pub fn turn(ops: &[u8]) -> Option<Vec<u8>> {
     if with_engine(|e| menus::after_turn(e)).unwrap_or(false) {
         refresh_work();
     }
+    // The runtime reads the guest's tree after a turn.
+    runtime::wake();
     match filtered {
         Some(Ok(Some(rewritten))) => {
             REWRITTEN.fetch_add(1, Ordering::Relaxed);
@@ -257,6 +260,7 @@ pub fn host_call(buf: &[u8]) -> Call {
     }
     if theme::on_call(buf) {
         retheme();
+        runtime::wake();
     }
     database::on_call(buf);
     // A panic can't unwind into the guest's frame.
@@ -320,6 +324,9 @@ pub fn dispatch<R>(buf: &[u8], mut original: impl FnMut(Option<&[u8]>) -> R) -> 
     // What the runtime changed outside a turn, after the guest's own turns
     // for this event. A panic can't unwind into the host's frame.
     let _ = std::panic::catch_unwind(flush_pending);
+    // The event may have changed what the engine keeps, as the keyboard's
+    // height.
+    runtime::wake();
     r
 }
 
@@ -656,15 +663,16 @@ fn plugin_switch(element: &str) -> Option<&str> {
 }
 
 /// The runtime's new state: set the work it makes on the engine, to be
-/// flushed on the next dispatch. Called on the runtime's thread.
-fn set_plugins(state: runtime::State) {
+/// flushed on the next dispatch. Called on the runtime's thread. Returns
+/// whether it changed.
+fn set_plugins(state: runtime::State) -> bool {
     let work = {
         let mut panel = panel_lock();
         let Some(panel) = panel.as_mut() else {
-            return;
+            return false;
         };
         if panel.plugins.as_ref() == Some(&state) {
-            return;
+            return false;
         }
         if panel.plugins.as_ref().map(|p| &p.commands) != Some(&state.commands) {
             log(&format!("slash commands: {:?}", state.commands));
@@ -687,6 +695,7 @@ fn set_plugins(state: runtime::State) {
     if let Some(node) = focus {
         with_engine(|e| e.focus(node));
     }
+    true
 }
 
 /// The guest named a palette: recolour the plugins' theme for it, from

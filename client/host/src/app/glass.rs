@@ -500,6 +500,7 @@ mod imp {
         }
         drop(found);
         if super::placed(now.clone()) {
+            crate::app::runtime::wake();
             super::super::log(&format!("glass: placed {now:?}"));
         }
     }

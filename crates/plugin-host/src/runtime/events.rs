@@ -162,6 +162,19 @@ impl Runtime {
         self.dispatch_event(&api::Event::PointerMoved((x, y)));
     }
 
+    /// How long until the first timer of a running plugin is due.
+    #[must_use]
+    pub fn next_timer(&self) -> Option<std::time::Duration> {
+        let now = self.start.elapsed().as_millis() as u64;
+        self.plugins
+            .iter()
+            .filter(|p| p.status == Status::Active)
+            .flat_map(|p| p.store.data().timers.values())
+            .map(|t| t.next_ms.saturating_sub(now))
+            .min()
+            .map(std::time::Duration::from_millis)
+    }
+
     /// Fire every timer whose deadline has passed, calling `on-timer`. Repeat
     /// timers are rescheduled; one-shots are removed. Drive this from the host's
     /// frame/tick loop (`rekindle dev` does, on its tick).
