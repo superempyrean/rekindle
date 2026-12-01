@@ -268,6 +268,34 @@ impl ThemeBinding {
             .collect()
     }
 
+    /// `token`'s colour in `palette`, `0xAARRGGBB`: the record's with its
+    /// alpha, else the binding's, which has none. In a theme the binding
+    /// doesn't name, that is its colour in the named theme nearest to it.
+    pub fn color(&self, token: &str, palette: &Palette) -> Option<u32> {
+        let t = self.tokens.iter().find(|t| t.token == token)?;
+        let live = t.key.and_then(|k| palette.colors.get(&k)).copied();
+        live.or_else(|| {
+            let theme = self.theme_of(palette).or_else(|| self.nearest(palette))?;
+            t.values.get(theme).map(|c| 0xff00_0000 | c)
+        })
+    }
+
+    /// The named theme whose colour under [`ThemeBinding::theme`] is
+    /// closest to `palette`'s.
+    fn nearest(&self, palette: &Palette) -> Option<&str> {
+        let c = *palette.colors.get(&self.theme)?;
+        let distance = |v: u32| -> u32 {
+            [16, 8, 0]
+                .iter()
+                .map(|s| (v >> s & 0xff).abs_diff(c >> s & 0xff).pow(2))
+                .sum()
+        };
+        self.themes
+            .iter()
+            .min_by_key(|(_, v)| distance(**v))
+            .map(|(name, _)| name.as_str())
+    }
+
     /// One recolour for each token `overrides` (token to `0xRRGGBBAA`) sets
     /// to a colour other than its own in `palette`.
     pub fn recolors(
@@ -451,6 +479,23 @@ mod tests {
             DARK,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_tokens_colour_is_the_palettes_then_the_tables() {
+        let b = binding();
+        let mut p = palette(true, 0xff2c_2d32, 0x80ff_ffff);
+        assert_eq!(b.color("text-strong", &p), Some(0x80ff_ffff));
+        assert_eq!(b.color("text-subtle", &p), Some(0xffc5_c6ca));
+        assert_eq!(b.color("text-link", &p), None);
+        // A theme the binding doesn't name takes the nearest one's.
+        p.colors.insert(BACKGROUND, 0xff1a_1030);
+        assert_eq!(b.theme_of(&p), None);
+        assert_eq!(b.color("text-subtle", &p), Some(0xffc5_c6ca));
+        p.colors.insert(BACKGROUND, 0xfffa_e0e0);
+        assert_eq!(b.color("text-subtle", &p), Some(0xff59_5a63));
+        p.colors.remove(&BACKGROUND);
+        assert_eq!(b.color("text-subtle", &p), None);
     }
 
     #[test]

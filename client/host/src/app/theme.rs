@@ -16,6 +16,7 @@ use rekindle_wire_inject::theme::{Bound, Palette, ThemeBinding, reach};
 use rekindle_wire_inject::{Engine, Recolor};
 
 use super::log;
+use crate::look::Look;
 
 /// The build's binding, read once before the emit slot is swapped.
 static BINDING: OnceLock<Option<ThemeBinding>> = OnceLock::new();
@@ -66,22 +67,24 @@ pub(crate) fn on_call(buf: &[u8]) -> bool {
     let Some(palette) = binding().and_then(|b| b.palette(buf)) else {
         return false;
     };
-    let n = NAMED.fetch_add(1, Ordering::SeqCst) + 1;
     let colors: Vec<String> = palette
         .colors
         .iter()
         .map(|(k, c)| format!("{}={c:08x}", k.0))
         .collect();
-    log(&format!(
-        "theme: palette #{n} dark={:?} theme={} turn={} {}",
+    let named = format!(
+        "dark={:?} theme={} turn={} {}",
         palette.dark,
         binding()
             .and_then(|b| b.theme_of(&palette))
             .unwrap_or("unnamed"),
         super::turns(),
         colors.join(" ")
-    ));
+    );
+    // Counted once it is set, so a reader of the new count reads it too.
     *lock(&PALETTE) = Some(palette);
+    let n = NAMED.fetch_add(1, Ordering::SeqCst) + 1;
+    log(&format!("theme: palette #{n} {named}"));
     true
 }
 
@@ -96,6 +99,15 @@ pub(crate) fn values() -> Vec<Bound> {
         return Vec::new();
     };
     b.values(lock(&PALETTE).as_ref())
+}
+
+/// `look` in the theme of the palette last named.
+pub(crate) fn painted(look: &Look) -> Look {
+    let palette = lock(&PALETTE).clone();
+    match (binding(), palette) {
+        (Some(b), Some(p)) => look.painted(|token| b.color(token, &p)),
+        _ => look.clone(),
+    }
 }
 
 /// The theme the palette last named is, by the binding's name for it, or

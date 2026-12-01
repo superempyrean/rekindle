@@ -124,6 +124,60 @@ impl Look {
     pub fn from_json(json: &str) -> anyhow::Result<Look> {
         Ok(serde_json::from_str(json)?)
     }
+
+    /// The look in another of the client's themes. `color` gives a token's
+    /// colour there, `0xAARRGGBB`, and a part whose token it has none for
+    /// keeps the colour it was read with. In the theme the look was read
+    /// in, every part does.
+    #[must_use]
+    pub fn painted(&self, color: impl Fn(&str) -> Option<u32>) -> Look {
+        let mut look = self.clone();
+        let mut changed = false;
+        for (cells, prop, token) in look.parts() {
+            changed |= paint(cells, prop, color(token));
+        }
+        if changed {
+            // A toast's fill is a colour of its own in some themes.
+            paint(&mut look.toast, "background", color(TOAST));
+        }
+        look
+    }
+
+    /// The cells that hold a token's colour, with the prop and the token.
+    fn parts(&mut self) -> [(&mut Vec<Cell>, &'static str, &'static str); 11] {
+        [
+            (&mut self.title, "color", "text-strong"),
+            (&mut self.icon, "tint", "text-strong"),
+            (&mut self.page_title, "color", "text-strong"),
+            (&mut self.toast_text, "color", "text-strong"),
+            (&mut self.header, "color", "text-subtle"),
+            (&mut self.subtitle, "color", "text-subtle"),
+            (&mut self.chevron, "tint", "text-subtle"),
+            (&mut self.page_back_icon, "tint", "text-subtle"),
+            (&mut self.rule, "background", "border-subtle"),
+            (&mut self.card, "background", "background-surface-high"),
+            (&mut self.page, "background", "background-surface-high"),
+        ]
+    }
+}
+
+/// The token of a toast's fill outside the theme the look was read in.
+const TOAST: &str = "background-surface-highest";
+
+/// Set the colour `cells` give `prop`, if they give it one. Whether it
+/// changed.
+fn paint(cells: &mut [Cell], prop: &str, color: Option<u32>) -> bool {
+    let (Some(id), Some(color)) = (PropId::from_name(prop), color) else {
+        return false;
+    };
+    let Some(cell) = cells.iter_mut().rev().find(|c| c.prop == id) else {
+        return false;
+    };
+    let changed = cell.value.as_color() != Some(color);
+    if changed {
+        cell.value = Value::color(color);
+    }
+    changed
 }
 
 /// The value `cells` give `prop`, the last one if more than one does.
@@ -205,6 +259,93 @@ mod tests {
             serde_json::from_str(r#"[{"prop": "uri", "value": {"str": "res://back"}}]"#).unwrap();
         assert_eq!(Look::text(&uri, "uri"), Some("res://back"));
         assert_eq!(Look::text(&cells, "fontSize"), None);
+    }
+
+    /// A look with the colours of a client's dark theme, and the theme's
+    /// tokens, then its light theme's.
+    fn themed() -> (Look, [BTreeMap<&'static str, u32>; 2]) {
+        let mut look = crate::rows::test_look();
+        let cell =
+            |prop: &str, c| vec![Cell::new(PropId::from_name(prop).unwrap(), Value::color(c))];
+        look.title = cell("color", 0xfffb_fbfb);
+        look.icon = cell("tint", 0xfffb_fbfb);
+        look.page_title = cell("color", 0xfffb_fbfb);
+        look.toast_text = cell("color", 0xfffb_fbfb);
+        look.header = cell("color", 0xffab_acb2);
+        look.subtitle = cell("color", 0xffab_acb2);
+        look.chevron = cell("tint", 0xffab_acb2);
+        look.page_back_icon = cell("tint", 0xffab_acb2);
+        look.rule = cell("background", 0x1f97_979f);
+        look.card = cell("background", 0xff24_2429);
+        look.page = cell("background", 0xff24_2429);
+        look.toast = cell("background", 0xff32_3238);
+        look.row = [
+            cell("background", 0x1497_979f),
+            cell("activeBackground", 0x1f97_979f),
+        ]
+        .concat();
+        let tokens = |strong, subtle, border, high, highest| {
+            BTreeMap::from([
+                ("text-strong", strong),
+                ("text-subtle", subtle),
+                ("border-subtle", border),
+                ("background-surface-high", high),
+                ("background-surface-highest", highest),
+            ])
+        };
+        (
+            look,
+            [
+                tokens(
+                    0xfffb_fbfb,
+                    0xffab_acb2,
+                    0x1f97_979f,
+                    0xff24_2429,
+                    0xff2c_2d32,
+                ),
+                tokens(
+                    0xff28_282d,
+                    0xff59_5a63,
+                    0x4797_979f,
+                    0xffff_ffff,
+                    0xffff_ffff,
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_look_keeps_its_colours_in_its_own_theme() {
+        let (look, [dark, _]) = themed();
+        let painted = look.painted(|t| dark.get(t).copied());
+        assert_eq!(format!("{painted:?}"), format!("{look:?}"));
+        let painted = look.painted(|_| None);
+        assert_eq!(format!("{painted:?}"), format!("{look:?}"));
+    }
+
+    #[test]
+    fn a_look_takes_another_themes_colours() {
+        let (look, [dark, light]) = themed();
+        let p = look.painted(|t| light.get(t).copied());
+        let colour = |cells: &[Cell], prop| Look::colour(cells, prop);
+        assert_eq!(colour(&p.title, "color"), Some(0xff28_282d));
+        assert_eq!(colour(&p.icon, "tint"), Some(0xff28_282d));
+        assert_eq!(colour(&p.page_title, "color"), Some(0xff28_282d));
+        assert_eq!(colour(&p.toast_text, "color"), Some(0xff28_282d));
+        assert_eq!(colour(&p.header, "color"), Some(0xff59_5a63));
+        assert_eq!(colour(&p.subtitle, "color"), Some(0xff59_5a63));
+        assert_eq!(colour(&p.chevron, "tint"), Some(0xff59_5a63));
+        assert_eq!(colour(&p.page_back_icon, "tint"), Some(0xff59_5a63));
+        assert_eq!(colour(&p.rule, "background"), Some(0x4797_979f));
+        assert_eq!(colour(&p.card, "background"), Some(0xffff_ffff));
+        assert_eq!(colour(&p.page, "background"), Some(0xffff_ffff));
+        assert_eq!(colour(&p.toast, "background"), Some(0xffff_ffff));
+        assert_eq!(colour(&p.row, "background"), Some(0x1497_979f));
+        assert_eq!(colour(&p.row, "activeBackground"), Some(0x1f97_979f));
+        // And back, all but the toast's fill.
+        let back = p.painted(|t| dark.get(t).copied());
+        assert_eq!(format!("{:?}", back.title), format!("{:?}", look.title));
+        assert_eq!(format!("{:?}", back.rule), format!("{:?}", look.rule));
     }
 
     #[test]

@@ -368,8 +368,12 @@ pub(crate) fn received(passed: Vec<Passed>) {
 
 /// What the runtime draws with, and what it drew.
 struct Surfaces {
-    /// The look of rekindle's rows, when the config dir has one.
+    /// The look of rekindle's rows as the config dir has it, when it has
+    /// one, and that look in the theme of the palette the guest named last.
+    look_read: Option<Look>,
     look: Option<Look>,
+    /// How many palettes the guest had named when `look` was painted.
+    look_named: Option<u64>,
     /// The chat-bar slot, when the wire map has one.
     chat_bar: Option<SlotMap>,
     /// The user-area slot, when the wire map has one.
@@ -497,7 +501,9 @@ impl Surfaces {
         let user_area = map.slots.remove(SLOT_USER_AREA_BUTTON);
         let developer_mode = home.developer_mode().unwrap_or(false);
         Surfaces {
-            look,
+            look: look.clone(),
+            look_read: look,
+            look_named: None,
             chat_bar,
             user_area,
             messages,
@@ -1474,9 +1480,20 @@ fn previous(channel: u64, id: u64, deleted: &BTreeSet<u64>) -> Option<u64> {
     crate::decor::followed(stored, deleted, id)
 }
 
+/// Follow the palette the guest named last with the look.
+fn paint_look(surfaces: &mut Surfaces) {
+    let named = super::theme::named();
+    if surfaces.look_named == Some(named) {
+        return;
+    }
+    surfaces.look_named = Some(named);
+    surfaces.look = surfaces.look_read.as_ref().map(super::theme::painted);
+}
+
 /// Hand the engine what the plugins make now, if it changed. Returns that,
 /// and whether it did.
 fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
+    paint_look(surfaces);
     let running = running(driver);
     let mut mounts = Vec::new();
     let mut back = None;
