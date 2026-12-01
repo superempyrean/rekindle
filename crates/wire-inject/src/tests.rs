@@ -454,6 +454,64 @@ fn a_mount_leaves_a_node_that_stops_matching_and_follows_its_selector() {
 }
 
 #[test]
+fn the_mounts_of_one_node_all_leave_it_when_it_stops_matching() {
+    const OTHERS: [NodeId; 2] = [RESERVED + 0x40, RESERVED + 0x41];
+    let mut work = mounts();
+    work.mounts[0].under = tag("target");
+    work.cells.clear();
+    for root in OTHERS {
+        work.mounts.push(Mount {
+            under: tag("target"),
+            after: None,
+            before: None,
+            root,
+            nodes: vec![MountNode {
+                id: root,
+                kind: ElementKind::VIEW,
+                cells: vec![],
+                children: vec![],
+                on_press: None,
+            }],
+        });
+    }
+    let (mut e, mut host) = engine(work);
+    send(&mut e, &mut host, &first());
+    let tagged = |node: NodeId, value: &str| NodeOp::Update {
+        node,
+        props: vec![(TAG, str(value))],
+    };
+    let mut t = Turn::new();
+    t.push(tagged(30, "target"));
+    send(&mut e, &mut host, &t);
+    let all = vec![BOX, OTHERS[0], OTHERS[1]];
+    assert_eq!(host.node(30).unwrap().children, all);
+
+    let mut t = Turn::new();
+    t.push(tagged(30, "post"));
+    t.push(tagged(31, "target"));
+    let (applied, _) = send(&mut e, &mut host, &t);
+    assert!(host.node(30).unwrap().children.is_empty());
+    assert_eq!(host.node(31).unwrap().children, all);
+    // No list names a node the host no longer has.
+    let mut deleted = BTreeSet::new();
+    for op in &applied.ops {
+        match op {
+            NodeOp::Delete { nodes } => deleted.extend(nodes.iter().copied()),
+            NodeOp::Create { node, .. } => {
+                deleted.remove(node);
+            }
+            NodeOp::Children { children, .. } => {
+                assert!(
+                    children.iter().all(|c| !deleted.contains(c)),
+                    "{children:x?}"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
 fn a_mount_stays_when_a_turn_deletes_other_nodes() {
     let (mut e, mut host) = engine(mounts());
     send(&mut e, &mut host, &first());
