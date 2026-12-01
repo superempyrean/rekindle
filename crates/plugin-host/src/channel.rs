@@ -655,6 +655,9 @@ pub fn keep_published(
             continue;
         };
         if old.sha256 == p.sha256 {
+            // A theme names no version, so a build gives it the current one,
+            // and the hosts that took the published file would not.
+            p.wit.clone_from(&old.wit);
             continue;
         }
         if p.url != old.url {
@@ -860,6 +863,14 @@ mod tests {
             signing::sha256_hex(b"new build"),
             "a new version ships the new build"
         );
+
+        let mut same = vec![entry("dev.example.a", "1.0.0", "0.9.0", b"old build")];
+        assert!(
+            keep_published(&dir, &previous, std::slice::from_ref(&old), &mut same)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(same[0].wit, old.wit, "the same file keeps its listing");
         let _ = std::fs::remove_dir_all(&root);
     }
 
