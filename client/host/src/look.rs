@@ -43,6 +43,11 @@ pub struct Look {
     pub group: Vec<Cell>,
     /// A row, and what its group's first and last rows add.
     pub row: Vec<Cell>,
+    /// The binding's part that is a held row's colour, on a client whose
+    /// rows take another in its light themes. Without one it is the row's
+    /// own in every theme.
+    #[serde(default)]
+    pub row_pressed: Option<String>,
     #[serde(default)]
     pub first: Vec<Cell>,
     #[serde(default)]
@@ -154,6 +159,9 @@ impl Look {
             changed |= paint(cells, prop, color(token));
         }
         paint(&mut look.scrim, "background", color("scrim"));
+        if let Some(part) = &look.row_pressed {
+            paint(&mut look.row, "activeBackground", color(part));
+        }
         let off = &mut look.track_off;
         paint(off, "background", color("switch-off-track"));
         paint(off, "borderColor", color("switch-off-border"));
@@ -271,6 +279,17 @@ mod tests {
         assert!(look.track_off.iter().all(|c| c.fixed));
         assert!(look.track_on.iter().all(|c| !c.fixed), "its fill");
         assert!(look.section.iter().chain(&look.first).all(|c| !c.fixed));
+    }
+
+    #[test]
+    fn a_held_row_takes_the_part_the_look_names() {
+        let (mut look, _) = themed();
+        let held = |t: &str| (t == "row-pressed").then_some(0x1f00_0000);
+        let colour = |l: &Look| Look::colour(&l.row, "activeBackground");
+        assert_eq!(colour(&look.painted(held)), colour(&look), "it names none");
+        look.row_pressed = Some("row-pressed".into());
+        assert_eq!(colour(&look.painted(held)), Some(0x1f00_0000));
+        assert_eq!(colour(&look.painted(|_| None)), colour(&look));
     }
 
     #[test]
