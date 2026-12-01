@@ -1515,6 +1515,20 @@ fn paint_look(surfaces: &mut Surfaces) {
 fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
     paint_look(surfaces);
     let running = running(driver);
+    let recolors = if super::theme::binding().is_some() {
+        live_recolors(driver, surfaces)
+    } else {
+        let palettes = driver.recolors();
+        // Reading which palette the guest shows walks its whole tree under
+        // the engine's lock, which the guest's emit waits on. One palette
+        // needs no reading.
+        let shown = if palettes.len() > 1 {
+            super::with_engine(|e| crate::wire::shown_palette(e.guest(), &palettes)).flatten()
+        } else {
+            None
+        };
+        crate::wire::palette_recolors(&palettes, shown)
+    };
     let mut mounts = Vec::new();
     let mut back = None;
     let mut focus = None;
@@ -1626,7 +1640,8 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
         let fill = driver
             .theme_overrides()
             .get("toast-background")
-            .map(|hsla| crate::wire::rgba(*hsla));
+            .map(|hsla| crate::wire::rgba(*hsla))
+            .or_else(|| rows::raised(look, &recolors));
         let toasts = rows::toasts(look, &up, surfaces.toast_sets, fill, over);
         let rendered = rows::join(
             std::iter::once(menu)
@@ -1700,20 +1715,6 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
             ),
         ));
     }
-    let recolors = if super::theme::binding().is_some() {
-        live_recolors(driver, surfaces)
-    } else {
-        let palettes = driver.recolors();
-        // Reading which palette the guest shows walks its whole tree under
-        // the engine's lock, which the guest's emit waits on. One palette
-        // needs no reading.
-        let shown = if palettes.len() > 1 {
-            super::with_engine(|e| crate::wire::shown_palette(e.guest(), &palettes)).flatten()
-        } else {
-            None
-        };
-        crate::wire::palette_recolors(&palettes, shown)
-    };
     let cells = message_cells(driver, surfaces, &recolors);
     let commands = driver
         .slash_commands()

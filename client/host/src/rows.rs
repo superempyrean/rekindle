@@ -24,7 +24,8 @@ use rekindle_wire::a11y::{Role, ids as a11y};
 use rekindle_wire::turn::ON;
 use rekindle_wire::{ElementKind, NodeId, PropId, Value};
 use rekindle_wire_inject::{
-    Cell, Handler, Mount, MountNode, RESERVED, RowAction, RowRule, Selector, TEXT,
+    Cell, ColorRole, Handler, Mount, MountNode, RESERVED, Recolor, RowAction, RowRule, Selector,
+    TEXT,
 };
 
 pub(crate) use crate::look::Look;
@@ -421,6 +422,26 @@ pub(crate) fn toasts(
     });
     let under = over.layer().unwrap_or_else(|| under.clone());
     b.finish(under, None, None, root)
+}
+
+/// The fill of a toast's card, `0xRRGGBBAA`, when `recolors` change the
+/// look's: theirs with half of the card's edge over it. A theme gives the
+/// tokens that share a colour in a light palette one colour, so the card
+/// would have the fill of the sheet it is over.
+pub(crate) fn raised(look: &Look, recolors: &[Recolor]) -> Option<u32> {
+    let fill = Look::colour(&look.toast, "background")? & 0x00ff_ffff;
+    let to = recolors
+        .iter()
+        .rev()
+        .find(|r| r.from == fill && matches!(r.role, ColorRole::Fill | ColorRole::Any))?
+        .to;
+    let edge = Look::colour(&look.toast, "borderColor")?;
+    let alpha = (edge >> 24) / 2;
+    let blend = |shift: u32| {
+        let (under, over) = (to >> 8 >> shift & 0xff, edge >> shift & 0xff);
+        ((under * (255 - alpha) + over * alpha + 127) / 255) << shift
+    };
+    Some((blend(16) | blend(8) | blend(0)) << 8 | to & 0xff)
 }
 
 /// What of the toasts' layer their banner has.
@@ -1416,6 +1437,22 @@ mod tests {
             root(&toasts(&l, &up, 3, None, Over::Sheet)).kind,
             ElementKind::VIEW
         );
+    }
+
+    #[test]
+    fn a_toast_is_lighter_than_the_fill_a_theme_gives_it() {
+        let recolor = |from, role| Recolor {
+            from,
+            to: 0x0d10_16ff,
+            role,
+        };
+        let l = look();
+        // The test look's card is #2c2d32, its edge a fifth of #97979f.
+        let of = |r| raised(&l, &[r]);
+        assert_eq!(of(recolor(0x2c2d32, ColorRole::Fill)), Some(0x1b1d_23ff));
+        assert_eq!(of(recolor(0x2c2d32, ColorRole::Content)), None);
+        assert_eq!(of(recolor(0xffffff, ColorRole::Fill)), None);
+        assert_eq!(raised(&l, &[]), None, "the client's own");
     }
 
     #[test]

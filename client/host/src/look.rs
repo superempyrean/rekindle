@@ -144,6 +144,11 @@ impl Look {
         for c in &mut look.track_on {
             c.fixed = c.prop.name() != Some("background");
         }
+        // A toast's edge is what raises it over a sheet of its own fill, so
+        // it stays the client's when a theme sets the borders'.
+        for c in &mut look.toast {
+            c.fixed = c.prop.name() == Some("borderColor");
+        }
         Ok(look)
     }
 
@@ -154,9 +159,8 @@ impl Look {
     #[must_use]
     pub fn painted(&self, color: impl Fn(&str) -> Option<u32>) -> Look {
         let mut look = self.clone();
-        let mut changed = false;
         for (cells, prop, token) in look.parts() {
-            changed |= paint(cells, prop, color(token));
+            paint(cells, prop, color(token));
         }
         paint(&mut look.scrim, "background", color("scrim"));
         if let Some(part) = &look.row_pressed {
@@ -166,15 +170,12 @@ impl Look {
         paint(off, "background", color("switch-off-track"));
         paint(off, "borderColor", color("switch-off-border"));
         paint(&mut look.thumb_off, "background", color("switch-off-thumb"));
-        if changed {
-            // A toast's fill is a colour of its own in some themes.
-            paint(&mut look.toast, "background", color(TOAST));
-        }
+        paint(&mut look.toast, "borderColor", color("toast-border"));
         look
     }
 
     /// The cells that hold a token's colour, with the prop and the token.
-    fn parts(&mut self) -> [(&mut Vec<Cell>, &'static str, &'static str); 12] {
+    fn parts(&mut self) -> [(&mut Vec<Cell>, &'static str, &'static str); 13] {
         [
             (&mut self.title, "color", "text-strong"),
             (&mut self.icon, "tint", "text-strong"),
@@ -188,27 +189,19 @@ impl Look {
             (&mut self.track_on, "borderColor", "border-subtle"),
             (&mut self.card, "background", "background-surface-high"),
             (&mut self.page, "background", "background-surface-high"),
+            (&mut self.toast, "background", "background-surface-highest"),
         ]
     }
 }
 
-/// The token of a toast's fill outside the theme the look was read in.
-const TOAST: &str = "background-surface-highest";
-
-/// Set the colour `cells` give `prop`, if they give it one. Whether it
-/// changed.
-fn paint(cells: &mut [Cell], prop: &str, color: Option<u32>) -> bool {
+/// Set the colour `cells` give `prop`, if they give it one.
+fn paint(cells: &mut [Cell], prop: &str, color: Option<u32>) {
     let (Some(id), Some(color)) = (PropId::from_name(prop), color) else {
-        return false;
+        return;
     };
-    let Some(cell) = cells.iter_mut().rev().find(|c| c.prop == id) else {
-        return false;
-    };
-    let changed = cell.value.as_color() != Some(color);
-    if changed {
+    if let Some(cell) = cells.iter_mut().rev().find(|c| c.prop == id) {
         cell.value = Value::color(color);
     }
-    changed
 }
 
 /// The value `cells` give `prop`, the last one if more than one does.
@@ -305,6 +298,21 @@ mod tests {
     }
 
     #[test]
+    fn a_toasts_edge_is_the_palettes_and_no_themes() {
+        let (look, [dark, _]) = themed();
+        let p = look.painted(|t| match t {
+            "toast-border" => Some(0x6697_979f),
+            _ => dark.get(t).copied(),
+        });
+        assert_eq!(Look::colour(&p.toast, "borderColor"), Some(0x6697_979f));
+        assert_eq!(Look::colour(&p.toast, "background"), Some(0xff2c_2d32));
+        let read = crate::rows::test_look();
+        let edge = |c: &&Cell| c.prop.name() == Some("borderColor");
+        assert!(read.toast.iter().find(edge).unwrap().fixed);
+        assert!(read.toast.iter().filter(|c| !edge(c)).all(|c| !c.fixed));
+    }
+
+    #[test]
     fn a_looks_numbers_colours_and_edges_read_back() {
         let cells: Vec<Cell> = serde_json::from_str(
             r#"[{"prop": "fontSize", "value": {"f64": 12.0}},
@@ -341,7 +349,11 @@ mod tests {
         look.rule = cell("background", 0x1f97_979f);
         look.card = cell("background", 0xff24_2429);
         look.page = cell("background", 0xff24_2429);
-        look.toast = cell("background", 0xff32_3238);
+        look.toast = [
+            cell("background", 0xff2c_2d32),
+            cell("borderColor", 0x3397_979f),
+        ]
+        .concat();
         look.row = [
             cell("background", 0x1497_979f),
             cell("activeBackground", 0x1f97_979f),
@@ -405,10 +417,11 @@ mod tests {
         assert_eq!(colour(&p.toast, "background"), Some(0xffff_ffff));
         assert_eq!(colour(&p.row, "background"), Some(0x1497_979f));
         assert_eq!(colour(&p.row, "activeBackground"), Some(0x1f97_979f));
-        // And back, all but the toast's fill.
+        // And back.
         let back = p.painted(|t| dark.get(t).copied());
         assert_eq!(format!("{:?}", back.title), format!("{:?}", look.title));
         assert_eq!(format!("{:?}", back.rule), format!("{:?}", look.rule));
+        assert_eq!(format!("{:?}", back.toast), format!("{:?}", look.toast));
     }
 
     #[test]
