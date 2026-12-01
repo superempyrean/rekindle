@@ -277,8 +277,8 @@ pub(crate) fn modal_back(plugin: &str) -> Handler {
 /// `plugin`'s modal `panel` as a mount: a layer over the screen that closes
 /// it when pressed, holding a card with the panel's title and rows. Nothing
 /// without a place for modals in the look.
-pub(crate) fn modal(look: &Look, plugin: &str, panel: &PanelItem) -> Rendered {
-    let Some(under) = &look.modal_under else {
+pub(crate) fn modal(look: &Look, plugin: &str, panel: &PanelItem, over: Over) -> Rendered {
+    let Some(under) = over.layer().or_else(|| look.modal_under.clone()) else {
         return Rendered::default();
     };
     let mut b = Builder::new(look, MODAL_IDS);
@@ -308,7 +308,7 @@ pub(crate) fn modal(look: &Look, plugin: &str, panel: &PanelItem) -> Rendered {
         vec![card],
         Some(modal_back(plugin)),
     );
-    let mut r = b.finish(under.clone(), None, None, root);
+    let mut r = b.finish(under, None, None, root);
     r.presses.insert(
         (MODAL_SCRIM.into(), String::new()),
         Press::Close {
@@ -400,7 +400,7 @@ pub(crate) fn toasts(
     }
     let mut layer = look.toast_layer.clone();
     let kind = match over {
-        Over::Screen | Over::Sheet => ElementKind::VIEW,
+        Over::Screen | Over::Sheet | Over::Presented(_) => ElementKind::VIEW,
         Over::Windows => {
             layer.retain(|c| BANNER_KEEPS.iter().any(|p| c.prop == named(p)));
             layer.extend([
@@ -419,10 +419,7 @@ pub(crate) fn toasts(
         children: cards,
         on_press: None,
     });
-    let under = match over {
-        Over::Sheet => crate::tree::sheet_stack(),
-        Over::Screen | Over::Windows => under.clone(),
-    };
+    let under = over.layer().unwrap_or_else(|| under.clone());
     b.finish(under, None, None, root)
 }
 
@@ -434,7 +431,7 @@ fn named(name: &str) -> PropId {
     PropId::from_name(name).expect("a PropId of the table")
 }
 
-/// What the toasts go over.
+/// What the toasts and the modals go over.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Over {
     /// The screen, as a layer where modals go.
@@ -443,9 +440,24 @@ pub(crate) enum Over {
     /// A sheet of the guest's, as a layer in its stack. The platform draws
     /// a sheet over the rest of the screen.
     Sheet,
+    /// The screen on top, as a layer in it, where the guest presents one and
+    /// the client draws it over its other layers: its place among
+    /// [`crate::tree::screen`]'s.
+    Presented(usize),
     /// A sheet without a stack: in a `banner` at the foot of the window on
     /// top, the element of the client's own toasts.
     Windows,
+}
+
+impl Over {
+    /// The node a layer goes under, when it isn't the look's `modal_under`.
+    pub(crate) fn layer(self) -> Option<Selector> {
+        match self {
+            Over::Sheet => Some(crate::tree::sheet_stack()),
+            Over::Presented(nth) => Some(crate::tree::screen(nth)),
+            Over::Screen | Over::Windows => None,
+        }
+    }
 }
 
 /// The key of a toast's style in [`Look::toast_bar`].
@@ -913,6 +925,8 @@ mod tests {
             "thumb_off": [{"prop": "translateX", "value": {"f64": 0}}],
             "divider": [], "rule": [], "scrim": [], "card": [],
             "page": [{"prop": "absolute", "value": {"bool": true}}],
+            "toast": [{"prop": "background", "value": {"rgba": "2c2d32ff"}},
+                      {"prop": "borderColor", "value": {"rgba": "97979f33"}}],
             "page_bar": [], "page_back": [], "page_title": [], "page_scroll": [],
             "page_content": [],
             "page_back_icon": [{"prop": "uri", "value": {"str": "res://back"}}],
@@ -1256,7 +1270,7 @@ mod tests {
                 },
             ],
         };
-        let r = modal(&look(), "dev.a", &panel);
+        let r = modal(&look(), "dev.a", &panel, Over::Screen);
         let m = &r.mounts[0];
         assert!(m.root >= MODAL_IDS);
         let layer = m.nodes.iter().find(|n| n.id == m.root).unwrap();
@@ -1291,7 +1305,10 @@ mod tests {
         // No place for modals, no modal.
         let mut no = look();
         no.modal_under = None;
-        assert_eq!(modal(&no, "dev.a", &panel), Rendered::default());
+        assert_eq!(
+            modal(&no, "dev.a", &panel, Over::Screen),
+            Rendered::default()
+        );
     }
 
     fn toast(id: u64, text: &str, style: ToastStyle) -> LiveToast {

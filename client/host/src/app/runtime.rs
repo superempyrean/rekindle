@@ -468,8 +468,10 @@ struct Surfaces {
     /// had sent when its images were last read.
     media: Vec<rekindle_wire_inject::RowRule>,
     media_read_at: Option<u64>,
-    /// The closes of the modals last drawn in the guest's open sheet.
-    in_sheet: Vec<rekindle_wire_inject::Handler>,
+    /// What the modals last drawn were over, and the closes of those that
+    /// close with it.
+    modals_over: rows::Over,
+    modal_closes: Vec<rekindle_wire_inject::Handler>,
 }
 
 impl Surfaces {
@@ -554,7 +556,8 @@ impl Surfaces {
             authors_read_at: None,
             media: Vec::new(),
             media_read_at: None,
-            in_sheet: Vec::new(),
+            modals_over: rows::Over::Screen,
+            modal_closes: Vec::new(),
         }
     }
 
@@ -832,6 +835,7 @@ fn tree_context(roots: &[rekindle_extension::trees::Drawn]) -> crate::tree::Cont
             },
             guest_sheet: crate::tree::sheet_up(e.guest(), closing),
             sheet_stacks: crate::tree::sheet_stacks(e.guest(), closing),
+            presented: crate::tree::presented(e.guest()),
         }
     })
     .unwrap_or_default()
@@ -1571,26 +1575,28 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
             (None, Some(_)) => Some(rows::page_back()),
             (None, None) => None,
         };
-        let modal = modal.map(|(plugin, panel)| rows::modal(look, &plugin, &panel));
         // The plugins' trees go over the rest, and the back dismisses the
         // one on top first.
         let roots = rekindle_extension::trees::roots();
         let ctx = tree_context(&roots);
+        let modal = modal.map(|(plugin, panel)| rows::modal(look, &plugin, &panel, ctx.over(look)));
         let trees = crate::tree::draw(look, &roots, &mut surfaces.tree_ids, &ctx);
-        // The sheet a modal was drawn in went away, as the system back takes
-        // it: the modal closes with it.
-        if !ctx.guest_sheet {
-            for close in std::mem::take(&mut surfaces.in_sheet) {
+        // The sheet or the screen a modal was drawn in went away, as the
+        // system back takes it: the modal closes with it.
+        if !ctx.up(surfaces.modals_over) {
+            for close in std::mem::take(&mut surfaces.modal_closes) {
                 if let rekindle_wire_inject::Handler::Plugin {
                     plugin, element, ..
                 } = close
                 {
                     let line = crate::tree::deliver(&plugin, &element, None);
-                    log(&format!("tree: the sheet went, {line}"));
+                    let over = surfaces.modals_over;
+                    log(&format!("tree: the sheet went ({over:?}), {line}"));
                 }
             }
         }
-        surfaces.in_sheet.clone_from(&trees.in_sheet);
+        surfaces.modals_over = trees.over;
+        surfaces.modal_closes.clone_from(&trees.closes);
         // The trees of the plugin whose page is shown, on that page.
         let page_trees = match (&surfaces.page, shown.as_deref()) {
             (Some(_), Some(plugin)) => {
@@ -1604,7 +1610,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
         focus = trees.focus;
         let up = rekindle_ui_hook::live_toasts();
         let ids: Vec<u64> = up.iter().map(|t| t.id).collect();
-        let over = crate::tree::toasts_over(&roots, &ctx);
+        let over = crate::tree::toasts_over(look, &roots, &ctx);
         // Another place is another set, so its nodes are new ones.
         let moved = !up.is_empty() && over != surfaces.toasts_over;
         if ids != surfaces.toasts || moved {

@@ -93,6 +93,73 @@ pub(crate) struct Context {
     /// Each sheet the guest shows has a stack that fills it
     /// ([`sheet_stack`]), as a profile's has and a menu's hasn't.
     pub(crate) sheet_stacks: bool,
+    /// The screen on top, where the guest presents one over the rest
+    /// ([`presented`]).
+    pub(crate) presented: Option<usize>,
+}
+
+impl Context {
+    /// What a modal of `look` goes over. A look with a `page_under` is a
+    /// client's that draws the screens it presents over its other layers.
+    pub(crate) fn over(&self, look: &Look) -> Over {
+        match self.presented {
+            _ if self.guest_sheet => Over::Sheet,
+            Some(nth) if look.page_under.is_some() => Over::Presented(nth),
+            _ => Over::Screen,
+        }
+    }
+
+    /// Whether what `over` names is still up.
+    pub(crate) fn up(&self, over: Over) -> bool {
+        match over {
+            Over::Sheet => self.guest_sheet,
+            Over::Presented(nth) => self.presented >= Some(nth),
+            Over::Screen | Over::Windows => true,
+        }
+    }
+}
+
+/// The screen on top in a navigator of `tree` that presents one over the
+/// rest, as iOS does the settings. A screen pushed from there has no
+/// presentation and is over it too. Its place among [`screens`].
+pub(crate) fn presented(tree: &rekindle_wire::Tree) -> Option<usize> {
+    let (index, presentation) = (prop("index"), prop("presentation"));
+    let over = |id: &NodeId| matches!(tree.props().get(*id, presentation), Some(Value::Str(_)));
+    let (mut before, mut top) = (0, None);
+    let mut stack: Vec<NodeId> = tree.root().into_iter().collect();
+    while let Some(n) = stack.pop().and_then(|id| tree.node(id)) {
+        stack.extend(n.children.iter().rev());
+        if n.kind != ElementKind::NAVIGATOR || !n.children.iter().any(over) {
+            continue;
+        }
+        let shown = tree
+            .props()
+            .get(n.id, index)
+            .and_then(Value::as_int)
+            .and_then(|i| usize::try_from(i).ok())
+            .map_or(n.children.len(), |i| n.children.len().min(i + 1));
+        if n.children.iter().take(shown).any(over) {
+            top = Some(before + shown - 1);
+        }
+        before += n.children.len();
+    }
+    top
+}
+
+/// The screens of the navigators that present one.
+fn screens() -> rekindle_wire_inject::Selector {
+    use rekindle_wire_inject::Selector;
+    let presented = Selector::HasCell(prop("presentation"));
+    Selector::All(vec![
+        Selector::Kind(ElementKind::NAVIGATOR),
+        presented.parent_of(),
+    ])
+    .child_of()
+}
+
+/// The screen at `nth` of [`screens`].
+pub(crate) fn screen(nth: usize) -> rekindle_wire_inject::Selector {
+    screens().nth(nth)
 }
 
 /// The sheets `tree` shows, other than `closing`, a menu's on its way out.
@@ -457,17 +524,15 @@ impl Ids {
 }
 
 /// What the toasts go over while `roots` are open.
-pub(crate) fn toasts_over(roots: &[trees::Drawn], ctx: &Context) -> Over {
+pub(crate) fn toasts_over(look: &Look, roots: &[trees::Drawn], ctx: &Context) -> Over {
     // A plugin's popout is a sheet, and its child is a scroll.
     let popout = roots
         .iter()
         .any(|r| matches!(r.root.kind, RootKind::Popout { .. }));
     if popout || ctx.guest_sheet && !ctx.sheet_stacks {
         Over::Windows
-    } else if ctx.guest_sheet {
-        Over::Sheet
     } else {
-        Over::Screen
+        ctx.over(look)
     }
 }
 
@@ -480,10 +545,12 @@ pub(crate) struct Drawn {
     /// The field to focus: the `autofocus` field of a root drawn for the
     /// first time.
     pub(crate) focus: Option<NodeId>,
-    /// The close of each modal drawn in the guest's open sheet. The
-    /// platform dismisses that sheet itself on the system back, and such a
-    /// modal closes with it.
-    pub(crate) in_sheet: Vec<Handler>,
+    /// What the modals go over.
+    pub(crate) over: Over,
+    /// The close of each modal drawn in a sheet or a presented screen of
+    /// the guest's. The platform dismisses those itself, on the system back
+    /// or a drag, and such a modal closes with it.
+    pub(crate) closes: Vec<Handler>,
 }
 
 /// Draw the open popouts and modals in `roots`, the last on top. Picker
@@ -497,6 +564,7 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
     let Some(under) = &look.modal_under else {
         return out;
     };
+    out.over = ctx.over(look);
     let roots: Vec<&trees::Drawn> = roots
         .iter()
         .filter(|r| matches!(r.root.kind, RootKind::Popout { .. } | RootKind::Modal))
@@ -546,13 +614,15 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
         out.back = Some(close.clone());
         // A popout is the guest's own sheet. The platform draws the guest's
         // sheets over the rest of its screen, so while one is open, such as
-        // the profile a menu was opened from, a modal goes in its stack.
-        let under = if matches!(r.root.kind, RootKind::Modal) && ctx.guest_sheet {
-            out.in_sheet.push(close);
-            sheet_stack()
-        } else {
-            under.clone()
-        };
+        // the profile a menu was opened from, a modal goes in its stack. One
+        // over a screen the guest presents goes in that screen.
+        let layer = matches!(r.root.kind, RootKind::Modal)
+            .then(|| out.over.layer())
+            .flatten();
+        if layer.is_some() {
+            out.closes.push(close);
+        }
+        let under = layer.unwrap_or_else(|| under.clone());
         out.mounts.push(Mount {
             under,
             after: None,
@@ -2792,13 +2862,97 @@ mod tests {
         };
         let mut modal = picker(&["(^_^)"]);
         modal.root.kind = RootKind::Modal;
-        let of = |roots: &[trees::Drawn], ctx: &Context| toasts_over(roots, ctx);
+        let look = look();
+        let of = |roots: &[trees::Drawn], ctx: &Context| toasts_over(&look, roots, ctx);
         assert_eq!(of(&[modal], &Context::default()), Over::Screen);
         assert_eq!(of(&[], &sheet(true)), Over::Sheet);
         assert_eq!(of(&[], &sheet(false)), Over::Windows);
         let popout = [picker(&["(^_^)"])];
         assert_eq!(of(&popout, &Context::default()), Over::Windows);
         assert_eq!(of(&popout, &sheet(true)), Over::Windows);
+    }
+
+    #[test]
+    fn layers_go_over_the_screen_on_top() {
+        let nav = |node, props, children: &[NodeId]| {
+            [
+                rekindle_wire::NodeOp::Create {
+                    node,
+                    kind: ElementKind::NAVIGATOR,
+                    props,
+                },
+                rekindle_wire::NodeOp::Children {
+                    node,
+                    children: children.to_vec(),
+                },
+            ]
+        };
+        let view = |node, presented: bool| rekindle_wire::NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props: presented
+                .then(|| (prop("presentation"), s("pageSheet")))
+                .into_iter()
+                .collect(),
+        };
+        let index = |i| vec![(prop("index"), Value::I32(i))];
+        // The main screen has a navigator of its own.
+        let mut t = rekindle_wire::Turn::new();
+        for (n, p) in [(2, false), (3, true), (4, true), (5, false), (7, false)] {
+            t.push(view(n, p));
+        }
+        for op in nav(6, index(0), &[7])
+            .into_iter()
+            .chain(nav(1, index(3), &[2, 3, 4, 5]))
+        {
+            t.push(op);
+        }
+        t.push(rekindle_wire::NodeOp::Children {
+            node: 2,
+            children: vec![6],
+        });
+        t.push(rekindle_wire::NodeOp::Root { node: 1 });
+        let mut e =
+            rekindle_wire_inject::Engine::new(rekindle_wire_inject::Work::default()).unwrap();
+        e.filter(&t.to_bytes()).unwrap();
+        let at = |e: &rekindle_wire_inject::Engine| {
+            presented(e.guest()).and_then(|n| e.find(&screen(n)))
+        };
+        assert_eq!(at(&e), Some(5), "a screen pushed over it");
+        let show = |e: &mut rekindle_wire_inject::Engine, i| {
+            let mut t = rekindle_wire::Turn::new();
+            t.push(rekindle_wire::NodeOp::Update {
+                node: 1,
+                props: index(i),
+            });
+            e.filter(&t.to_bytes()).unwrap();
+        };
+        show(&mut e, 2);
+        assert_eq!(at(&e), Some(4));
+        let settings = Context {
+            presented: presented(e.guest()),
+            ..Context::default()
+        };
+        show(&mut e, 1);
+        let under = Context {
+            presented: presented(e.guest()),
+            ..Context::default()
+        };
+        show(&mut e, 0);
+        assert_eq!(presented(e.guest()), None, "nothing is presented");
+        // Only a client that draws it over the other layers.
+        let mut l = look();
+        assert_eq!(settings.over(&l), Over::Screen);
+        l.page_under = Some(rekindle_wire_inject::Selector::cell(a11y::ID, "settings"));
+        let over = settings.over(&l);
+        assert_eq!(over, Over::Presented(2));
+        assert!(settings.up(over) && !under.up(over) && !Context::default().up(over));
+        assert_eq!(toasts_over(&l, &[], &settings), over);
+        let mut modal = picker(&["(^_^)"]);
+        modal.root.kind = RootKind::Modal;
+        let d = draw(&l, &[modal], &mut Ids::default(), &settings);
+        assert_eq!(d.mounts[0].under, screen(2));
+        assert_eq!(d.closes, vec![d.back.clone().unwrap()]);
     }
 
     #[test]
@@ -2811,7 +2965,7 @@ mod tests {
         };
         let mut ids = Ids::default();
         let d = draw(&look(), std::slice::from_ref(&modal), &mut ids, &open);
-        assert_eq!(d.in_sheet, vec![d.back.clone().unwrap()]);
+        assert_eq!(d.closes, vec![d.back.clone().unwrap()]);
         assert_ne!(&d.mounts[0].under, look().modal_under.as_ref().unwrap());
         let d = draw(
             &look(),
@@ -2819,7 +2973,7 @@ mod tests {
             &mut ids,
             &Context::default(),
         );
-        assert!(d.in_sheet.is_empty());
+        assert!(d.closes.is_empty());
     }
 
     #[test]
