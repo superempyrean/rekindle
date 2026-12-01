@@ -420,6 +420,8 @@ struct Surfaces {
     /// the cells the renderers made of them.
     read_at: Option<u64>,
     message_cells: Vec<Write>,
+    /// The recolours those cells took.
+    message_recolors: Vec<Recolor>,
     home: Home,
     /// The home's developer mode, read every [`DEVELOPER_MODE_EVERY`] and
     /// after a press.
@@ -529,6 +531,7 @@ impl Surfaces {
             values_seen: Vec::new(),
             read_at: None,
             message_cells: Vec::new(),
+            message_recolors: Vec::new(),
             home,
             developer_mode,
             developer_mode_read: Every::new(DEVELOPER_MODE_EVERY),
@@ -987,9 +990,10 @@ fn page_title(state: &State) -> String {
 const MESSAGES_EVERY: Duration = Duration::from_secs(1);
 
 /// The cells the plugins' message renderers write on the messages the
-/// guest shows. The guest's tree is read only after it sent a turn, or
-/// every [`MESSAGES_EVERY`], and only while a plugin renders messages.
-fn message_cells(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<Write> {
+/// guest shows, in the theme's colours. The guest's tree is read only after
+/// it sent a turn, when the theme changes, or every [`MESSAGES_EVERY`], and
+/// only while a plugin renders messages.
+fn message_cells(driver: &mut Driver, surfaces: &mut Surfaces, recolors: &[Recolor]) -> Vec<Write> {
     let Some(map) = surfaces.messages.clone() else {
         return Vec::new();
     };
@@ -1004,17 +1008,19 @@ fn message_cells(driver: &mut Driver, surfaces: &mut Surfaces) -> Vec<Write> {
         return Vec::new();
     }
     let turns = super::TURNS.load(Ordering::Relaxed);
-    if surfaces.read_at == Some(turns) && !surfaces.messages_again.due() {
+    let same = surfaces.read_at == Some(turns) && surfaces.message_recolors == recolors;
+    if same && !surfaces.messages_again.due() {
         return surfaces.message_cells.clone();
     }
     surfaces.read_at = Some(turns);
+    surfaces.message_recolors = recolors.to_vec();
     let shown = super::with_engine(|e| crate::messages::shown(e.guest(), &map)).unwrap_or_default();
     let ids: Vec<(u64, String)> = shown.iter().map(|m| (m.id, m.content.clone())).collect();
     let looks = driver.render_messages(&ids);
     let cells: Vec<Write> = shown
         .iter()
         .zip(&looks)
-        .flat_map(|(m, look)| crate::messages::writes(&map, m, look))
+        .flat_map(|(m, look)| crate::messages::writes(&map, m, look, recolors))
         .collect();
     if cells != surfaces.message_cells {
         log(&format!(
@@ -1702,7 +1708,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
         };
         crate::wire::palette_recolors(&palettes, shown)
     };
-    let cells = message_cells(driver, surfaces);
+    let cells = message_cells(driver, surfaces, &recolors);
     let commands = driver
         .slash_commands()
         .into_iter()

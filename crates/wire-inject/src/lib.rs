@@ -2019,17 +2019,8 @@ impl Engine {
         writes
     }
 
-    /// The recolours, by the red, green and blue they replace and the role
-    /// of the cells they reach. A later recolour of the same colour and
-    /// role wins.
     fn recolor_map(&self) -> RecolorMap {
-        RecolorMap(
-            self.work
-                .recolors
-                .iter()
-                .map(|r| ((r.from & 0x00ff_ffff, r.role), r.to))
-                .collect(),
-        )
+        RecolorMap::new(&self.work.recolors)
     }
 
     /// The node's `press_look` worklet with the recolours applied and
@@ -2282,6 +2273,14 @@ fn value_text(v: &Value) -> Option<String> {
 struct RecolorMap(BTreeMap<(u32, ColorRole), u32>);
 
 impl RecolorMap {
+    /// `recolors`, by the red, green and blue they replace and the role of
+    /// the cells they reach. A later recolour of the same colour and role
+    /// wins.
+    fn new(recolors: &[Recolor]) -> RecolorMap {
+        let by = |r: &Recolor| ((r.from & 0x00ff_ffff, r.role), r.to);
+        RecolorMap(recolors.iter().map(by).collect())
+    }
+
     /// The colour a cell of `role` holding `argb` gets, if a recolour names
     /// it: the one for `role` first, then the one for every cell.
     fn get(&self, argb: u32, role: ColorRole) -> Option<u32> {
@@ -2418,6 +2417,16 @@ fn map_spans(value: &Value, f: impl Fn(u32) -> Option<u32>) -> Option<Value> {
         })
         .collect();
     changed.then_some(Value::Array(out))
+}
+
+/// A `spans` cell of the guest's with `recolors` applied, as the engine
+/// draws it: what a [`Write`] of spans starts from to keep the theme's
+/// colours. `None` when they change no span.
+pub fn recolored_spans(spans: &Value, recolors: &[Recolor]) -> Option<Value> {
+    let to = RecolorMap::new(recolors);
+    map_spans(spans, |c| {
+        to.get(c, ColorRole::Content).map(|t| recolored(c >> 24, t))
+    })
 }
 
 /// `to` (`0xRRGGBBAA`) with its alpha multiplied by `alpha` (0 to 255), as

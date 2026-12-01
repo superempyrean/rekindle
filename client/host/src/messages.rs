@@ -6,7 +6,8 @@
 //! runs, each with its own colour. [`shown`] finds the messages in the
 //! guest's tree, and [`writes`] turns what the renderers made of one into
 //! cells: the spans split where a highlight starts and ends, with the
-//! highlight's colour, and the content's background for a tint.
+//! highlight's colour and the rest in the theme's, and the content's
+//! background for a tint.
 //! Phoenix's rows have no background of their own to tint, so the tint
 //! goes on the content.
 //!
@@ -16,7 +17,7 @@
 use rekindle_ui_hook::render::Look;
 use rekindle_wire::a11y::ids as a11y;
 use rekindle_wire::{ElementKind, NodeId, PropId, Tree, Value};
-use rekindle_wire_inject::{Cell, Selector, TEXT, Write};
+use rekindle_wire_inject::{Cell, Recolor, Selector, TEXT, Write, recolored_spans};
 use serde::Deserialize;
 
 /// Where the messages are on the wire, in the wire map's `messages`.
@@ -201,8 +202,9 @@ fn run_text(run: &Value) -> Option<&str> {
 
 /// The cells that give message `m` the look the renderers made: its spans
 /// with the highlights, and its content's background for a tint. None when
-/// the look changes neither.
-pub(crate) fn writes(map: &MessageMap, m: &Shown, look: &Look) -> Vec<Write> {
+/// the look changes neither. The engine leaves the cells a write holds as
+/// they are, so the spans take `recolors` here.
+pub(crate) fn writes(map: &MessageMap, m: &Shown, look: &Look, recolors: &[Recolor]) -> Vec<Write> {
     let content = map.content(m.id);
     let mut out = Vec::new();
     if !look.highlights.is_empty() {
@@ -211,12 +213,14 @@ pub(crate) fn writes(map: &MessageMap, m: &Shown, look: &Look) -> Vec<Write> {
             .iter()
             .map(|&(s, e, c)| (s, e, if c == 0 { map.highlight } else { c }))
             .collect();
+        let themed = recolored_spans(&m.spans, recolors);
+        let spans = highlight(themed.as_ref().unwrap_or(&m.spans), &ranges);
         out.push(Write {
             select: Selector::All(vec![
                 Selector::Kind(ElementKind::TEXT),
                 content.clone().child_of(),
             ]),
-            cells: vec![Cell::new(SPANS, highlight(&m.spans, &ranges))],
+            cells: vec![Cell::new(SPANS, spans)],
         });
     }
     // A tint in a colour the client lacks is 0, and left out.
@@ -354,6 +358,43 @@ mod tests {
     }
 
     #[test]
+    fn the_text_around_a_highlight_takes_the_themes_colour() {
+        use rekindle_wire_inject::{ColorRole, rgba};
+        let m = Shown {
+            id: 42,
+            content: "hello rekindle".into(),
+            spans: Value::Array(vec![run("hello rekindle", 0x28282dff)]),
+        };
+        let look = Look {
+            highlights: vec![(6, 14, 0)],
+            ..Look::default()
+        };
+        let recolor = |from, role| Recolor {
+            from,
+            to: 0xf2f3f5ff,
+            role,
+        };
+        let spans = |recolors: &[Recolor]| {
+            let w = writes(&map(), &m, &look, recolors);
+            let Value::Array(runs) = w[0].cells[0].value.clone() else {
+                panic!()
+            };
+            [0, 1].map(|i: usize| field(&runs[i], COLOR).cloned().unwrap())
+        };
+        let lit = rgba(0xf0b232ff);
+        assert_eq!(
+            spans(&[recolor(0x28282d, ColorRole::Content)]),
+            [rgba(0xf2f3f5ff), lit.clone()]
+        );
+        // Neither a fill's recolour nor one of the highlight's own colour.
+        let others = [
+            recolor(0x28282d, ColorRole::Fill),
+            recolor(0xf0b232, ColorRole::Content),
+        ];
+        assert_eq!(spans(&others), [rgba(0x28282dff), lit]);
+    }
+
+    #[test]
     fn messages_are_found_by_their_contents_id() {
         use rekindle_wire::{NodeOp, Turn};
         let mut tree = Tree::new();
@@ -390,7 +431,7 @@ mod tests {
             tint: 0,
             ..Look::default()
         };
-        let w = writes(&map(), &found[0], &look);
+        let w = writes(&map(), &found[0], &look, &[]);
         assert_eq!(w.len(), 1, "a highlight without a tint");
         let Value::Array(runs) = &w[0].cells[0].value else {
             panic!()
@@ -407,6 +448,7 @@ mod tests {
                 tint: 0x112233ff,
                 ..Look::default()
             },
+            &[],
         );
         assert_eq!(
             tinted[0].cells[0].value,
