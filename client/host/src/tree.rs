@@ -31,6 +31,7 @@ use rekindle_wire::{ElementKind, NodeId, PropId, Value};
 use rekindle_wire_inject::{Cell, Handler, Mount, MountNode, RESERVED, TEXT};
 
 use crate::look::Look;
+use crate::rows::Over;
 
 /// The handler surface of every node of a drawn root.
 pub(crate) const SURFACE: &str = "ui-tree";
@@ -89,13 +90,44 @@ pub(crate) struct Context {
     /// The guest shows a sheet of its own, such as a profile's
     /// ([`sheet_up`]).
     pub(crate) guest_sheet: bool,
+    /// Each sheet the guest shows has a stack that fills it
+    /// ([`sheet_stack`]), as a profile's has and a menu's hasn't.
+    pub(crate) sheet_stacks: bool,
 }
 
-/// Whether `tree` shows a sheet other than `closing`, a menu's on its way
-/// out. A modal put in that one would go with it.
-pub(crate) fn sheet_up(tree: &rekindle_wire::Tree, closing: Option<rekindle_wire::NodeId>) -> bool {
+/// The sheets `tree` shows, other than `closing`, a menu's on its way out.
+/// A modal put in that one would go with it.
+fn sheets(
+    tree: &rekindle_wire::Tree,
+    closing: Option<rekindle_wire::NodeId>,
+) -> impl Iterator<Item = &rekindle_wire::Node> {
     tree.nodes()
-        .any(|n| n.kind == ElementKind::SHEET && Some(n.id) != closing)
+        .filter(move |n| n.kind == ElementKind::SHEET && Some(n.id) != closing)
+}
+
+/// Whether `tree` shows a sheet other than `closing`.
+pub(crate) fn sheet_up(tree: &rekindle_wire::Tree, closing: Option<rekindle_wire::NodeId>) -> bool {
+    sheets(tree, closing).next().is_some()
+}
+
+/// Whether each sheet `tree` shows other than `closing` has a stack of its
+/// own.
+pub(crate) fn sheet_stacks(
+    tree: &rekindle_wire::Tree,
+    closing: Option<rekindle_wire::NodeId>,
+) -> bool {
+    let stack =
+        |id: &rekindle_wire::NodeId| tree.node(*id).is_some_and(|n| n.kind == ElementKind::STACK);
+    sheets(tree, closing).all(|s| s.children.iter().any(stack))
+}
+
+/// The stack of a sheet of the guest's. What goes in it is over the sheet.
+pub(crate) fn sheet_stack() -> rekindle_wire_inject::Selector {
+    use rekindle_wire_inject::Selector;
+    Selector::All(vec![
+        Selector::Kind(ElementKind::STACK),
+        Selector::Kind(ElementKind::SHEET).child_of(),
+    ])
 }
 
 /// The avatars in `tree`, by user id: the CDN URLs of its images that hold
@@ -424,6 +456,21 @@ impl Ids {
     }
 }
 
+/// What the toasts go over while `roots` are open.
+pub(crate) fn toasts_over(roots: &[trees::Drawn], ctx: &Context) -> Over {
+    // A plugin's popout is a sheet, and its child is a scroll.
+    let popout = roots
+        .iter()
+        .any(|r| matches!(r.root.kind, RootKind::Popout { .. }));
+    if popout || ctx.guest_sheet && !ctx.sheet_stacks {
+        Over::Windows
+    } else if ctx.guest_sheet {
+        Over::Sheet
+    } else {
+        Over::Screen
+    }
+}
+
 /// What the open roots put on the wire.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Drawn {
@@ -501,12 +548,8 @@ pub(crate) fn draw(look: &Look, roots: &[trees::Drawn], ids: &mut Ids, ctx: &Con
         // sheets over the rest of its screen, so while one is open, such as
         // the profile a menu was opened from, a modal goes in its stack.
         let under = if matches!(r.root.kind, RootKind::Modal) && ctx.guest_sheet {
-            use rekindle_wire_inject::Selector;
             out.in_sheet.push(close);
-            Selector::All(vec![
-                Selector::Kind(ElementKind::STACK),
-                Selector::Kind(ElementKind::SHEET).child_of(),
-            ])
+            sheet_stack()
         } else {
             under.clone()
         };
@@ -2723,6 +2766,39 @@ mod tests {
         assert!(sheet_up(&tree, None));
         assert!(!sheet_up(&tree, Some(2)));
         assert!(sheet_up(&tree, Some(1)));
+        // Nor does it say where the toasts go.
+        assert!(!sheet_stacks(&tree, None));
+        assert!(sheet_stacks(&tree, Some(2)));
+        let mut t = rekindle_wire::Turn::new();
+        t.push(rekindle_wire::NodeOp::Create {
+            node: 3,
+            kind: ElementKind::STACK,
+            props: vec![],
+        });
+        t.push(rekindle_wire::NodeOp::Children {
+            node: 2,
+            children: vec![3],
+        });
+        tree.apply(&t);
+        assert!(sheet_stacks(&tree, None));
+    }
+
+    #[test]
+    fn toasts_go_over_the_sheet_that_is_up() {
+        let sheet = |sheet_stacks| Context {
+            guest_sheet: true,
+            sheet_stacks,
+            ..Context::default()
+        };
+        let mut modal = picker(&["(^_^)"]);
+        modal.root.kind = RootKind::Modal;
+        let of = |roots: &[trees::Drawn], ctx: &Context| toasts_over(roots, ctx);
+        assert_eq!(of(&[modal], &Context::default()), Over::Screen);
+        assert_eq!(of(&[], &sheet(true)), Over::Sheet);
+        assert_eq!(of(&[], &sheet(false)), Over::Windows);
+        let popout = [picker(&["(^_^)"])];
+        assert_eq!(of(&popout, &Context::default()), Over::Windows);
+        assert_eq!(of(&popout, &sheet(true)), Over::Windows);
     }
 
     #[test]

@@ -364,7 +364,13 @@ pub(crate) fn insert(
 /// `fill`, `0xRRGGBBAA`, is the cards' background in place of the look's:
 /// the `toast-background` a plugin set. Nothing when no toast is up, or the
 /// look has no place for them.
-pub(crate) fn toasts(look: &Look, toasts: &[LiveToast], set: u32, fill: Option<u32>) -> Rendered {
+pub(crate) fn toasts(
+    look: &Look,
+    toasts: &[LiveToast],
+    set: u32,
+    fill: Option<u32>,
+    over: Over,
+) -> Rendered {
     let Some(under) = &look.modal_under else {
         return Rendered::default();
     };
@@ -393,15 +399,53 @@ pub(crate) fn toasts(look: &Look, toasts: &[LiveToast], set: u32, fill: Option<u
         cards.push(b.node(ElementKind::VIEW, cells, children, None));
     }
     let mut layer = look.toast_layer.clone();
+    let kind = match over {
+        Over::Screen | Over::Sheet => ElementKind::VIEW,
+        Over::Windows => {
+            layer.retain(|c| BANNER_KEEPS.iter().any(|p| c.prop == named(p)));
+            layer.extend([
+                Cell::new(named("width"), Value::Str("fill".into())),
+                Cell::new(named("edge"), Value::Str("bottom".into())),
+                Cell::new(named("passthrough"), Value::Bool(true)),
+            ]);
+            ElementKind::BANNER
+        }
+    };
     layer.push(Cell::new(a11y::ID, Value::Str("rekindle.toasts".into())));
     b.nodes.push(MountNode {
         id: root,
-        kind: ElementKind::VIEW,
+        kind,
         cells: layer,
         children: cards,
         on_press: None,
     });
-    b.finish(under.clone(), None, None, root)
+    let under = match over {
+        Over::Sheet => crate::tree::sheet_stack(),
+        Over::Screen | Over::Windows => under.clone(),
+    };
+    b.finish(under, None, None, root)
+}
+
+/// What of the toasts' layer their banner has.
+const BANNER_KEEPS: [&str; 3] = ["direction", "align", "padding"];
+
+/// The prop `name`.
+fn named(name: &str) -> PropId {
+    PropId::from_name(name).expect("a PropId of the table")
+}
+
+/// What the toasts go over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// The screen, as a layer where modals go.
+    #[default]
+    Screen,
+    /// A sheet of the guest's, as a layer in its stack. The platform draws
+    /// a sheet over the rest of the screen.
+    Sheet,
+    /// A sheet without a stack: in a `banner` at the foot of the window on
+    /// top, the element of the client's own toasts.
+    Windows,
 }
 
 /// The key of a toast's style in [`Look::toast_bar`].
@@ -1266,7 +1310,7 @@ mod tests {
             toast(1, "Saved", ToastStyle::Success),
             toast(2, "Oops", ToastStyle::Error),
         ];
-        assert_eq!(toasts(&l, &up, 0, None), Rendered::default());
+        assert_eq!(toasts(&l, &up, 0, None, Over::Screen), Rendered::default());
         l.toast_layer = vec![Cell::new(
             PropId::from_name("absolute").unwrap(),
             Value::Bool(true),
@@ -1278,7 +1322,7 @@ mod tests {
                 Value::Str("red".into()),
             )],
         );
-        let r = toasts(&l, &up, 3, None);
+        let r = toasts(&l, &up, 3, None, Over::Screen);
         assert!(r.presses.is_empty());
         let [m] = r.mounts.as_slice() else {
             panic!("one mount: {:?}", r.mounts)
@@ -1302,14 +1346,59 @@ mod tests {
         let error = m.nodes.iter().find(|n| n.id == root.children[1]).unwrap();
         assert_eq!(error.children.len(), 2);
         // The next set has ids of its own, and the work takes both.
-        let next = toasts(&l, &up[1..], 4, None);
+        let next = toasts(&l, &up[1..], 4, None, Over::Screen);
         let ids =
             |r: &Rendered| -> Vec<NodeId> { r.mounts[0].nodes.iter().map(|n| n.id).collect() };
         assert!(ids(&r).iter().all(|i| !ids(&next).contains(i)));
         let mut work = Work::default();
         work.mounts.extend(join([r, next]).mounts);
         work.check().unwrap();
-        assert_eq!(toasts(&l, &[], 5, None), Rendered::default());
+        assert_eq!(toasts(&l, &[], 5, None, Over::Screen), Rendered::default());
+    }
+
+    #[test]
+    fn toasts_over_a_sheet_are_in_its_stack_or_a_banner() {
+        let mut l = look();
+        let quad = Value::Quad([16., 0., 16., 120.]);
+        l.toast_layer = vec![
+            Cell::new(named("absolute"), Value::Bool(true)),
+            Cell::new(named("height"), Value::Str("fill".into())),
+            Cell::new(named("justify"), Value::Str("end".into())),
+            Cell::new(named("padding"), quad.clone()),
+        ];
+        let up = [toast(1, "Copied", ToastStyle::Info)];
+        let r = toasts(&l, &up, 1, None, Over::Windows);
+        let root = |r: &Rendered| {
+            let m = &r.mounts[0];
+            m.nodes.iter().find(|n| n.id == m.root).unwrap().clone()
+        };
+        let banner = root(&r);
+        assert_eq!(banner.kind, ElementKind::BANNER);
+        let has = |p: &str| {
+            banner
+                .cells
+                .iter()
+                .find(|c| c.prop == named(p))
+                .map(|c| c.value.clone())
+        };
+        assert_eq!(has("passthrough"), Some(Value::Bool(true)));
+        assert_eq!(has("edge"), Some(Value::Str("bottom".into())));
+        assert_eq!(has("padding"), Some(quad));
+        assert_eq!((has("absolute"), has("height")), (None, None));
+        assert!(banner.on_press.is_none());
+        let mut work = Work::default();
+        work.mounts.extend(r.mounts);
+        work.check().unwrap();
+        // In a sheet's stack and over the screen they are the same layer.
+        let of = |over| toasts(&l, &up, 2, None, over).mounts.remove(0);
+        let (sheet, screen) = (of(Over::Sheet), of(Over::Screen));
+        assert_eq!(sheet.under, crate::tree::sheet_stack());
+        assert_eq!(screen.under, l.modal_under.clone().unwrap());
+        assert_eq!(sheet.nodes, screen.nodes);
+        assert_eq!(
+            root(&toasts(&l, &up, 3, None, Over::Sheet)).kind,
+            ElementKind::VIEW
+        );
     }
 
     #[test]
@@ -1328,6 +1417,7 @@ mod tests {
             &[toast(1, "Saved", ToastStyle::Info)],
             0,
             Some(0x2a1f_3dff),
+            Over::Screen,
         );
         let fills: Vec<&Value> = r.mounts[0]
             .nodes

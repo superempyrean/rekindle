@@ -443,6 +443,8 @@ struct Surfaces {
     /// The toasts shown, by id, and how many sets of them were shown.
     toasts: Vec<u64>,
     toast_sets: u32,
+    /// What the set is over.
+    toasts_over: rows::Over,
     /// The palettes the guest had named when plugins' reads of the
     /// client's colours were last set.
     seeded: Option<u64>,
@@ -539,6 +541,7 @@ impl Surfaces {
             tree_ids: crate::tree::Ids::default(),
             toasts: Vec::new(),
             toast_sets: 0,
+            toasts_over: rows::Over::Screen,
             seeded: None,
             theme_report: String::new(),
             ghost_after: BTreeMap::new(),
@@ -814,15 +817,19 @@ fn tree_context(roots: &[rekindle_extension::trees::Drawn]) -> crate::tree::Cont
     if KEYBOARD.swap(keyboard.to_bits(), Ordering::Relaxed) != keyboard.to_bits() {
         log(&format!("tree: the keyboard is {keyboard} high"));
     }
-    super::with_engine(|e| crate::tree::Context {
-        keyboard: e.keyboard(),
-        top: e.top_inset(),
-        avatars: if avatars {
-            crate::tree::avatars(e.guest())
-        } else {
-            Default::default()
-        },
-        guest_sheet: crate::tree::sheet_up(e.guest(), super::menus::still_closing(e.guest())),
+    super::with_engine(|e| {
+        let closing = super::menus::still_closing(e.guest());
+        crate::tree::Context {
+            keyboard: e.keyboard(),
+            top: e.top_inset(),
+            avatars: if avatars {
+                crate::tree::avatars(e.guest())
+            } else {
+                Default::default()
+            },
+            guest_sheet: crate::tree::sheet_up(e.guest(), closing),
+            sheet_stacks: crate::tree::sheet_stacks(e.guest(), closing),
+        }
     })
     .unwrap_or_default()
 }
@@ -1591,11 +1598,15 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
         focus = trees.focus;
         let up = rekindle_ui_hook::live_toasts();
         let ids: Vec<u64> = up.iter().map(|t| t.id).collect();
-        if ids != surfaces.toasts {
+        let over = crate::tree::toasts_over(&roots, &ctx);
+        // Another place is another set, so its nodes are new ones.
+        let moved = !up.is_empty() && over != surfaces.toasts_over;
+        if ids != surfaces.toasts || moved {
             surfaces.toasts = ids;
+            surfaces.toasts_over = over;
             surfaces.toast_sets = surfaces.toast_sets.wrapping_add(1);
             log(&format!(
-                "toasts: {} up (set {})",
+                "toasts: {} up (set {}, {over:?})",
                 up.len(),
                 surfaces.toast_sets
             ));
@@ -1604,7 +1615,7 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
             .theme_overrides()
             .get("toast-background")
             .map(|hsla| crate::wire::rgba(*hsla));
-        let toasts = rows::toasts(look, &up, surfaces.toast_sets, fill);
+        let toasts = rows::toasts(look, &up, surfaces.toast_sets, fill, over);
         let rendered = rows::join(
             std::iter::once(menu)
                 .chain(page)
