@@ -57,6 +57,8 @@ pub mod look;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod media;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
+mod menu;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod messages;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod pace;

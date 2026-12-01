@@ -10,7 +10,8 @@
 //! shown, and only its rows are mounted. Several of the guest's sheets are
 //! drawn alike, so a menu's `under` alone can't tell them apart. The menu
 //! stays shown until its rows' node has come and gone, or another menu
-//! opens.
+//! opens. A menu in a popover, as the profile's More, is shown again when the
+//! button that holds the popover is pressed again.
 //!
 //! A press on a plugin's row reaches the plugin with the menu's target. A
 //! user's menu opened from the name on a message is for the message's
@@ -25,19 +26,8 @@ use rekindle_ui_hook::MenuTargetRef;
 use rekindle_wire::{NodeId, PropId, Tree, Value};
 use rekindle_wire_inject::Engine;
 
+use crate::menu::{Shown, Turned};
 use crate::wire::{MenuMap, TargetIs};
-
-/// The menu on screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Shown {
-    /// Its place among `wire.json`'s menus, as its mount's root counts it.
-    nth: u32,
-    slot: String,
-    /// The id after its target prefix.
-    id: u64,
-    /// Whether its rows' node has been in the guest's tree.
-    seen: bool,
-}
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// The place of the latest event already looked at, so an event opens a
@@ -65,22 +55,19 @@ pub(crate) fn opened(e: &Engine) -> bool {
             Some((at, nth, slot, id))
         })
         .max_by_key(|(at, ..)| *at);
-    let Some((at, nth, slot, id)) = latest else {
-        return false;
-    };
     let mut looked = lock(&LOOKED);
-    if at <= *looked {
-        return false;
-    }
-    *looked = at;
-    let now = Shown {
-        nth,
-        slot: slot.clone(),
-        id,
-        seen: false,
+    let mut shown = lock(&SHOWN);
+    let Some((at, nth, slot, id)) = latest.filter(|(at, ..)| at > &*looked) else {
+        let again = shown.as_mut().is_some_and(|s| s.raised_again(e));
+        if again {
+            super::log("menu: opened again");
+        }
+        return again;
     };
+    *looked = at;
     super::log(&format!("menu {slot}: opened"));
-    lock(&SHOWN).replace(now.clone()) != Some(now)
+    *shown = Some(Shown::new(nth, slot, id, at));
+    true
 }
 
 /// After a turn: whether the menu shown has closed. True when it has.
@@ -92,23 +79,20 @@ pub(crate) fn after_turn(e: &Engine) -> bool {
     let Some((_, _, map)) = menus().find(|(nth, ..)| *nth == s.nth) else {
         return false;
     };
-    let present = e.find(&map.under).is_some();
-    if present {
-        s.seen = true;
-        return false;
-    }
-    if s.seen {
+    let turned = s.after_turn(e, &map.under);
+    if turned == Turned::Gone {
         *shown = None;
-        return true;
     }
-    false
+    turned != Turned::Same
 }
 
 /// Whether the mount with `root` is shown: a menu's rows only while it is
 /// the menu on screen.
 pub(crate) fn shown(root: NodeId) -> bool {
     match crate::wire::menu_nth(root) {
-        Some(nth) => lock(&SHOWN).as_ref().is_some_and(|s| s.nth == nth),
+        Some(nth) => lock(&SHOWN)
+            .as_ref()
+            .is_some_and(|s| s.nth == nth && s.up()),
         None => true,
     }
 }
