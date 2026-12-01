@@ -1139,6 +1139,39 @@ fn a_recolour_replaces_the_guests_colour_wherever_it_is_written() {
 }
 
 #[test]
+fn a_recolour_leaves_the_cell_a_transition_paints_over() {
+    use rekindle_wire::motion::ids::WORKLET;
+    use rekindle_wire::motion::worklet::{self, Worklet};
+    let (mut e, mut host) = engine(recolours());
+    send(&mut e, &mut host, &first());
+    // Two channels: the scale, and a colour.
+    let transition = |colour: u32| {
+        let channel = |id: u32, colour: u32| [id, colour, 7, 7, 7, 7];
+        let worklet = Worklet {
+            id: worklet::ids::TRANSITION_STYLE,
+            args: [&[2][..], &channel(3, 0), &channel(colour, 1)].concat(),
+        };
+        (WORKLET, worklet.to_value())
+    };
+    let mut update = |props| {
+        let mut t = Turn::new();
+        t.push(NodeOp::Update { node: PAGE, props });
+        send(&mut e, &mut host, &t);
+        host.props().get(PAGE, ids::BACKGROUND).cloned()
+    };
+    // The background is the guest's own again, as the transition paints it.
+    assert_eq!(update(vec![transition(8)]), Some(rgba(0x3133_38ff)));
+    // One that moves the border leaves it to the recolour.
+    assert_eq!(update(vec![transition(10)]), Some(rgba(0x0b0d_12ff)));
+    let other = Worklet {
+        id: worklet::ids::SAMPLED,
+        args: vec![1, 8, 1, 7, 7, 7, 7],
+    };
+    let other = (WORKLET, other.to_value());
+    assert_eq!(update(vec![other]), Some(rgba(0x0b0d_12ff)));
+}
+
+#[test]
 fn a_recolour_with_a_role_reaches_only_its_cells() {
     // The light theme's surface is white, and so is the label on its brand
     // button: the surface token recolours the fill, the text token the text.

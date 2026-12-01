@@ -64,6 +64,24 @@ impl Worklet {
         Value::words(&self.to_words())
     }
 
+    /// The channels whose colour a [`ids::TRANSITION_STYLE`] paints, over
+    /// the view's own cells. Nothing for another worklet.
+    pub fn transition_colors(&self) -> Vec<Channel> {
+        let Some((&count, channels)) = self
+            .args
+            .split_first()
+            .filter(|_| self.id == ids::TRANSITION_STYLE)
+        else {
+            return Vec::new();
+        };
+        channels
+            .chunks_exact(6)
+            .take(count as usize)
+            .filter(|c| c[1] == 1)
+            .filter_map(|c| Channel::from_id(c[0]))
+            .collect()
+    }
+
     /// The op the Android platform sends `apply` for this cell on `view`:
     /// op 3 with kind 0, the id, and the arguments as its word list.
     pub fn to_op(&self, view: u32) -> Op {

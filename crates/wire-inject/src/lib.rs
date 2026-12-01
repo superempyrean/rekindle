@@ -1956,9 +1956,10 @@ impl Engine {
                 .rev()
                 .filter(|r| r.select.as_ref().is_none_or(|s| guest.matches(n.id, s)))
                 .collect();
+            let eased = self.eased_colors(n.id);
             let mut cells: Vec<(PropId, Value)> = COLOR_PROPS
                 .iter()
-                .filter(|p| !ruled.contains(&(n.id, **p)))
+                .filter(|p| !ruled.contains(&(n.id, **p)) && !eased.contains(*p))
                 .filter_map(|p| {
                     let v = self.guest.props().get(n.id, *p)?;
                     prop_recolor_cell(*p, v, roles.iter().copied())
@@ -2108,6 +2109,21 @@ impl Engine {
             }
         }
         drawn.then(|| look.to_worklet().to_value())
+    }
+
+    /// The colour cells the guest's `transition_style` worklet eases, such
+    /// as a switch's thumb's. It paints over the cell from values of its
+    /// own, until the cell is written while they stay as they are.
+    fn eased_colors(&self, node: NodeId) -> Vec<PropId> {
+        self.guest
+            .props()
+            .get(node, WORKLET)
+            .and_then(Worklet::from_value)
+            .map(|w| w.transition_colors())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(rekindle_wire::motion::Channel::prop)
+            .collect()
     }
 
     /// The node's `press_look` worklet, if that is the one it has.
