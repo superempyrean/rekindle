@@ -122,13 +122,30 @@ pub struct Look {
 
 impl Look {
     pub fn from_json(json: &str) -> anyhow::Result<Look> {
-        Ok(serde_json::from_str(json)?)
+        let mut look: Look = serde_json::from_str(json)?;
+        // The guest paints its switch over its cells from its worklet's own
+        // values, which no recolour reaches. The fill of one that is on is
+        // the exception: it shows the theme's accent.
+        let switch = [
+            &mut look.thumb,
+            &mut look.thumb_on,
+            &mut look.thumb_off,
+            &mut look.track_off,
+            &mut look.track_on,
+        ];
+        for c in switch.into_iter().flatten() {
+            c.fixed = true;
+        }
+        for c in &mut look.track_on {
+            c.fixed = c.prop.name() != Some("background");
+        }
+        Ok(look)
     }
 
     /// The look in another of the client's themes. `color` gives a token's
     /// colour there, `0xAARRGGBB`, and a part whose token it has none for
     /// keeps the colour it was read with. In the theme the look was read
-    /// in, every part does.
+    /// in, every part with a token does.
     #[must_use]
     pub fn painted(&self, color: impl Fn(&str) -> Option<u32>) -> Look {
         let mut look = self.clone();
@@ -136,6 +153,11 @@ impl Look {
         for (cells, prop, token) in look.parts() {
             changed |= paint(cells, prop, color(token));
         }
+        paint(&mut look.scrim, "background", color("scrim"));
+        let off = &mut look.track_off;
+        paint(off, "background", color("switch-off-track"));
+        paint(off, "borderColor", color("switch-off-border"));
+        paint(&mut look.thumb_off, "background", color("switch-off-thumb"));
         if changed {
             // A toast's fill is a colour of its own in some themes.
             paint(&mut look.toast, "background", color(TOAST));
@@ -144,7 +166,7 @@ impl Look {
     }
 
     /// The cells that hold a token's colour, with the prop and the token.
-    fn parts(&mut self) -> [(&mut Vec<Cell>, &'static str, &'static str); 11] {
+    fn parts(&mut self) -> [(&mut Vec<Cell>, &'static str, &'static str); 12] {
         [
             (&mut self.title, "color", "text-strong"),
             (&mut self.icon, "tint", "text-strong"),
@@ -155,6 +177,7 @@ impl Look {
             (&mut self.chevron, "tint", "text-subtle"),
             (&mut self.page_back_icon, "tint", "text-subtle"),
             (&mut self.rule, "background", "border-subtle"),
+            (&mut self.track_on, "borderColor", "border-subtle"),
             (&mut self.card, "background", "background-surface-high"),
             (&mut self.page, "background", "background-surface-high"),
         ]
@@ -240,6 +263,27 @@ impl Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_keeps_its_colours_but_its_accent() {
+        let look = crate::rows::test_look();
+        assert!(look.thumb_on.iter().all(|c| c.fixed));
+        assert!(look.track_off.iter().all(|c| c.fixed));
+        assert!(look.track_on.iter().all(|c| !c.fixed), "its fill");
+        assert!(look.section.iter().chain(&look.first).all(|c| !c.fixed));
+    }
+
+    #[test]
+    fn a_scrim_takes_the_palettes_and_the_rest_stays() {
+        let (mut look, [dark, _]) = themed();
+        look.scrim = look.card.clone();
+        let p = look.painted(|t| match t {
+            "scrim" => Some(0xa300_0000),
+            _ => dark.get(t).copied(),
+        });
+        assert_eq!(Look::colour(&p.scrim, "background"), Some(0xa300_0000));
+        assert_eq!(format!("{:?}", p.toast), format!("{:?}", look.toast));
+    }
 
     #[test]
     fn a_looks_numbers_colours_and_edges_read_back() {

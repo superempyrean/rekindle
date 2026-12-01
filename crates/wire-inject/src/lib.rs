@@ -366,8 +366,12 @@ impl Engine {
                     .cells
                     .iter()
                     .map(|c| {
-                        let value = prop_recolor_cell(c.prop, &c.value, roles.iter().copied())
-                            .or_else(|| recolor_cell(c.prop, &c.value, &to));
+                        let value = if c.fixed {
+                            None
+                        } else {
+                            prop_recolor_cell(c.prop, &c.value, roles.iter().copied())
+                                .or_else(|| recolor_cell(c.prop, &c.value, &to))
+                        };
                         (c.prop, value.unwrap_or_else(|| c.value.clone()))
                     })
                     .collect();

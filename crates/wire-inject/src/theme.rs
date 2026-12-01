@@ -54,6 +54,49 @@ pub struct ThemeBinding {
     /// In order: where two tokens of one role share a colour, the first
     /// decides.
     pub tokens: Vec<TokenBinding>,
+    /// Colours no token names, by rekindle's name for them (`scrim`).
+    /// Plugins can't set them.
+    pub parts: BTreeMap<String, Part>,
+}
+
+/// Where the colour of one of [`ThemeBinding::parts`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "PartFile")]
+pub enum Part {
+    /// The palette record's key for it.
+    Key(PropId),
+    /// Its colour in the client's light themes and in its dark ones,
+    /// `0xAARRGGBB`, when the record has no key for it.
+    Modes { light: u32, dark: u32 },
+}
+
+/// A [`Part`] as the binding spells it, its colours `#rrggbbaa`.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PartFile {
+    Key { key: u16 },
+    Modes { light: String, dark: String },
+}
+
+impl TryFrom<PartFile> for Part {
+    type Error = String;
+
+    fn try_from(file: PartFile) -> Result<Part, String> {
+        let colour = |s: &str| {
+            s.strip_prefix('#')
+                .filter(|h| h.len() == 8)
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .map(|c| c.rotate_right(8))
+                .ok_or_else(|| format!("{s:?} is not #rrggbbaa"))
+        };
+        Ok(match file {
+            PartFile::Key { key } => Part::Key(PropId(key)),
+            PartFile::Modes { light, dark } => Part::Modes {
+                light: colour(&light)?,
+                dark: colour(&dark)?,
+            },
+        })
+    }
 }
 
 /// One token's colour in the client's palette.
@@ -142,7 +185,9 @@ impl ThemeBinding {
     ///  "themes": {"dark": "#2c2d32", "light": "#f3f3f4"},
     ///  "tokens": [{"token": "background-base-lowest", "key": 587},
     ///             {"token": "text-subtle", "values": {"dark": "#c5c6ca", "light": "#595a63"}},
-    ///             {"token": "status-danger", "key": 590, "role": "any"}]}
+    ///             {"token": "status-danger", "key": 590, "role": "any"}],
+    ///  "parts": {"scrim": {"key": 600},
+    ///            "switch-off-track": {"light": "#00000005", "dark": "#0000001f"}}}
     /// ```
     ///
     /// with other top-level keys ignored.
@@ -153,6 +198,8 @@ impl ThemeBinding {
             #[serde(default)]
             themes: BTreeMap<String, String>,
             tokens: Vec<Entry>,
+            #[serde(default)]
+            parts: BTreeMap<String, Part>,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -211,6 +258,7 @@ impl ThemeBinding {
             theme: PropId(file.call.theme),
             themes,
             tokens,
+            parts: file.parts,
         })
     }
 
@@ -271,7 +319,15 @@ impl ThemeBinding {
     /// `token`'s colour in `palette`, `0xAARRGGBB`: the record's with its
     /// alpha, else the binding's, which has none. In a theme the binding
     /// doesn't name, that is its colour in the named theme nearest to it.
+    /// Also the colour of one of [`ThemeBinding::parts`].
     pub fn color(&self, token: &str, palette: &Palette) -> Option<u32> {
+        match self.parts.get(token) {
+            Some(Part::Key(key)) => return palette.colors.get(key).copied(),
+            Some(Part::Modes { light, dark }) => {
+                return Some(if palette.is_dark() { *dark } else { *light });
+            }
+            None => {}
+        }
         let t = self.tokens.iter().find(|t| t.token == token)?;
         let live = t.key.and_then(|k| palette.colors.get(&k)).copied();
         live.or_else(|| {
@@ -463,7 +519,8 @@ mod tests {
                 {"token": "text-subtle", "values": {"dark": "#c5c6ca", "light": "#595a63"}},
                 {"token": "border-subtle", "values": {"dark": "#2e2e33"}},
                 {"token": "background-brand", "key": 596, "role": "any"}
-            ]}"##,
+            ], "parts": {"scrim": {"key": 600},
+                "switch-off-track": {"light": "#00000005", "dark": "#0000001f"}}}"##,
         )
         .unwrap()
     }
@@ -488,6 +545,13 @@ mod tests {
         assert_eq!(b.color("text-strong", &p), Some(0x80ff_ffff));
         assert_eq!(b.color("text-subtle", &p), Some(0xffc5_c6ca));
         assert_eq!(b.color("text-link", &p), None);
+        assert_eq!(b.color("scrim", &p), None);
+        p.colors.insert(PropId(600), 0xa300_0000);
+        assert_eq!(b.color("scrim", &p), Some(0xa300_0000));
+        assert!(b.names().all(|t| t != "scrim"));
+        assert_eq!(b.color("switch-off-track", &p), Some(0x1f00_0000));
+        p.dark = Some(false);
+        assert_eq!(b.color("switch-off-track", &p), Some(0x0500_0000));
         // A theme the binding doesn't name takes the nearest one's.
         p.colors.insert(BACKGROUND, 0xff1a_1030);
         assert_eq!(b.theme_of(&p), None);

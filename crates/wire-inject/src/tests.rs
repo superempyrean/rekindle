@@ -2067,6 +2067,23 @@ fn a_recolour_reaches_a_mounts_cells() {
     );
 }
 
+#[test]
+fn a_recolour_leaves_a_mounts_fixed_cell() {
+    let mut work = with_mounts(vec![plugin_button(PLUGIN, "open")]);
+    let mut cell = Cell::new(ids::BACKGROUND, rgba(0x3133_38ff));
+    cell.fixed = true;
+    let json = serde_json::to_string(&cell).unwrap();
+    assert_eq!(serde_json::from_str::<Cell>(&json).unwrap(), cell);
+    work.mounts[0].nodes[0].cells.push(cell);
+    work.recolors = recolours().recolors;
+    let (mut e, mut host) = engine(work);
+    send(&mut e, &mut host, &first());
+    assert_eq!(
+        host.props().get(PLUGIN, ids::BACKGROUND),
+        Some(&rgba(0x3133_38ff))
+    );
+}
+
 /// A switch on [`plugin_button`]'s "open": its text says the state, a label
 /// is written only while off, and a recolour applies only while on.
 fn open_switch() -> Switches {

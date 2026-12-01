@@ -57,11 +57,19 @@ pub struct Cell {
     pub prop: PropId,
     #[serde(with = "crate::json::value")]
     pub value: Value,
+    /// A cell of a mount that the recolours leave as it is, like a colour
+    /// of the guest's that its worklet paints over the cell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
 }
 
 impl Cell {
     pub fn new(prop: PropId, value: Value) -> Self {
-        Cell { prop, value }
+        Cell {
+            prop,
+            value,
+            fixed: false,
+        }
     }
 }
 
