@@ -401,7 +401,12 @@ fn ghost(
     // Laid out as the guest lays out a message without its avatar: a row
     // padded as a message's row is, a gutter, then a column of text. The
     // platform places the text where it places a message's content.
-    let nodes = vec![
+    let mut lines = vec![text(root + 4, &format!("{} ({label})", g.author), color)];
+    // A message without text, as an image, has no line for it.
+    if !g.text.is_empty() {
+        lines.push(text(root + 5, &g.text, color));
+    }
+    let mut nodes = vec![
         view(
             root,
             vec![Cell::new(
@@ -435,11 +440,10 @@ fn ghost(
                 Cell::new(prop("direction"), Value::Str("column".into())),
                 Cell::new(prop("flex"), Value::F64(1.0)),
             ],
-            vec![root + 4, root + 5],
+            lines.iter().map(|n| n.id).collect(),
         ),
-        text(root + 4, &format!("{} ({label})", g.author), color),
-        text(root + 5, &g.text, color),
     ];
+    nodes.append(&mut lines);
     Some(Mount {
         under: Selector::All(vec![
             Selector::cell(a11y::ID, row),
@@ -575,7 +579,7 @@ mod tests {
             Some(&messages()),
             &[],
             (&[], None),
-            &[(g, 20)],
+            &[(g.clone(), 20)],
             &BTreeMap::new(),
         );
         let [mount] = &m[..] else { panic!("{m:?}") };
@@ -593,6 +597,20 @@ mod tests {
             Value::F64(52.0),
             "the gutter is the content's inset less the row's padding"
         );
+        let blank = GhostItem {
+            text: String::new(),
+            ..g
+        };
+        let m = mounts(
+            &map(),
+            Some(&messages()),
+            &[],
+            (&[], None),
+            &[(blank, 20)],
+            &BTreeMap::new(),
+        );
+        assert_eq!(m[0].nodes.len(), 5, "no line for a message without text");
+        assert_eq!(m[0].nodes[3].children, [m[0].nodes[4].id]);
         // A list of three rows, each holding its message's content one
         // view down: messages 10, 20 and 40.
         let mut t = Turn::new();
