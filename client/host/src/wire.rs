@@ -233,7 +233,9 @@ pub(crate) struct MenuMap {
     pub(crate) sheet: Selector,
     /// The events that open the menu: `rowLongPress` on a list, whose
     /// `index` is the row the menu is for, or `longPress` or
-    /// `accessibilityAction` on the node itself. One name or several.
+    /// `accessibilityAction` on the node itself. With `rowLongPress` among
+    /// them, a `longPress` on a node in a row counts as one on the row
+    /// (`rows::row_around`). One name or several.
     #[serde(deserialize_with = "one_or_many")]
     pub(crate) opened_by: Vec<String>,
     /// The start of the `accessibilityId` at or under the row or node that

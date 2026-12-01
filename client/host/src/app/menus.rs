@@ -3,12 +3,14 @@
 //! `wire.json`'s `menus` says, for each menu slot, which events open the
 //! menu and where the id of what it is for sits: under the row of a
 //! `rowLongPress`, at or under the node of a `longPress` or an
-//! `accessibilityAction`, or on the node of a `press`. A press on a name
-//! or an avatar opens the profile, and the profile's own menu is that
-//! user's. The menu the latest such event opened is the one shown, and
-//! only its rows are mounted. Several of the guest's sheets are drawn
-//! alike, so a menu's `under` alone can't tell them apart. The menu stays
-//! shown until its rows' node has come and gone, or another menu opens.
+//! `accessibilityAction`, or on the node of a `press`. A node in a row with
+//! a `longPress` of its own, as an image in a message, opens its row's menu.
+//! A press on a name or an avatar opens the profile, and the profile's own
+//! menu is that user's. The menu the latest such event opened is the one
+//! shown, and only its rows are mounted. Several of the guest's sheets are
+//! drawn alike, so a menu's `under` alone can't tell them apart. The menu
+//! stays shown until its rows' node has come and gone, or another menu
+//! opens.
 //!
 //! A press on a plugin's row reaches the plugin with the menu's target. A
 //! user's menu opened from the name on a message is for the message's
@@ -180,6 +182,12 @@ fn event_id(e: &Engine, map: &MenuMap) -> Option<(u64, u64)> {
                 .node(ev.node)?
                 .children
                 .get(usize::try_from(index - first).ok()?)?
+        }
+        // A menu that rows open: the row whose menu the node opens.
+        None if Some(ev.name) == PropId::from_name("longPress")
+            && names.contains(&PropId::from_name("rowLongPress")?) =>
+        {
+            crate::rows::row_around(tree, ev.node)?
         }
         None => ev.node,
     };

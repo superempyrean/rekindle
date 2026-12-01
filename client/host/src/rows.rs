@@ -236,6 +236,39 @@ pub(crate) fn navigators(tree: &rekindle_wire::Tree) -> Vec<RowRule> {
         .collect()
 }
 
+/// The row whose menu a long press on `node` opens: the child of the list
+/// that hears `rowLongPress`. `None` for a text, whose long press copies it,
+/// and for a node with an `accessibilityId`, whose long press is its own (a
+/// name's opens the profile).
+pub(crate) fn row_around(tree: &rekindle_wire::Tree, node: NodeId) -> Option<NodeId> {
+    let own = tree.props().get(node, a11y::ID);
+    if own.is_some() || tree.node(node)?.kind == ElementKind::TEXT {
+        return None;
+    }
+    let parents: BTreeMap<NodeId, NodeId> = tree
+        .nodes()
+        .flat_map(|n| n.children.iter().map(|c| (*c, n.id)))
+        .collect();
+    let mut row = node;
+    loop {
+        let parent = *parents.get(&row)?;
+        if hears(tree, parent, "rowLongPress") {
+            return Some(row);
+        }
+        row = parent;
+    }
+}
+
+/// Whether `node` hears `event`.
+fn hears(tree: &rekindle_wire::Tree, node: NodeId, event: &str) -> bool {
+    match tree.props().get(node, ON) {
+        Some(Value::Array(names)) => names
+            .iter()
+            .any(|n| matches!(n, Value::Str(s) if s == event)),
+        _ => false,
+    }
+}
+
 /// What the system back does while `plugin`'s modal is shown: close it.
 pub(crate) fn modal_back(plugin: &str) -> Handler {
     handler(plugin, MODAL_SCRIM, "")
@@ -736,6 +769,40 @@ mod tests {
     use rekindle_wire_inject::Work;
 
     use super::*;
+
+    #[test]
+    fn a_long_press_on_an_image_is_its_rows() {
+        let on = |names: &[&str]| {
+            let names = names.iter().map(|n| Value::Str((*n).into())).collect();
+            (ON, Value::Array(names))
+        };
+        let node = |node, kind, props| rekindle_wire::NodeOp::Create { node, kind, props };
+        let view = |n, props| node(n, ElementKind::VIEW, props);
+        let children = |node, children| rekindle_wire::NodeOp::Children { node, children };
+        let name = (a11y::ID, Value::Str("message.author:7".into()));
+        let hears = || on(&["press", "longPress"]);
+        // A list of two rows, the second with an image, a name and an
+        // embed's text.
+        let mut tree = rekindle_wire::Tree::new();
+        tree.apply(&rekindle_wire::Turn {
+            ops: vec![
+                view(1, vec![on(&["rowPress", "rowLongPress"])]),
+                view(2, vec![]),
+                view(3, vec![]),
+                view(4, vec![]),
+                view(5, vec![hears()]),
+                view(6, vec![name, hears()]),
+                node(7, ElementKind::TEXT, vec![hears()]),
+                children(4, vec![6, 5, 7]),
+                children(3, vec![4]),
+                children(1, vec![2, 3]),
+                rekindle_wire::NodeOp::Root { node: 1 },
+            ],
+        });
+        assert_eq!(row_around(&tree, 5), Some(3));
+        assert_eq!(row_around(&tree, 6), None);
+        assert_eq!(row_around(&tree, 7), None);
+    }
 
     #[test]
     fn a_navigator_the_guest_listens_to_loses_navigate_while_a_page_is_up() {
