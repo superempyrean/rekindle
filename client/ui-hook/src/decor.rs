@@ -10,6 +10,7 @@
 //! unavailable. [`generation`] moves on every change,
 //! so a host can poll it and read the lists only when it moved.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -111,6 +112,31 @@ pub fn put_ghost(plugin: &str, channel: u64, id: u64, item: Option<GhostItem>) {
     changed();
 }
 
+/// The messages `ghosts` show as deleted.
+pub fn deleted(ghosts: &[GhostItem]) -> BTreeSet<u64> {
+    ghosts
+        .iter()
+        .filter(|g| g.style == "deleted")
+        .map(|g| g.id)
+        .collect()
+}
+
+/// The message the ghost row of message `id` follows: the last one before
+/// it that isn't `deleted`. The client may store a message for a moment
+/// after its delete, and its row is gone. `before` gives the message the
+/// client stores just before another.
+pub fn followed(
+    id: u64,
+    deleted: &BTreeSet<u64>,
+    before: impl Fn(u64) -> Option<u64>,
+) -> Option<u64> {
+    let mut at = before(id)?;
+    while deleted.contains(&at) {
+        at = before(at)?;
+    }
+    Some(at)
+}
+
 /// Moves on every change to the decorations, the accessories or the ghost
 /// rows.
 pub fn generation() -> u64 {
@@ -190,5 +216,30 @@ mod tests {
         clear_decorations("a", "test.kind");
         plugin_unloaded("b");
         assert!(decorations().iter().all(|d| d.kind != "test.kind"));
+    }
+
+    #[test]
+    fn a_ghost_follows_no_deleted_message() {
+        let ghost = |id, style: &str| GhostItem {
+            plugin: "dev.test.log".into(),
+            channel: 5,
+            id,
+            author: "someone".into(),
+            text: "gone".into(),
+            style: style.into(),
+        };
+        let gone = deleted(&[
+            ghost(30, "deleted"),
+            ghost(40, "deleted"),
+            ghost(20, "note"),
+        ]);
+        let followed = |stored: &[u64], id| {
+            followed(id, &gone, |m| {
+                stored.iter().copied().filter(|s| *s < m).max()
+            })
+        };
+        assert_eq!(followed(&[10, 20, 30, 40, 50], 40), Some(20));
+        assert_eq!(followed(&[10, 20, 30, 40, 50], 30), Some(20));
+        assert_eq!(followed(&[30, 40], 40), None);
     }
 }

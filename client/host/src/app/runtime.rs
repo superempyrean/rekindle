@@ -1326,7 +1326,7 @@ fn ghosts(surfaces: &mut Surfaces) -> Vec<(rekindle_ui_hook::decor::GhostItem, u
     surfaces
         .ghost_after
         .retain(|k, _| all.iter().any(|g| (g.channel, g.id) == *k));
-    let deleted = crate::decor::deleted(&all);
+    let deleted = rekindle_ui_hook::decor::deleted(&all);
     let mut out = Vec::new();
     for g in all {
         let key = (g.channel, g.id);
@@ -1474,10 +1474,13 @@ fn authors(surfaces: &mut Surfaces) -> BTreeMap<u64, u64> {
 fn previous(channel: u64, id: u64, deleted: &BTreeSet<u64>) -> Option<u64> {
     use rekindle_plugin_host::backend::cache::StoreReader;
     let keys = super::database::GuestStore.keys("messages", &format!("{channel:020}:"));
-    let stored = keys
+    let stored: Vec<u64> = keys
         .iter()
-        .filter_map(|k| k.split_once(':')?.1.parse::<u64>().ok());
-    crate::decor::followed(stored, deleted, id)
+        .filter_map(|k| k.split_once(':')?.1.parse().ok())
+        .collect();
+    rekindle_ui_hook::decor::followed(id, deleted, |m| {
+        stored.iter().copied().filter(|s| *s < m).max()
+    })
 }
 
 /// Follow the palette the guest named last with the look.
