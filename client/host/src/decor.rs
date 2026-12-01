@@ -16,7 +16,7 @@
 //! it has the messages, before they start ([`offer`]). Nothing here names
 //! the client.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use rekindle_ui_hook::decor::{AccessoryItem, DecorationItem, GhostItem};
@@ -372,6 +372,29 @@ pub(crate) fn shape(tree: &rekindle_wire::Tree, messages: &MessageMap, row: &str
     None
 }
 
+/// The messages `ghosts` show as deleted.
+pub(crate) fn deleted(ghosts: &[GhostItem]) -> BTreeSet<u64> {
+    ghosts
+        .iter()
+        .filter(|g| g.style == "deleted")
+        .map(|g| g.id)
+        .collect()
+}
+
+/// The message of `stored` the ghost row of message `id` follows: the last
+/// one before it that isn't `deleted`. The client may store a message for a
+/// moment after its delete, and its row is gone.
+pub(crate) fn followed(
+    stored: impl IntoIterator<Item = u64>,
+    deleted: &BTreeSet<u64>,
+    id: u64,
+) -> Option<u64> {
+    stored
+        .into_iter()
+        .filter(|m| *m < id && !deleted.contains(m))
+        .max()
+}
+
 /// Ghost row `g`, at the end of the row whose `accessibilityId` is `row` and
 /// that holds message `after`.
 fn ghost(
@@ -557,6 +580,26 @@ mod tests {
         );
         assert!(rekindle_ui_hook::decor::accessories_drawn());
         assert!(rekindle_ui_hook::decor::ghosts_drawn());
+    }
+
+    #[test]
+    fn a_ghost_follows_no_deleted_message() {
+        let ghost = |id, style: &str| GhostItem {
+            plugin: "dev.test.log".into(),
+            channel: 5,
+            id,
+            author: "someone".into(),
+            text: "gone".into(),
+            style: style.into(),
+        };
+        let gone = deleted(&[
+            ghost(30, "deleted"),
+            ghost(40, "deleted"),
+            ghost(20, "note"),
+        ]);
+        assert_eq!(followed([10, 20, 30, 40, 50], &gone, 40), Some(20));
+        assert_eq!(followed([10, 20, 30, 40, 50], &gone, 30), Some(20));
+        assert_eq!(followed([30, 40], &gone, 40), None);
     }
 
     #[test]

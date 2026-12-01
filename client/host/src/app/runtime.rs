@@ -1300,8 +1300,8 @@ fn value_rules(driver: &Driver, surfaces: &mut Surfaces) -> Vec<rekindle_wire_in
 
 /// The plugins' ghost rows, each with the message the client stores just
 /// before it in its channel. A ghost with none isn't drawn. The store is
-/// read for a ghost once, and again for one it had no answer for after
-/// the guest sent a turn.
+/// read for a ghost once, again for one it had no answer for after the
+/// guest sent a turn, and again when the message it follows is deleted.
 fn ghosts(surfaces: &mut Surfaces) -> Vec<(rekindle_ui_hook::decor::GhostItem, u64)> {
     let all = rekindle_ui_hook::decor::ghosts();
     let turns = super::TURNS.load(Ordering::Relaxed);
@@ -1323,14 +1323,15 @@ fn ghosts(surfaces: &mut Surfaces) -> Vec<(rekindle_ui_hook::decor::GhostItem, u
     surfaces
         .ghost_after
         .retain(|k, _| all.iter().any(|g| (g.channel, g.id) == *k));
+    let deleted = crate::decor::deleted(&all);
     let mut out = Vec::new();
     for g in all {
         let key = (g.channel, g.id);
         let after = match surfaces.ghost_after.get(&key) {
-            Some(Some(after)) => Some(*after),
+            Some(Some(after)) if !deleted.contains(after) => Some(*after),
             Some(None) if !retry => None,
             _ => {
-                let after = previous(g.channel, g.id);
+                let after = previous(g.channel, g.id, &deleted);
                 if after.is_none() {
                     log(&format!(
                         "decor: ghost {} has no earlier message in the store to follow",
@@ -1465,14 +1466,15 @@ fn authors(surfaces: &mut Surfaces) -> BTreeMap<u64, u64> {
         .collect()
 }
 
-fn previous(channel: u64, id: u64) -> Option<u64> {
+/// The message the client stores in `channel` that the ghost row of message
+/// `id` follows.
+fn previous(channel: u64, id: u64, deleted: &BTreeSet<u64>) -> Option<u64> {
     use rekindle_plugin_host::backend::cache::StoreReader;
-    super::database::GuestStore
-        .keys("messages", &format!("{channel:020}:"))
+    let keys = super::database::GuestStore.keys("messages", &format!("{channel:020}:"));
+    let stored = keys
         .iter()
-        .filter_map(|k| k.split_once(':')?.1.parse::<u64>().ok())
-        .filter(|m| *m < id)
-        .max()
+        .filter_map(|k| k.split_once(':')?.1.parse::<u64>().ok());
+    crate::decor::followed(stored, deleted, id)
 }
 
 /// Hand the engine what the plugins make now, if it changed. Returns that,
