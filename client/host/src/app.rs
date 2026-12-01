@@ -1029,6 +1029,7 @@ fn picker_focus(e: &Engine, before: Option<rekindle_wire::NodeId>) -> Option<Vec
 /// away.
 fn dismiss(e: &Engine, map: &crate::wire::MenuMap) -> Option<Vec<u8>> {
     let node = e.find(&map.sheet)?;
+    menus::closing(node);
     Some(
         rekindle_wire::event::Event {
             node,

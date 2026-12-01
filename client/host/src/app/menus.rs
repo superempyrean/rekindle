@@ -111,6 +111,21 @@ pub(crate) fn shown(root: NodeId) -> bool {
     }
 }
 
+/// The sheet of a menu a press on a plugin's row is closing.
+static CLOSING: Mutex<Option<NodeId>> = Mutex::new(None);
+
+/// The guest is told to close the menu whose sheet is `sheet`.
+pub(crate) fn closing(sheet: NodeId) {
+    *lock(&CLOSING) = Some(sheet);
+}
+
+/// The sheet [`closing`] was told of, while it is in the guest's `tree`.
+pub(crate) fn still_closing(tree: &Tree) -> Option<NodeId> {
+    let mut closing = lock(&CLOSING);
+    *closing = closing.filter(|n| tree.node(*n).is_some());
+    *closing
+}
+
 /// What a press on a row of the menu on `slot` is about. Reading a
 /// message's author reads the client's store, so no engine lock may be
 /// held.

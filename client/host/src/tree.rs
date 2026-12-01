@@ -86,8 +86,16 @@ pub(crate) struct Context {
     pub(crate) top: f32,
     /// The `uri` the guest gives each user's avatar, by the user's id.
     pub(crate) avatars: BTreeMap<String, String>,
-    /// The guest shows a sheet of its own, such as a profile's.
+    /// The guest shows a sheet of its own, such as a profile's
+    /// ([`sheet_up`]).
     pub(crate) guest_sheet: bool,
+}
+
+/// Whether `tree` shows a sheet other than `closing`, a menu's on its way
+/// out. A modal put in that one would go with it.
+pub(crate) fn sheet_up(tree: &rekindle_wire::Tree, closing: Option<rekindle_wire::NodeId>) -> bool {
+    tree.nodes()
+        .any(|n| n.kind == ElementKind::SHEET && Some(n.id) != closing)
 }
 
 /// The avatars in `tree`, by user id: the CDN URLs of its images that hold
@@ -2698,6 +2706,23 @@ mod tests {
         let scrim = m.nodes.iter().find(|n| n.id == m.root).unwrap();
         let [_, _, _, bottom] = Look::edges(&scrim.cells, "padding").unwrap();
         assert!(bottom >= 300.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_menus_closing_sheet_takes_no_modal() {
+        let mut t = rekindle_wire::Turn::new();
+        for (node, kind) in [(1, ElementKind::VIEW), (2, ElementKind::SHEET)] {
+            t.push(rekindle_wire::NodeOp::Create {
+                node,
+                kind,
+                props: vec![],
+            });
+        }
+        let mut tree = rekindle_wire::Tree::new();
+        tree.apply(&t);
+        assert!(sheet_up(&tree, None));
+        assert!(!sheet_up(&tree, Some(2)));
+        assert!(sheet_up(&tree, Some(1)));
     }
 
     #[test]
