@@ -105,7 +105,9 @@ pub(crate) fn values() -> Vec<Bound> {
 pub(crate) fn painted(look: &Look) -> Look {
     let palette = lock(&PALETTE).clone();
     match (binding(), palette) {
-        (Some(b), Some(p)) => look.painted(|token| b.color(token, &p)),
+        (Some(b), Some(p)) => look
+            .painted(|token| b.color(token, &p))
+            .in_mode(p.is_dark()),
         _ => look.clone(),
     }
 }

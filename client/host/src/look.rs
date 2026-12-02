@@ -118,6 +118,14 @@ pub struct Look {
     pub toast_text: Vec<Cell>,
     #[serde(default)]
     pub toast_bar: BTreeMap<String, Vec<Cell>>,
+    /// The cells a toast's card has in the client's light themes and in its
+    /// dark ones, over its cells of the same prop, where the client's own
+    /// toast differs between them: its shadow is softer and wider in a
+    /// light theme.
+    #[serde(default)]
+    pub toast_light: Vec<Cell>,
+    #[serde(default)]
+    pub toast_dark: Vec<Cell>,
     /// The `uri` of each row's icon, by the row's key: the key itself, then
     /// `<verb>:*` for a key `<verb>:<id>`. In the menu, `*` is the icon of a
     /// row with neither. A row with none has no icon.
@@ -171,6 +179,25 @@ impl Look {
         paint(off, "borderColor", color("switch-off-border"));
         paint(&mut look.thumb_off, "background", color("switch-off-thumb"));
         paint(&mut look.toast, "borderColor", color("toast-border"));
+        look
+    }
+
+    /// The look in one of the client's light themes, or one of its dark
+    /// ones.
+    #[must_use]
+    pub fn in_mode(&self, dark: bool) -> Look {
+        let mut look = self.clone();
+        let over = if dark {
+            &look.toast_dark
+        } else {
+            &look.toast_light
+        };
+        for o in over.clone() {
+            match look.toast.iter_mut().rev().find(|c| c.prop == o.prop) {
+                Some(c) => c.value = o.value,
+                None => look.toast.push(o),
+            }
+        }
         look
     }
 
@@ -310,6 +337,35 @@ mod tests {
         let edge = |c: &&Cell| c.prop.name() == Some("borderColor");
         assert!(read.toast.iter().find(edge).unwrap().fixed);
         assert!(read.toast.iter().filter(|c| !edge(c)).all(|c| !c.fixed));
+    }
+
+    #[test]
+    fn a_toasts_shadow_is_the_modes() {
+        let shadow = |opacity: f64, radius: f64| {
+            Value::Object(vec![
+                (PropId::from_name("opacity").unwrap(), Value::F64(opacity)),
+                (PropId::from_name("radius").unwrap(), Value::F64(radius)),
+            ])
+        };
+        let prop = PropId::from_name("shadow").unwrap();
+        let mut look = crate::rows::test_look();
+        look.toast.push(Cell::new(prop, shadow(0.24, 24.0)));
+        let of = |l: &Look| {
+            l.toast
+                .iter()
+                .rev()
+                .find(|c| c.prop == prop)
+                .unwrap()
+                .value
+                .clone()
+        };
+        assert_eq!(of(&look.in_mode(false)), shadow(0.24, 24.0), "no modes");
+        look.toast_light = vec![Cell::new(prop, shadow(0.12, 36.0))];
+        look.toast_dark = vec![Cell::new(prop, shadow(0.24, 24.0))];
+        assert_eq!(of(&look.in_mode(false)), shadow(0.12, 36.0));
+        assert_eq!(of(&look.in_mode(false).in_mode(true)), shadow(0.24, 24.0));
+        let n = look.toast.len();
+        assert_eq!(look.in_mode(false).toast.len(), n, "replaced, not added");
     }
 
     #[test]
