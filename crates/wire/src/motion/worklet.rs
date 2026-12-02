@@ -67,19 +67,32 @@ impl Worklet {
     /// The channels whose colour a [`ids::TRANSITION_STYLE`] paints, over
     /// the view's own cells. Nothing for another worklet.
     pub fn transition_colors(&self) -> Vec<Channel> {
-        let Some((&count, channels)) = self
-            .args
-            .split_first()
-            .filter(|_| self.id == ids::TRANSITION_STYLE)
-        else {
-            return Vec::new();
-        };
-        channels
-            .chunks_exact(6)
-            .take(count as usize)
+        self.transition_channels()
             .filter(|c| c[1] == 1)
             .filter_map(|c| Channel::from_id(c[0]))
             .collect()
+    }
+
+    /// The colours a [`ids::TRANSITION_STYLE`] paints from four of the
+    /// engine's values whatever the view's cell holds: each channel, with
+    /// the ids of its alpha, red, green and blue values, from 0 to 255.
+    /// These are the channels whose second word is 2, as the texts of the
+    /// guest's App Theme screen have. Nothing for another worklet.
+    pub fn painted_colors(&self) -> Vec<(Channel, [u32; 4])> {
+        self.transition_channels()
+            .filter(|c| c[1] == 2)
+            .filter_map(|c| Some((Channel::from_id(c[0])?, [c[2], c[3], c[4], c[5]])))
+            .collect()
+    }
+
+    /// A [`ids::TRANSITION_STYLE`]'s channels, six words each: the
+    /// channel's id, its kind and four value ids.
+    fn transition_channels(&self) -> impl Iterator<Item = &[u32]> {
+        let (count, channels) = match self.args.split_first() {
+            Some((&count, channels)) if self.id == ids::TRANSITION_STYLE => (count, channels),
+            _ => (0, &[][..]),
+        };
+        channels.chunks_exact(6).take(count as usize)
     }
 
     /// The op the Android platform sends `apply` for this cell on `view`:

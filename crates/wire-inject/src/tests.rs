@@ -3707,3 +3707,52 @@ fn a_map_rewrites_a_string_cell_by_its_value() {
     );
     assert_eq!(host.props().get(51, uri), Some(&str("emoji://2764-fe0f")));
 }
+
+#[test]
+fn a_colour_a_worklet_paints_from_values_takes_the_recolour() {
+    use rekindle_wire::motion::ids::WORKLET;
+    use rekindle_wire::motion::worklet::{self, Worklet};
+    let (mut e, mut host) = engine(recolours());
+    send(&mut e, &mut host, &first());
+    let worklet = Worklet {
+        id: worklet::ids::TRANSITION_STYLE,
+        args: vec![1, 8, 2, 50, 51, 52, 53],
+    };
+    let set = |c: u32| {
+        let mut w = Vec::new();
+        for (i, id) in (50..54).enumerate() {
+            w.extend([8, id, ((c >> (24 - 8 * i) & 0xff) as f32).to_bits()]);
+        }
+        w
+    };
+    let mut t = Turn::new();
+    t.push(NodeOp::Update {
+        node: PAGE,
+        props: vec![(WORKLET, worklet.to_value())],
+    });
+    t.push(NodeOp::Motion {
+        words: set(0xff31_3338),
+    });
+    let (out, _) = send(&mut e, &mut host, &t);
+    let words: Vec<u32> = out
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            NodeOp::Motion { words } => Some(words.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(words, set(0xff0b_0d12), "the guest's own op, recoloured");
+    // A colour no recolour names is the guest's.
+    let mut t = Turn::new();
+    t.push(NodeOp::Motion {
+        words: set(0xff12_3456),
+    });
+    let (out, _) = send(&mut e, &mut host, &t);
+    assert!(
+        out.ops
+            .iter()
+            .any(|op| matches!(op, NodeOp::Motion { words } if *words == set(0xff12_3456)))
+    );
+}

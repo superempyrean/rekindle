@@ -85,6 +85,7 @@
 
 pub mod compose;
 mod json;
+mod painted;
 pub mod pick;
 mod select;
 pub mod style;
@@ -268,6 +269,8 @@ pub struct Engine {
     /// The worklet that eases a node's radius, by node, as the engine last
     /// bound it.
     radii: BTreeMap<NodeId, Sampled>,
+    /// The colours the guest's worklets paint from the engine's values.
+    painted: painted::Painted,
 }
 
 /// The cells rekindle writes on a node.
@@ -338,6 +341,7 @@ impl Engine {
             eased_free: Vec::new(),
             eased_next: EASED_VALUES,
             radii: BTreeMap::new(),
+            painted: painted::Painted::default(),
         };
         engine.mount_cells();
         Ok(engine)
@@ -1039,6 +1043,7 @@ impl Engine {
         let original = self.guest.resolve(&decoded)?;
         self.guest.apply(&original);
         self.fields.on_turn(&original, &self.guest);
+        self.watch_painted(&original);
         Ok(self.rewrite(&original))
     }
 
@@ -1055,6 +1060,7 @@ impl Engine {
     /// the host should receive it. `None` when that is unchanged.
     fn rewrite(&mut self, original: &Turn) -> Option<Vec<u8>> {
         let mut turn = self.intercept(original);
+        self.paint_motion(&mut turn);
         let mut front = self.unmount();
         front.append(&mut self.reshape());
         front.append(&mut self.orphans(&turn));
@@ -1526,6 +1532,8 @@ impl Engine {
             .cloned()
             .collect();
         self.mirror.apply(&Turn { ops: sets });
+        let mut motion = motion;
+        motion.append(&mut self.paint_again());
         // After the cells that bind the worklets, which read the values in
         // the engine's next frame.
         if !motion.is_empty() {
@@ -2017,6 +2025,71 @@ impl Engine {
             }
         }
         writes
+    }
+
+    /// Read the worklets of the guest's turn `original` for the colours
+    /// they paint from values.
+    fn watch_painted(&mut self, original: &Turn) {
+        for op in &original.ops {
+            match op {
+                NodeOp::Create { node, props, .. } | NodeOp::Update { node, props } => {
+                    if let Some((_, v)) = props.iter().rev().find(|(p, _)| *p == WORKLET) {
+                        self.painted.watch(*node, Worklet::from_value(v).as_ref());
+                    }
+                }
+                NodeOp::Delete { nodes } => {
+                    for n in nodes {
+                        self.painted.watch(*n, None);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The colour cell `prop` of the guest's `node` shows for its own
+    /// `argb`, as [`Engine::recolor_writes`] recolours a cell.
+    fn paint(&self, to: &RecolorMap, node: NodeId, prop: PropId, argb: u32) -> u32 {
+        let guest = select::View::new(&self.guest);
+        let roles = self
+            .work
+            .prop_recolors
+            .iter()
+            .rev()
+            .filter(|r| r.select.as_ref().is_none_or(|s| guest.matches(node, s)));
+        let v = Value::color(argb);
+        prop_recolor_cell(prop, &v, roles)
+            .or_else(|| recolor_cell(prop, &v, to))
+            .and_then(|v| v.as_color())
+            .unwrap_or(argb)
+    }
+
+    /// The guest's motion ops in `turn` with the colours they set for its
+    /// painted colours recoloured.
+    fn paint_motion(&mut self, turn: &mut Turn) {
+        let mut painted = std::mem::take(&mut self.painted);
+        let to = self.recolor_map();
+        for op in &mut turn.ops {
+            if let NodeOp::Motion { words } = op
+                && let Some(new) = painted.rewrite(words, |n, p, c| self.paint(&to, n, p, c))
+            {
+                *words = new;
+            }
+        }
+        self.painted = painted;
+    }
+
+    /// The ops that set the painted colours the recolours show otherwise
+    /// now.
+    fn paint_again(&mut self) -> Vec<u32> {
+        let mut painted = std::mem::take(&mut self.painted);
+        let to = self.recolor_map();
+        let words = painted.again(
+            |n, p, c| self.paint(&to, n, p, c),
+            |n| self.mirror.node(n).is_some(),
+        );
+        self.painted = painted;
+        words
     }
 
     fn recolor_map(&self) -> RecolorMap {
