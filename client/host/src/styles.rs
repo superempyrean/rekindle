@@ -649,6 +649,20 @@ fn emoji_names(name: &str) -> Vec<String> {
     out
 }
 
+/// The emoji the guest shows, by the names its images give them
+/// (`emoji://<name>`).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn shown_emoji(guest: &rekindle_wire::Tree) -> std::collections::BTreeSet<String> {
+    let uri = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
+    guest
+        .nodes()
+        .filter_map(|n| match guest.props().get(n.id, uri)? {
+            rekindle_wire::Value::Str(s) => Some(s.strip_prefix("emoji://")?.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The rule that draws the packs' emoji (name to file) in place of the
 /// guest's own, on every image whose `uri` is `emoji://`.
 fn emoji_rule(emoji: &BTreeMap<String, String>) -> RowRule {

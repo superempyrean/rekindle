@@ -36,6 +36,7 @@ mod bindings;
 pub mod builder;
 pub mod capability;
 pub mod channel;
+pub mod emoji_fetch;
 pub mod health;
 pub mod home;
 pub mod index;

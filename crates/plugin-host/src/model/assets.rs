@@ -192,7 +192,7 @@ pub fn asset_support(platform: Option<Platform>, kind: AssetKind) -> (Support, &
     match (platform, kind) {
         (Some(Platform::Desktop | Platform::Android | Platform::Ios), AssetKind::Emoji) => (
             Support::Approximate,
-            "The pack's files are drawn; an emoji it has no file for keeps the client's, since its URL isn't fetched yet.",
+            "An emoji from the pack's URL shows once it is fetched, the first time the client shows it.",
         ),
         (Some(Platform::Android), AssetKind::Fonts) => (
             Support::Approximate,

@@ -814,6 +814,18 @@ fn report_health(driver: &mut Driver) -> bool {
     true
 }
 
+/// The emoji fetched from the themes' pack URLs, kept in the config dir.
+fn emoji_fetch() -> &'static rekindle_plugin_host::emoji_fetch::EmojiFetch {
+    static FETCH: std::sync::OnceLock<rekindle_plugin_host::emoji_fetch::EmojiFetch> =
+        std::sync::OnceLock::new();
+    FETCH.get_or_init(|| {
+        rekindle_plugin_host::emoji_fetch::EmojiFetch::new(
+            super::config_file("emoji-cache"),
+            Box::new(rekindle_plugin_host::net::UreqClient),
+        )
+    })
+}
+
 /// What drawing `roots` reads from the client: the keyboard's height, and
 /// the avatars the guest shows when a root has one.
 fn tree_context(roots: &[rekindle_extension::trees::Drawn]) -> crate::tree::Context {
@@ -1731,8 +1743,16 @@ fn publish(driver: &mut Driver, surfaces: &mut Surfaces) -> (State, bool) {
     rows.extend(media_rules(driver, surfaces));
     rows.extend(drawn.rows);
     rows.extend(named.rows);
+    let mut theme_assets = driver.theme_assets();
+    if theme_assets.iter().any(|(_, a)| a.emoji_url.is_some()) {
+        let fetch = emoji_fetch();
+        let shown =
+            super::with_engine(|e| crate::styles::shown_emoji(e.guest())).unwrap_or_default();
+        fetch.want_for(&theme_assets, &shown);
+        fetch.add_to(&mut theme_assets);
+    }
     crate::styles::assets(
-        &driver.theme_assets(),
+        &theme_assets,
         &surfaces.named,
         &super::config_file("theme-sounds"),
         &mut surfaces.assets,

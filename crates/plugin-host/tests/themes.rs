@@ -490,6 +490,22 @@ fn the_emoji_demo_replaces_six_emoji() {
     assert!(emoji.values().all(|svg| svg.starts_with(b"<svg")));
 }
 
+/// The URL emoji example: no files, a pack URL the host fetches from.
+#[test]
+fn the_emoji_url_demo_names_a_url_the_host_fetches_from() {
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/themes/emoji-url-demo.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let assets = t.resolved(None).theme_assets();
+    assert!(assets.emoji.is_empty());
+    let url = assets.emoji_url.unwrap();
+    assert!(rekindle_plugin_host::emoji_fetch::check_url(&url).is_ok());
+}
+
 /// The format 2 example: style rules using every property of a surface's
 /// look on several surfaces, a palette, light values, effects and a window
 /// backdrop. The Layout Demo has the properties that move a surface.

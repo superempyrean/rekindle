@@ -1,0 +1,13 @@
+{
+  "rekindle-theme": 2,
+  "id": "dev.rekindle.emoji-url-demo",
+  "name": "Emoji URL Demo",
+  "version": "1.0.0",
+  "description": "Unicode emoji drawn from Google's Noto Emoji, fetched from its pack URL the first time the client shows each one.",
+  "authors": [
+    "rekindle"
+  ],
+  "emoji": {
+    "url": "https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@v2.047/svg/emoji_u{codepoints}.svg"
+  }
+}
