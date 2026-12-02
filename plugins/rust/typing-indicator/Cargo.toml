@@ -1,6 +1,6 @@
 [package]
 name = "typing-indicator"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Who's typing in each channel, as a badge on the channel list (user events + keyed decorations)."
 license = "GPL-3.0-or-later"

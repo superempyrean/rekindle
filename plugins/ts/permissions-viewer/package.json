@@ -1,6 +1,6 @@
 {
   "name": "permissions-viewer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shows what a member can do in a server or channel, from the user and channel menus.",
   "private": true,
   "type": "module",

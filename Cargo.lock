@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accent-panel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "compact-mode"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -439,7 +439,7 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
 name = "copy-user-urls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -1779,14 +1779,14 @@ dependencies = [
 
 [[package]]
 name = "kaomoji"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
 
 [[package]]
 name = "keyword-highlight"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -1950,14 +1950,14 @@ dependencies = [
 
 [[package]]
 name = "message-logger"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
 
 [[package]]
 name = "midnight-theme"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2007,7 +2007,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mute-words"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "no-reply-mention"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2398,7 +2398,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneko"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2525,7 +2525,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform-indicators"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2682,7 +2682,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "quick-react"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2745,7 +2745,7 @@ dependencies = [
 
 [[package]]
 name = "read-all"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "rekindle-launcher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -3329,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "silent-typing"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -3511,7 +3511,7 @@ dependencies = [
 
 [[package]]
 name = "text-replace"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "regex-lite",
  "rekindle-sdk",
@@ -3731,14 +3731,14 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "typing-indicator"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
 
 [[package]]
 name = "typography"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]
@@ -3898,7 +3898,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "view-raw"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rekindle-sdk",
 ]

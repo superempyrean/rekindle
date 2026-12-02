@@ -1,6 +1,6 @@
 {
   "name": "pin-dms",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pin direct messages to a section at the top of the DM list, from the channel or user menu.",
   "private": true,
   "type": "module",

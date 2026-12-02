@@ -1,6 +1,6 @@
 {
   "name": "user-volume",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Set a user's volume exactly, up to 200%, from their menu.",
   "private": true,
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "staff-tag",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An Owner or Admin badge next to the names of a server's owner and administrators.",
   "private": true,
   "type": "module",

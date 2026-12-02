@@ -1,6 +1,6 @@
 [package]
 name = "platform-indicators"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "An icon by each user's name for each platform they're on: desktop, phone and web, in its status colour."
 license = "GPL-3.0-or-later"

@@ -1,6 +1,6 @@
 [package]
 name = "read-all"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A button on top of the server list that marks everything read (a gesture-bound local action)."
 license = "GPL-3.0-or-later"

@@ -1,6 +1,6 @@
 [package]
 name = "copy-user-urls"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Adds \"Copy User URL\" to user right-click menus. A port of Vencord's CopyUserURLs."
 license = "GPL-3.0-or-later"

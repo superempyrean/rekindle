@@ -1,6 +1,6 @@
 {
   "name": "split-long-messages",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sends a message that's over the length limit as several, split at paragraphs, lines or words.",
   "private": true,
   "type": "module",

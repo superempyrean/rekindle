@@ -1,6 +1,6 @@
 [package]
 name = "typography"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Bundled fonts (IBM Plex Sans, Lilex) plus avatar size, corner radius and density controls."
 license = "GPL-3.0-or-later"

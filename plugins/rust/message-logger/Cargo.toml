@@ -1,6 +1,6 @@
 [package]
 name = "message-logger"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Keeps deleted and edited messages you received, on this device, and shows them as ghost rows and edit history (read-messages + ghost messages + accessories + settings schema)."
 license = "GPL-3.0-or-later"

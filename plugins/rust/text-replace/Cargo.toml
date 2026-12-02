@@ -1,6 +1,6 @@
 [package]
 name = "text-replace"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Find-and-replace rules (plain or regex) applied to messages you send. A port of Vencord's TextReplace."
 license = "GPL-3.0-or-later"

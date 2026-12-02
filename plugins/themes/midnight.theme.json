@@ -2,7 +2,7 @@
   "rekindle-theme": 1,
   "id": "dev.rekindle.midnight-file",
   "name": "Midnight",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A deep dark theme in three variants, as a theme file: the midnight-theme plugin without the code.",
   "authors": ["rekindle"],
   "tokens": {

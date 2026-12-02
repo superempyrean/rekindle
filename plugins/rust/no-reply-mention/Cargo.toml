@@ -1,6 +1,6 @@
 [package]
 name = "no-reply-mention"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Replies don't ping by default, except to people you list (compose v2)."
 license = "GPL-3.0-or-later"

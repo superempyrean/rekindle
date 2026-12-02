@@ -1,6 +1,6 @@
 [package]
 name = "accent-panel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A settings panel: pick an accent color and optionally tint the backgrounds with it."
 license = "GPL-3.0-or-later"

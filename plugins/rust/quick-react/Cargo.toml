@@ -1,6 +1,6 @@
 [package]
 name = "quick-react"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Your three most-used emoji as buttons in the message hover bar (reactions only)."
 license = "GPL-3.0-or-later"

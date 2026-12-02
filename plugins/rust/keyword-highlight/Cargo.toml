@@ -1,6 +1,6 @@
 [package]
 name = "keyword-highlight"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Highlights words you choose in messages and tints the rows they appear in (the render isolate + settings schema)."
 license = "GPL-3.0-or-later"

@@ -1,6 +1,6 @@
 [package]
 name = "view-raw"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Right-click a message, user or server to see what the client holds about it as JSON, secrets stripped (inspect + modal + clipboard)."
 license = "GPL-3.0-or-later"
