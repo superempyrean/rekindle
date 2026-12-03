@@ -192,6 +192,12 @@ pub fn read_cache(store: CacheStore) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(store));
 }
 
+/// A setting's value by its `my-setting` key, read from the client's cache
+/// store, for a platform whose [`OwnSettings`] reads it there.
+pub fn cached_setting(key: &str) -> Option<String> {
+    cache()?.my_setting(key)
+}
+
 pub(crate) fn cache() -> Option<Arc<CacheStore>> {
     CACHE
         .lock()

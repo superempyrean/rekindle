@@ -71,8 +71,7 @@ impl Toggle {
 }
 
 /// The host feature of a client where the plugin can change the setting.
-/// The phones' clients send the change with a request of their own, so
-/// they draw no button.
+/// A client without it gets no button.
 const CAN_SET: &str = "presence.set-activity-sharing";
 
 impl Plugin for Toggle {

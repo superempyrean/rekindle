@@ -170,6 +170,8 @@ pub(crate) struct Loaded {
     pub(crate) bias: usize,
     /// Its GNU build ID, read from its mapped `PT_NOTE`, if it has one.
     pub(crate) build_id: Option<Vec<u8>>,
+    /// Its `PT_LOAD` segments, as mapped.
+    pub(crate) segments: Vec<crate::android::session::Segment>,
 }
 
 /// The client's library, once the dynamic linker has loaded it.
@@ -208,10 +210,22 @@ pub(crate) fn loaded_image() -> Option<Loaded> {
         }
         let bias = info.dlpi_addr as usize;
         let mut build_id = None;
+        // ELF's PF_X and PF_W, which `libc` doesn't define for Android.
+        const PF_X: u32 = 1;
+        const PF_W: u32 = 2;
+        let mut segments = Vec::new();
         for i in 0..usize::from(info.dlpi_phnum) {
             // SAFETY: `dlpi_phdr` points at `dlpi_phnum` program headers.
             let ph = unsafe { &*info.dlpi_phdr.add(i) };
-            if ph.p_type != libc::PT_NOTE {
+            if ph.p_type == libc::PT_LOAD {
+                segments.push(crate::android::session::Segment {
+                    start: bias + ph.p_vaddr as usize,
+                    len: ph.p_memsz as usize,
+                    exec: ph.p_flags & PF_X != 0,
+                    write: ph.p_flags & PF_W != 0,
+                });
+            }
+            if build_id.is_some() || ph.p_type != libc::PT_NOTE {
                 continue;
             }
             // SAFETY: a `PT_NOTE` lies in a loaded, readable segment, at the
@@ -224,10 +238,13 @@ pub(crate) fn loaded_image() -> Option<Loaded> {
             };
             if let Some(id) = rekindle_hook::elf::gnu_build_id(notes) {
                 build_id = Some(id.to_vec());
-                break;
             }
         }
-        search.found = Some(Loaded { bias, build_id });
+        search.found = Some(Loaded {
+            bias,
+            build_id,
+            segments,
+        });
         1
     }
 

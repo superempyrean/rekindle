@@ -44,8 +44,8 @@ use rekindle_ui_hook::{
 
 use backend::{DetourBackend, Shared};
 pub use backend::{
-    LiveSelection, OwnSettings, PickerTab, ShownMessage, draw_channel_toolbar, draw_user_area,
-    own_settings, read_cache, read_selection, read_shown,
+    LiveSelection, OwnSettings, PickerTab, ShownMessage, cached_setting, draw_channel_toolbar,
+    draw_user_area, own_settings, read_cache, read_selection, read_shown,
 };
 use overlay::OverlayState;
 pub use rekindle::Rekindle;
