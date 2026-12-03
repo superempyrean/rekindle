@@ -91,11 +91,13 @@ impl EmojiFetch {
                 .names
                 .entry(template.to_string())
                 .or_default()
-                .insert(name, url.clone())
+                .insert(name.clone(), url.clone())
                 .is_none();
             if state.done.contains_key(&url) || state.queue.contains(&url) {
                 if named && state.done.get(&url).is_some_and(Option::is_some) {
+                    // A kept file the client asks for by another name.
                     state.generation += 1;
+                    self.shared.index(&url, &[name]);
                 }
                 continue;
             }
@@ -202,7 +204,15 @@ impl Shared {
             };
             let file = self.fetch(&url).map(Asset::from);
             if let Some(f) = &file {
-                self.keep(&url, f);
+                // The names the client asked for, since a URL can't give
+                // back a `fe0f` that `{codepoints_noto}` left out.
+                let names: Vec<String> = self
+                    .lock()
+                    .names
+                    .values()
+                    .flat_map(|m| m.iter().filter(|(_, u)| **u == url).map(|(n, _)| n.clone()))
+                    .collect();
+                self.keep(&url, f, &names);
             }
             let mut state = self.lock();
             state.generation += u64::from(file.is_some());
@@ -240,19 +250,29 @@ impl Shared {
             .then(|| bytes.into())
     }
 
-    fn keep(&self, url: &str, bytes: &[u8]) {
-        use std::io::Write as _;
+    fn keep(&self, url: &str, bytes: &[u8], names: &[String]) {
         let (file, sum) = self.paths(url);
-        let _ = std::fs::create_dir_all(&self.dir)
+        let kept = std::fs::create_dir_all(&self.dir)
             .and_then(|()| std::fs::write(&file, bytes))
-            .and_then(|()| std::fs::write(&sum, hex(&Sha256::digest(bytes))))
-            .and_then(|()| {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.dir.join(INDEX))
-            })
-            .and_then(|mut f| writeln!(f, "{url}"));
+            .and_then(|()| std::fs::write(&sum, hex(&Sha256::digest(bytes))));
+        if kept.is_ok() {
+            self.index(url, names);
+        }
+    }
+
+    /// List `url` in the index, with the names it answers.
+    fn index(&self, url: &str, names: &[String]) {
+        use std::io::Write as _;
+        let line = names.iter().fold(url.to_string(), |mut l, n| {
+            l.push('\t');
+            l.push_str(n);
+            l
+        });
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(INDEX))
+            .and_then(|mut f| writeln!(f, "{line}"));
     }
 
     /// Load the files kept for `template`'s URLs on an earlier launch.
@@ -264,15 +284,26 @@ impl Shared {
         else {
             return;
         };
-        for url in index.lines().map(str::trim) {
-            let Some(name) = url
+        for line in index.lines() {
+            // The URL, then the names it was fetched for.
+            let mut fields = line.trim().split('\t');
+            let url = fields.next().unwrap_or_default();
+            let Some(parsed) = url
                 .strip_prefix(head)
                 .and_then(|r| r.strip_suffix(tail))
                 .and_then(emoji_name)
             else {
                 continue;
             };
-            if state.done.contains_key(url) {
+            let mut names: Vec<String> = fields.filter_map(emoji_name).collect();
+            if names.is_empty() {
+                names.push(parsed);
+            }
+            if state.done.get(url).is_some_and(Option::is_some) {
+                let kept = state.names.entry(template.to_string()).or_default();
+                for name in names {
+                    kept.insert(name, url.to_string());
+                }
                 continue;
             }
             let asked = state.asked.entry(template.to_string()).or_default();
@@ -281,11 +312,10 @@ impl Shared {
             }
             if let Some(file) = self.cached(url) {
                 *asked += 1;
-                state
-                    .names
-                    .entry(template.to_string())
-                    .or_default()
-                    .insert(name, url.to_string());
+                let kept = state.names.entry(template.to_string()).or_default();
+                for name in names {
+                    kept.insert(name, url.to_string());
+                }
                 state.done.insert(url.to_string(), Some(file));
                 state.generation += 1;
             }
@@ -478,12 +508,27 @@ mod tests {
             ["1f3f3-fe0f-200d-1f308", "31-20e3"]
         );
         // The next launch has both from the disk, by the names the client
-        // asks for.
+        // asked for, before it asks again.
         let n = Arc::new(Mutex::new(0));
-        let again = EmojiFetch::new(dir.path().to_path_buf(), Box::new(Table(table, n.clone())));
-        again.want(NOTO, ["1f3f3-fe0f-200d-1f308".to_string()]);
+        let again = EmojiFetch::new(
+            dir.path().to_path_buf(),
+            Box::new(Table(table.clone(), n.clone())),
+        );
+        again.want(NOTO, []);
         assert!(again.files(NOTO).contains_key("1f3f3-fe0f-200d-1f308"));
         assert_eq!(*n.lock().unwrap(), 0);
+        // A file kept without its name is listed again under the name the
+        // client asks for.
+        let old = Dir::new();
+        let n = Arc::new(Mutex::new(0));
+        let kept = EmojiFetch::new(old.path().to_path_buf(), Box::new(Table(table.clone(), n)));
+        let flag = "https://packs.example/n/emoji_u1f3f3_200d_1f308.svg";
+        kept.shared.keep(flag, b"<svg/>", &[]);
+        kept.want(NOTO, ["1f3f3-fe0f-200d-1f308".to_string()]);
+        let n = Arc::new(Mutex::new(0));
+        let next = EmojiFetch::new(old.path().to_path_buf(), Box::new(Table(table, n)));
+        next.want(NOTO, []);
+        assert!(next.files(NOTO).contains_key("1f3f3-fe0f-200d-1f308"));
     }
 
     #[test]
