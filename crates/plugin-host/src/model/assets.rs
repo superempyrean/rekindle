@@ -90,7 +90,8 @@ pub struct ThemeAssets {
     #[serde(skip)]
     pub emoji: BTreeMap<String, Asset>,
     /// Where the emoji the theme has no file for are fetched from: an
-    /// `https` URL with `{codepoints}` where the emoji's name goes.
+    /// `https` URL with one of [`EMOJI_PLACEHOLDERS`] where the emoji's
+    /// name goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emoji_url: Option<String>,
 }
@@ -142,6 +143,33 @@ pub fn emoji_name(name: &str) -> Option<String> {
         .filter(|p| joined || *p != "fe0f")
         .collect();
     (!kept.is_empty()).then(|| kept.join("-"))
+}
+
+/// The placeholders an emoji pack's URL names the emoji with:
+/// `{codepoints}` as [`emoji_name`] gives it (`31-20e3`, twemoji's
+/// files), and `{codepoints_noto}` with each codepoint at least four
+/// digits, `_` between them and every `fe0f` left out (`0031_20e3`,
+/// Noto Emoji's files).
+pub const EMOJI_PLACEHOLDERS: [&str; 2] = ["{codepoints}", "{codepoints_noto}"];
+
+/// The placeholder `template` names the emoji with, if any.
+pub fn emoji_placeholder(template: &str) -> Option<&'static str> {
+    EMOJI_PLACEHOLDERS
+        .into_iter()
+        .find(|p| template.contains(p))
+}
+
+/// `template` with the emoji `name`, as [`emoji_name`] gives it, in its
+/// placeholder.
+pub fn emoji_url(template: &str, name: &str) -> String {
+    let noto: Vec<String> = name
+        .split('-')
+        .filter(|p| *p != "fe0f")
+        .map(|p| format!("{p:0>4}"))
+        .collect();
+    template
+        .replace("{codepoints_noto}", &noto.join("_"))
+        .replace("{codepoints}", name)
 }
 
 impl std::fmt::Debug for ThemeAssets {

@@ -8,6 +8,6 @@
     "rekindle"
   ],
   "emoji": {
-    "url": "https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@v2.047/svg/emoji_u{codepoints}.svg"
+    "url": "https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@v2.047/svg/emoji_u{codepoints_noto}.svg"
   }
 }

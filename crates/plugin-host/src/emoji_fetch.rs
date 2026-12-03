@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use crate::model::assets::{Asset, ThemeAssets, emoji_name};
+use crate::model::assets::{Asset, ThemeAssets, emoji_name, emoji_placeholder, emoji_url};
 use crate::net::{HttpRequest, Method, NetClient, NetLimits};
 
 /// The largest emoji file fetched.
@@ -47,6 +47,9 @@ struct State {
     queue: VecDeque<String>,
     /// How many URLs each template has asked for.
     asked: BTreeMap<String, usize>,
+    /// Each template's URL for each emoji name asked for or kept. One URL
+    /// can serve two names: `{codepoints_noto}` leaves out every `fe0f`.
+    names: BTreeMap<String, BTreeMap<String, String>>,
     /// The templates whose kept files were loaded.
     loaded: BTreeSet<String>,
     /// Counts the files fetched, so a reader can tell new ones arrived.
@@ -83,8 +86,17 @@ impl EmojiFetch {
             let Some(name) = emoji_name(&name) else {
                 continue;
             };
-            let url = template.replace("{codepoints}", &name);
+            let url = emoji_url(template, &name);
+            let named = state
+                .names
+                .entry(template.to_string())
+                .or_default()
+                .insert(name, url.clone())
+                .is_none();
             if state.done.contains_key(&url) || state.queue.contains(&url) {
+                if named && state.done.get(&url).is_some_and(Option::is_some) {
+                    state.generation += 1;
+                }
                 continue;
             }
             let asked = state.asked.entry(template.to_string()).or_default();
@@ -117,16 +129,13 @@ impl EmojiFetch {
 
     /// The files fetched from `template`, by emoji name.
     pub fn files(&self, template: &str) -> BTreeMap<String, Asset> {
-        let (head, tail) = template
-            .split_once("{codepoints}")
-            .unwrap_or((template, ""));
-        self.lock()
-            .done
+        let state = self.lock();
+        let Some(names) = state.names.get(template) else {
+            return BTreeMap::new();
+        };
+        names
             .iter()
-            .filter_map(|(url, file)| {
-                let name = url.strip_prefix(head)?.strip_suffix(tail)?;
-                Some((name.to_string(), file.clone()?))
-            })
+            .filter_map(|(name, url)| Some((name.clone(), state.done.get(url)?.clone()?)))
             .collect()
     }
 
@@ -251,15 +260,19 @@ impl Shared {
         let Ok(index) = std::fs::read_to_string(self.dir.join(INDEX)) else {
             return;
         };
-        let (head, tail) = template
-            .split_once("{codepoints}")
-            .unwrap_or((template, ""));
+        let Some((head, tail)) = emoji_placeholder(template).and_then(|p| template.split_once(p))
+        else {
+            return;
+        };
         for url in index.lines().map(str::trim) {
-            let ours = url
+            let Some(name) = url
                 .strip_prefix(head)
                 .and_then(|r| r.strip_suffix(tail))
-                .is_some_and(|n| emoji_name(n).is_some());
-            if !ours || state.done.contains_key(url) {
+                .and_then(emoji_name)
+            else {
+                continue;
+            };
+            if state.done.contains_key(url) {
                 continue;
             }
             let asked = state.asked.entry(template.to_string()).or_default();
@@ -268,6 +281,11 @@ impl Shared {
             }
             if let Some(file) = self.cached(url) {
                 *asked += 1;
+                state
+                    .names
+                    .entry(template.to_string())
+                    .or_default()
+                    .insert(name, url.to_string());
                 state.done.insert(url.to_string(), Some(file));
                 state.generation += 1;
             }
@@ -284,7 +302,10 @@ impl Shared {
 /// Whether `template` is a URL emoji are fetched from: `https`, without a
 /// user or password, on a public name.
 pub fn check_url(template: &str) -> Result<(), String> {
-    let url = template.replace("{codepoints}", "1f525");
+    if emoji_placeholder(template).is_none() {
+        return Err("the URL has no `{codepoints}` or `{codepoints_noto}`".into());
+    }
+    let url = emoji_url(template, "1f525");
     let req = HttpRequest {
         method: Method::Get,
         url,
@@ -419,6 +440,50 @@ mod tests {
         third.want(T, ["1f525".to_string()]);
         settle(&third, 1);
         assert_eq!(*asked.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn noto_names_keycaps_and_joined_sequences_its_own_way() {
+        const NOTO: &str = "https://packs.example/n/emoji_u{codepoints_noto}.svg";
+        assert_eq!(
+            emoji_url(NOTO, "31-20e3"),
+            "https://packs.example/n/emoji_u0031_20e3.svg"
+        );
+        assert_eq!(
+            emoji_url(NOTO, "1f3f3-fe0f-200d-1f308"),
+            "https://packs.example/n/emoji_u1f3f3_200d_1f308.svg"
+        );
+        assert_eq!(
+            emoji_url(T, "31-20e3"),
+            "https://packs.example/e/31-20e3.svg"
+        );
+        let svg = || (200, "image/svg+xml", b"<svg/>".to_vec());
+        let table = BTreeMap::from([
+            (
+                "https://packs.example/n/emoji_u0031_20e3.svg".to_string(),
+                svg(),
+            ),
+            (
+                "https://packs.example/n/emoji_u1f3f3_200d_1f308.svg".to_string(),
+                svg(),
+            ),
+        ]);
+        let dir = Dir::new();
+        let n = Arc::new(Mutex::new(0));
+        let f = EmojiFetch::new(dir.path().to_path_buf(), Box::new(Table(table.clone(), n)));
+        f.want(NOTO, ["31-20e3", "1f3f3-fe0f-200d-1f308"].map(String::from));
+        settle(&f, 2);
+        assert_eq!(
+            f.files(NOTO).keys().collect::<Vec<_>>(),
+            ["1f3f3-fe0f-200d-1f308", "31-20e3"]
+        );
+        // The next launch has both from the disk, by the names the client
+        // asks for.
+        let n = Arc::new(Mutex::new(0));
+        let again = EmojiFetch::new(dir.path().to_path_buf(), Box::new(Table(table, n.clone())));
+        again.want(NOTO, ["1f3f3-fe0f-200d-1f308".to_string()]);
+        assert!(again.files(NOTO).contains_key("1f3f3-fe0f-200d-1f308"));
+        assert_eq!(*n.lock().unwrap(), 0);
     }
 
     #[test]

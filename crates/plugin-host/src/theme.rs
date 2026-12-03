@@ -174,7 +174,7 @@ pub struct Layer {
     /// SVG asset.
     pub emoji: BTreeMap<String, String>,
     /// Where an emoji without a file is fetched from: an `https` URL with
-    /// `{codepoints}`.
+    /// `{codepoints}` or `{codepoints_noto}`.
     pub emoji_url: Option<String>,
     /// Values for a guild, a channel or one of the client's modes, over
     /// the rest while it is shown.
@@ -995,9 +995,9 @@ fn values(
                 .strip_prefix("https://")
                 .and_then(|r| r.split('/').next())
                 .unwrap_or("");
-            if host.is_empty() || !url.contains("{codepoints}") {
+            if host.is_empty() || crate::model::assets::emoji_placeholder(url).is_none() {
                 bail!(
-                    "{at}emoji.url: an `https` URL with `{{codepoints}}` where the emoji's name goes, not {url:?}"
+                    "{at}emoji.url: an `https` URL with `{{codepoints}}` or `{{codepoints_noto}}` where the emoji's name goes, not {url:?}"
                 );
             }
             out.emoji_url = Some(url.clone());

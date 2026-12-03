@@ -504,6 +504,11 @@ fn the_emoji_url_demo_names_a_url_the_host_fetches_from() {
     assert!(assets.emoji.is_empty());
     let url = assets.emoji_url.unwrap();
     assert!(rekindle_plugin_host::emoji_fetch::check_url(&url).is_ok());
+    // Noto's file for the keycap 1.
+    assert!(
+        rekindle_plugin_host::model::assets::emoji_url(&url, "31-20e3")
+            .ends_with("/svg/emoji_u0031_20e3.svg")
+    );
 }
 
 /// The format 2 example: style rules using every property of a surface's

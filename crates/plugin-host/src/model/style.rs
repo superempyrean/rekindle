@@ -652,6 +652,13 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
         let (level, fallback) = super::assets::asset_support(platform, k);
         (format!("asset:{}", k.as_str()), level, fallback)
     });
+    // The placeholders an emoji pack's URL may use, each drawn as the
+    // pack's emoji are.
+    let emoji_urls = super::assets::EMOJI_PLACEHOLDERS.into_iter().map(|p| {
+        let (level, fallback) =
+            super::assets::asset_support(platform, super::assets::AssetKind::Emoji);
+        (format!("emoji-url:{p}"), level, fallback)
+    });
     let scale = std::iter::once({
         let (level, fallback) = radius_scale_support(platform);
         ("radius-scale".to_string(), level, fallback)
@@ -668,6 +675,7 @@ pub fn support(platform: Option<Platform>) -> Vec<PropertySupport> {
         .chain(states)
         .chain(transitions)
         .chain(assets)
+        .chain(emoji_urls)
         .chain(scale)
         .chain(moves)
         .map(|(property, level, fallback)| PropertySupport {
@@ -1199,7 +1207,11 @@ mod tests {
     #[test]
     fn the_table_covers_every_property_and_state() {
         let t = support(Some(Platform::Android));
-        assert_eq!(t.len(), 28);
+        assert_eq!(t.len(), 30);
+        assert!(
+            t.iter()
+                .any(|s| s.property == "emoji-url:{codepoints_noto}")
+        );
         assert!(
             t.iter()
                 .any(|s| s.property == "move-to:member-list:left" && s.level == Support::None)
