@@ -95,6 +95,9 @@ pub struct Model {
     pub client: Option<PathBuf>,
     /// Ask the window to show the "Where is Discord?" file picker.
     pub want_picker: bool,
+    /// The client is opened through rekindle's Start Menu shortcut, since
+    /// its loader won't map the shim. Set when an install finishes.
+    pub inject: bool,
 }
 
 impl Model {
@@ -130,6 +133,7 @@ impl Model {
             version: None,
             client: None,
             want_picker: false,
+            inject: false,
         }
     }
 
@@ -210,12 +214,32 @@ impl Model {
         self.page = match (job, outcome) {
             (_, Outcome::Failed(e)) => problem(&e),
             (Job::Install, Outcome::Plain(details)) => Page::InstalledPlain { details },
-            (Job::Install, Outcome::Done) => Page::InstallDone,
+            (Job::Install, Outcome::Done) => {
+                self.inject = self
+                    .client
+                    .as_deref()
+                    .is_some_and(|c| crate::mode_for(c) == crate::state::LoadMode::Inject);
+                Page::InstallDone
+            }
             // Opening the client is the whole job; placing rekindle beside
             // it, and saying when that failed, happened at install.
             (Job::Launch, _) => Page::Closed,
             (Job::Uninstall { .. }, _) => Page::Uninstalled,
         };
+    }
+}
+
+impl Model {
+    /// The line under "rekindle is installed": how the user opens the
+    /// client with plugins from now on.
+    pub fn done_note(&self) -> String {
+        if self.inject {
+            format!(
+                "From now on, open {CLIENT} from the rekindle entry in the Start Menu.                  {CLIENT} opened any other way runs without plugins."
+            )
+        } else {
+            format!("From now on, plugins load whenever you open {CLIENT}.")
+        }
     }
 }
 
@@ -361,5 +385,15 @@ mod tests {
         assert_eq!(m.act(Action::Primary), Some(Job::Install));
         m.finished(&Job::Install, Outcome::Done);
         assert_eq!(m.page, Page::InstallDone);
+    }
+
+    #[test]
+    fn an_injected_client_is_opened_from_the_start_menu() {
+        let mut m = Model::setup("0.2.0", None, Some("client.exe".into()));
+        run(&mut m, Action::Primary, || Outcome::Done);
+        assert_eq!(m.page, Page::InstallDone);
+        assert!(m.done_note().contains("whenever you open Discord"));
+        m.inject = true;
+        assert!(m.done_note().contains("Start Menu"));
     }
 }

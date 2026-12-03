@@ -199,10 +199,7 @@ fn page(ui: &mut egui::Ui, m: &Model, record: &mut dyn FnMut(Action, &egui::Resp
         Page::InstallDone => {
             say(ui, "rekindle is installed.");
             ui.add_space(4.0);
-            small(
-                ui,
-                &format!("From now on, plugins load whenever you open {CLIENT}."),
-            );
+            small(ui, &m.done_note());
             ui.add_space(14.0);
             record(Action::Primary, &button(ui, &primary, BLURPLE, true));
             ui.add_space(8.0);
