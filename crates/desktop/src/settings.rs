@@ -137,14 +137,15 @@ fn case(image: &Image<'_>, table: u64, index: u64) -> Option<u64> {
 }
 
 /// The register the function copies its second argument into, from
-/// `mov reg, rdx` among its first instructions.
-fn second_argument(insns: &[Instruction]) -> Option<Register> {
+/// `mov reg, arg` among its first instructions (`rdx` on Windows, `rsi` on
+/// Linux).
+fn second_argument(insns: &[Instruction], arg: Register) -> Option<Register> {
     insns.iter().take(24).find_map(|i| {
         (i.mnemonic() == Mnemonic::Mov
             && i.op_count() == 2
             && i.op0_kind() == OpKind::Register
             && i.op1_kind() == OpKind::Register
-            && i.op1_register() == Register::RDX)
+            && i.op1_register() == arg)
             .then(|| i.op0_register())
     })
 }
@@ -160,7 +161,11 @@ fn section(image: &Image<'_>) -> Result<(u64, u32)> {
     functions.dedup();
     let start = crate::image::one_of("the section render (`account-loading`)", &functions)?;
     let (_, insns) = function_code(image, "the section render", start)?;
-    let state = second_argument(&insns).context("the section render keeps no copy of `state`")?;
+    let arg = image
+        .arg_register(1)
+        .context("no second argument register")?;
+    let state =
+        second_argument(&insns, arg).context("the section render keeps no copy of `state`")?;
     let mut offsets: Vec<u32> = insns
         .iter()
         .enumerate()
@@ -182,6 +187,9 @@ fn section(image: &Image<'_>) -> Result<(u64, u32)> {
 
 /// `Page::title` and the page whose case loads [`TAKEN_TITLE`].
 fn title(image: &Image<'_>) -> Result<(u64, u8)> {
+    let arg = image
+        .arg_register(1)
+        .context("no second argument register")?;
     let mut found = Vec::new();
     for (lea, _) in image.leas_into(&image.find(TAKEN_TITLE)) {
         let Some(code) = image.read(lea, 0x30) else {
@@ -204,7 +212,8 @@ fn title(image: &Image<'_>) -> Result<(u64, u8)> {
         let Some(k) = insns.iter().take(8).position(|i| {
             i.mnemonic() == Mnemonic::Movzx
                 && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::DL
+                && i.op1_register().size() == 1
+                && i.op1_register().full_register() == arg
         }) else {
             continue;
         };

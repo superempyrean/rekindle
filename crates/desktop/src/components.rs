@@ -119,12 +119,29 @@ pub(crate) fn function_code(image: &Image<'_>, va: u64, len: u64) -> Result<Vec<
     }
 }
 
-/// The direct calls in `insns`, as `(site, target)`.
-pub(crate) fn calls(insns: &[Instruction]) -> Vec<(u64, u64)> {
+/// The instructions up to the first `ret`: a function's own path, without
+/// the unwind code Linux places after it.
+fn until_ret(insns: &[Instruction]) -> &[Instruction] {
+    let end = insns
+        .iter()
+        .position(|i| i.mnemonic() == Mnemonic::Ret)
+        .map_or(insns.len(), |k| k + 1);
+    &insns[..end]
+}
+
+/// The calls in `insns` whose target is known, as `(site, target)`.
+pub(crate) fn calls(image: &Image<'_>, insns: &[Instruction]) -> Vec<(u64, u64)> {
     insns
         .iter()
-        .filter(|i| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-        .map(|i| (i.ip(), i.near_branch_target()))
+        .filter(|i| i.mnemonic() == Mnemonic::Call)
+        .filter_map(|i| match i.op0_kind() {
+            OpKind::NearBranch64 => Some((i.ip(), i.near_branch_target())),
+            // Linux reaches another crate's function through its GOT slot.
+            OpKind::Memory if i.memory_base() == Register::RIP => {
+                Some((i.ip(), image.got(i.ip_rel_memory_address())?))
+            }
+            _ => None,
+        })
         .collect()
 }
 
@@ -163,7 +180,8 @@ fn shared_string_field(insns: &[Instruction]) -> Option<usize> {
 }
 
 /// Where a builder stores an `Rc` and its vtable:
-/// `mov [r + at], rax; lea rax, [rip + vtable]; mov [r + at + 8], rax`.
+/// `mov [r + at], rc; lea v, [rip + vtable]; mov [r + at + 8], v`. Windows
+/// keeps the `Rc` in `rax` too; Linux in another register.
 pub(crate) fn rc_field(insns: &[Instruction]) -> Option<usize> {
     insns.windows(3).find_map(|w| {
         let store = |i: &Instruction| {
@@ -171,17 +189,19 @@ pub(crate) fn rc_field(insns: &[Instruction]) -> Option<usize> {
                 && i.op0_kind() == OpKind::Memory
                 && i.memory_index() == Register::None
                 && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::RAX)
-                .then(|| (i.memory_base(), i.memory_displacement64()))
+                && i.op1_register().is_gpr64())
+            .then(|| (i.memory_base(), i.memory_displacement64(), i.op1_register()))
         };
-        let (Some((base, at)), lea, Some((base2, at2))) = (store(&w[0]), &w[1], store(&w[2]))
+        let (Some((base, at, _)), lea, Some((base2, at2, vtable))) =
+            (store(&w[0]), &w[1], store(&w[2]))
         else {
             return None;
         };
         (lea.mnemonic() == Mnemonic::Lea
             && lea.memory_base() == Register::RIP
-            && lea.op0_register() == Register::RAX
+            && lea.op0_register() == vtable
             && base == base2
+            && base != Register::RSP
             && at2 == at + 8)
             .then(|| usize::try_from(at).ok())
             .flatten()
@@ -189,8 +209,14 @@ pub(crate) fn rc_field(insns: &[Instruction]) -> Option<usize> {
 }
 
 /// The size a builder returns its value with: the largest `mov ecx, n`
-/// before a `rep movsb`, or `mov r8d, n` before a call (`memcpy`).
-pub(crate) fn return_size(insns: &[Instruction]) -> Option<usize> {
+/// before a `rep movsb`, or the third argument's `mov r8d, n` (Windows) or
+/// `mov edx, n` (Linux) before a call (`memcpy`).
+pub(crate) fn return_size(image: &Image<'_>, insns: &[Instruction]) -> Option<usize> {
+    let length = if image.abi() == crate::flow::Abi::Win64 {
+        Register::R8D
+    } else {
+        Register::EDX
+    };
     insns
         .windows(4)
         .filter_map(|w| {
@@ -205,7 +231,7 @@ pub(crate) fn return_size(insns: &[Instruction]) -> Option<usize> {
                 .iter()
                 .any(|i| i.has_rep_prefix() && i.mnemonic() == Mnemonic::Movsb);
             let calls = w[1..].iter().any(|i| i.mnemonic() == Mnemonic::Call);
-            match (n(Register::ECX), n(Register::R8D)) {
+            match (n(Register::ECX), n(length)) {
                 (Some(n), _) if copies => Some(n),
                 (_, Some(n)) if calls => Some(n),
                 _ => None,
@@ -216,7 +242,7 @@ pub(crate) fn return_size(insns: &[Instruction]) -> Option<usize> {
 
 fn switch(image: &Image<'_>) -> Result<Switch> {
     let lea = only_load(image, DEVELOPER_MODE)?;
-    let row = calls(&code_at(image, lea, SWITCH_SPAN)?);
+    let row = calls(image, &code_at(image, lea, SWITCH_SPAN)?);
     let &(_, new) = row
         .first()
         .context("no call after the Developer Mode row's id")?;
@@ -230,20 +256,20 @@ fn switch(image: &Image<'_>) -> Result<Switch> {
         }
         let body = function_code(image, target, 0x400)?;
         if let Some(at) = rc_field(&body) {
-            on_change = Some((k, target, at, return_size(&body)));
+            on_change = Some((k, target, at, return_size(image, &body)));
             break;
         }
         if let Some(at) = shared_string_field(&body) {
-            setters.push((at, return_size(&body)));
-        } else if let [(_, inner)] = calls(&body)[..]
+            setters.push((at, return_size(image, &body)));
+        } else if let [(_, inner)] = calls(image, until_ret(&body))[..]
             && image.function(inner).map(|f| f.0) == Some(inner)
         {
             // Build 2498 wraps the label's setter: it copies the leading
             // part out, calls the part's own setter on it and copies it
-            // back.
+            // back. On Linux the unwind path after the `ret` calls drops.
             let inner = function_code(image, inner, 0x400)?;
             if let Some(at) = shared_string_field(&inner) {
-                setters.push((at, return_size(&inner)));
+                setters.push((at, return_size(image, &inner)));
             }
         }
     }
@@ -262,7 +288,7 @@ fn switch(image: &Image<'_>) -> Result<Switch> {
         bail!("no two SharedString setters of one part before on_change: {by_size:x?}");
     };
     let &(_, into_div) = row.get(k + 1).context("no call after Switch::on_change")?;
-    let copies = return_size(&function_code(image, into_div, 0x400)?);
+    let copies = return_size(image, &function_code(image, into_div, 0x400)?);
     if copies != Some(size) {
         bail!("the call after on_change copies {copies:?} bytes, not a Switch of {size:#x}");
     }
@@ -287,9 +313,11 @@ fn switch(image: &Image<'_>) -> Result<Switch> {
 fn byte_stores_after(image: &Image<'_>, new: u64, size: usize) -> Vec<(usize, usize)> {
     let mut count: BTreeMap<usize, usize> = BTreeMap::new();
     for (site, _) in image.calls_into(&[new]) {
-        let Ok(after) = code_at(image, site + 5, 0x60) else {
+        // The call is `call rel32`, or on Linux `call [rip + slot]`.
+        let Ok(after) = code_at(image, site, 0x66) else {
             continue;
         };
+        let after = after.get(1..).unwrap_or_default();
         // `lea r, [rbp + out]` then `mov byte [r + at], ...`, before the
         // button is copied or passed on.
         let mut base = None;
@@ -318,7 +346,7 @@ fn byte_stores_after(image: &Image<'_>, new: u64, size: usize) -> Vec<(usize, us
 
 fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64)> {
     let lea = only_load(image, SIGN_IN)?;
-    let row = calls(&code_at(image, lea, BUTTON_SPAN)?);
+    let row = calls(image, &code_at(image, lea, BUTTON_SPAN)?);
     let &(_, new) = row
         .first()
         .context("no call after the sign-in button's id")?;
@@ -326,7 +354,7 @@ fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64
     for (k, &(_, target)) in row.iter().enumerate().skip(1) {
         let body = function_code(image, target, 0x400)?;
         if let Some(at) = rc_field(&body) {
-            on_click = Some((k, at, return_size(&body)));
+            on_click = Some((k, at, return_size(image, &body)));
             break;
         }
     }
@@ -335,7 +363,7 @@ fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64
     let mut action_row = None;
     for &(_, target) in &row[k + 1..] {
         let body = function_code(image, target, 0x800)?;
-        let inner = calls(&body);
+        let inner = calls(image, &body);
         if inner.first().map(|c| c.1) == Some(div_new) {
             action_row = Some((target, inner));
             break;
@@ -353,7 +381,7 @@ fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64
     };
     let child_div = inner[second - 1].1;
     let body = function_code(image, action_row, 0x800)?;
-    let text_block = text_block(&body, &inner[..second])?;
+    let text_block = text_block(image, &body, &inner[..second])?;
     // `Div::child::<Button>` is the call just before the last
     // `Div::child::<Div>`, which puts the button's Div in the row.
     let last = inner
@@ -394,7 +422,11 @@ fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64
 /// `TextBlock::new`: of `calls`, the action row's before its second
 /// `div()`, the one the row passes its two texts to right after copying
 /// them. `body` is the action row.
-fn text_block(body: &[Instruction], calls: &[(u64, u64)]) -> Result<u64> {
+fn text_block(image: &Image<'_>, body: &[Instruction], calls: &[(u64, u64)]) -> Result<u64> {
+    let third = image
+        .arg_register(2)
+        .context("no third argument register")?;
+    let win64 = image.abi() == crate::flow::Abi::Win64;
     let mut found = Vec::new();
     for &(site, target) in calls {
         let Some(at) = body.iter().position(|i| i.ip() == site) else {
@@ -402,20 +434,33 @@ fn text_block(body: &[Instruction], calls: &[(u64, u64)]) -> Result<u64> {
         };
         let before = &body[at.saturating_sub(16)..at];
         // The copies come out of the arguments ActionRow keeps: two
-        // `movups xmm0, [rcx]` loads, of the title and the subtitle.
+        // `movups xmm0, [r]` loads, of the title and the subtitle. Windows
+        // loads both through `rcx`, Linux through the registers it keeps
+        // the arguments in.
         let loads = before
             .iter()
             .filter(|i| {
                 i.mnemonic() == Mnemonic::Movups
                     && i.op1_kind() == OpKind::Memory
-                    && i.memory_base() == Register::RCX
+                    && if win64 {
+                        i.memory_base() == Register::RCX
+                    } else {
+                        !matches!(
+                            i.memory_base(),
+                            Register::RSP | Register::RBP | Register::RIP
+                        )
+                    }
+                    && i.memory_index() == Register::None
                     && i.memory_displacement64() == 0
             })
             .count();
-        let r8_lea = before
-            .iter()
-            .any(|i| i.mnemonic() == Mnemonic::Lea && i.op0_register() == Register::R8);
-        if loads == 2 && r8_lea {
+        // The subtitle's copy goes in the third argument.
+        let passed = before.iter().any(|i| {
+            (i.mnemonic() == Mnemonic::Lea || !win64 && i.mnemonic() == Mnemonic::Mov)
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register() == third
+        });
+        if loads == 2 && passed {
             found.push(target);
         }
     }
@@ -506,8 +551,8 @@ fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part
             continue;
         }
         let body = code_at(image, start, end - start)?;
-        if calls(&body).first().map(|c| c.1) == Some(into_any)
-            && return_size(&body) == Some(div_size)
+        if calls(image, &body).first().map(|c| c.1) == Some(into_any)
+            && return_size(image, &body) == Some(div_size)
         {
             children.insert(start, 0);
         }
@@ -521,7 +566,7 @@ fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part
             continue;
         };
         let body = code_at(image, start, site - start)?;
-        if let Some(&(_, new)) = calls(&body).last() {
+        if let Some(&(_, new)) = calls(image, &body).last() {
             *before.entry(new).or_default() += 1;
         }
     }
@@ -581,11 +626,13 @@ pub enum ModalTitle {
 
 /// How `f`, a function that loads the modal's id, takes a title, if it is
 /// a `Modal::new`. A copy that moves a `SharedString` in loads it from
-/// `[rdx]` before its first call. A copy for a `&str` passes `rdx` and `r8`
-/// through to its first call, a conversion that reads `r8` before it writes
-/// it. The copy for a `String` writes `r8` there, and the modal's render
-/// reads its argument at other offsets.
+/// `[title]` (its second argument, `rdx` on Windows and `rsi` on Linux)
+/// before its first call. A copy for a `&str` passes the pointer and the
+/// length through to its first call, a conversion that reads the length's
+/// register before it writes it. The copy for a `String` writes it there,
+/// and the modal's render reads its argument at other offsets.
 fn modal_title(image: &Image<'_>, f: u64) -> Option<ModalTitle> {
+    let (title, length) = (image.arg_register(1)?, image.arg_register(2)?);
     let (start, end) = image.function(f)?;
     if start != f {
         return None;
@@ -600,27 +647,25 @@ fn modal_title(image: &Image<'_>, f: u64) -> Option<ModalTitle> {
     };
     if before
         .iter()
-        .any(|i| i.memory_base() == Register::RDX && i.memory_displacement64() == 0)
+        .any(|i| i.memory_base() == title && i.memory_displacement64() == 0)
     {
         return Some(ModalTitle::Shared);
     }
-    if before
-        .iter()
-        .any(|i| writes(i, Register::RDX) || writes(i, Register::R8))
-        || body[first].op0_kind() != OpKind::NearBranch64
-    {
+    if before.iter().any(|i| writes(i, title) || writes(i, length)) {
         return None;
     }
-    let target = body[first].near_branch_target();
+    let &[(_, target), ..] = &calls(image, &body[first..=first])[..] else {
+        return None;
+    };
     let conv = code_at(image, target, 0x40).ok()?;
-    let r8 = conv.iter().find(|i| {
-        (0..i.op_count()).any(|k| {
-            i.op_kind(k) == OpKind::Register && i.op_register(k).full_register() == Register::R8
-        }) || i.memory_base() == Register::R8
+    let read = conv.iter().find(|i| {
+        (0..i.op_count())
+            .any(|k| i.op_kind(k) == OpKind::Register && i.op_register(k).full_register() == length)
+            || i.memory_base() == length
     })?;
-    (r8.mnemonic() == Mnemonic::Mov
-        && r8.op1_kind() == OpKind::Register
-        && r8.op1_register() == Register::R8)
+    (read.mnemonic() == Mnemonic::Mov
+        && read.op1_kind() == OpKind::Register
+        && read.op1_register() == length)
         .then_some(ModalTitle::Str)
 }
 
@@ -642,7 +687,7 @@ fn into_any_of(image: &Image<'_>, type_name: &[u8]) -> Result<(u64, usize)> {
         if end - start > 0x100 {
             continue;
         }
-        if let Some(size) = return_size(&code_at(image, start, end - start)?) {
+        if let Some(size) = return_size(image, &code_at(image, start, end - start)?) {
             converts.push((start, size));
         }
     }
@@ -651,12 +696,14 @@ fn into_any_of(image: &Image<'_>, type_name: &[u8]) -> Result<(u64, usize)> {
     one_of("the component's into_any_element", &converts)
 }
 
-/// What one of the modal's builders does with the modal it takes:
-/// `lea rcx, [r + at]`, the element into `rdx` and `call push`.
-fn pushes(body: &[Instruction]) -> Option<(usize, u64)> {
+/// What one of the modal's builders does with the modal it takes: `lea
+/// vec, [r + at]` into the first argument's register, the element into the
+/// second's and `call push`.
+fn pushes(image: &Image<'_>, body: &[Instruction]) -> Option<(usize, u64)> {
+    let (vec, element) = (image.arg_register(0)?, image.arg_register(1)?);
     body.iter().enumerate().find_map(|(k, i)| {
         if i.mnemonic() != Mnemonic::Lea
-            || i.op0_register() != Register::RCX
+            || i.op0_register() != vec
             || i.memory_base() == Register::RIP
             || i.memory_base() == Register::RSP
             || i.memory_base() == Register::RBP
@@ -665,23 +712,80 @@ fn pushes(body: &[Instruction]) -> Option<(usize, u64)> {
             return None;
         }
         let next = &body[k + 1..body.len().min(k + 4)];
-        let at = next
-            .iter()
-            .position(|c| c.mnemonic() == Mnemonic::Call && c.op0_kind() == OpKind::NearBranch64)?;
-        // A push takes the element in `rdx`; a drop of the field doesn't.
+        let at = next.iter().position(|c| c.mnemonic() == Mnemonic::Call)?;
+        let &[(_, push)] = &calls(image, &next[at..=at])[..] else {
+            return None;
+        };
+        // A push takes the element; a drop of the field doesn't.
         if !next[..at].iter().any(|c| {
             matches!(c.mnemonic(), Mnemonic::Lea | Mnemonic::Mov)
                 && c.op0_kind() == OpKind::Register
-                && c.op0_register() == Register::RDX
+                && c.op0_register() == element
         }) {
             return None;
         }
-        let call = &next[at];
-        Some((
-            usize::try_from(i.memory_displacement64()).ok()?,
-            call.near_branch_target(),
-        ))
+        Some((usize::try_from(i.memory_displacement64()).ok()?, push))
     })
+}
+
+/// What identifies a copy of a small function the linker kept once per
+/// crate: its first call's target and the length of its own path. The
+/// copies differ only in the drops their unwind paths call.
+fn copy_key(image: &Image<'_>, f: u64) -> Option<(u64, usize)> {
+    let (start, end) = image.function(f)?;
+    let body = code_at(image, start, (end - start).min(0x400)).ok()?;
+    let own = until_ret(&body);
+    let &[(_, first), ..] = &calls(image, own)[..] else {
+        return None;
+    };
+    Some((first, own.len()))
+}
+
+/// The body of `f` if it is one of the modal's builders: a small function
+/// that returns a copy of the modal's `size`. A builder's own path is
+/// small. On Linux its extent also holds the unwind path after its `ret`.
+fn small_copy(image: &Image<'_>, f: u64, size: usize) -> Option<Vec<Instruction>> {
+    let (start, end) = image.function(f)?;
+    if start != f || end - start > 4 * SETTER_SPAN {
+        return None;
+    }
+    let body = code_at(image, start, end - start).ok()?;
+    let own = if image.abi() == crate::flow::Abi::Win64 {
+        &body[..]
+    } else {
+        until_ret(&body)
+    };
+    let last = own.last()?;
+    if last.ip() + last.len() as u64 - start > SETTER_SPAN {
+        return None;
+    }
+    (return_size(image, own) == Some(size)).then(|| own.to_vec())
+}
+
+/// `pushed`, with each copy of a `push` counted as the first of them. Linux
+/// keeps a copy of `push` per crate, where Windows folds them.
+fn fold_copies(
+    image: &Image<'_>,
+    pushed: BTreeMap<(u64, usize), usize>,
+) -> BTreeMap<(u64, usize), usize> {
+    if image.abi() == crate::flow::Abi::Win64 {
+        return pushed;
+    }
+    let mut first_copy: BTreeMap<(u64, usize), u64> = BTreeMap::new();
+    for &(push, _) in pushed.keys() {
+        if let Some(key) = copy_key(image, push) {
+            let first = first_copy.entry(key).or_insert(push);
+            *first = (*first).min(push);
+        }
+    }
+    let mut folded = BTreeMap::new();
+    for ((push, at), n) in pushed {
+        let push = copy_key(image, push)
+            .and_then(|key| first_copy.get(&key).copied())
+            .unwrap_or(push);
+        *folded.entry((push, at)).or_default() += n;
+    }
+    folded
 }
 
 /// The most frequent key of `counts`, if it is ahead of the next.
@@ -747,20 +851,13 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
     }
     builders.sort_unstable();
     builders.dedup();
-    let small_copy = |f: u64| -> Option<Vec<Instruction>> {
-        let (start, end) = image.function(f)?;
-        if start != f || end - start > SETTER_SPAN {
-            return None;
-        }
-        let body = code_at(image, start, end - start).ok()?;
-        (return_size(&body) == Some(size)).then_some(body)
-    };
+    let small_copy = |f: u64| small_copy(image, f, size);
     for builder in builders {
         let Some((start, end)) = image.function(builder) else {
             continue;
         };
         let body = code_at(image, start, end - start)?;
-        let targets: Vec<u64> = calls(&body).iter().map(|c| c.1).collect();
+        let targets: Vec<u64> = calls(image, &body).iter().map(|c| c.1).collect();
         if let Some((title, new)) = targets
             .iter()
             .filter(|&&t| loads_id(t))
@@ -774,7 +871,7 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
             }
             if let Some(body) = small_copy(t) {
                 setters.insert(t);
-                for (_, inner) in calls(&body) {
+                for (_, inner) in calls(image, &body) {
                     if small_copy(inner).is_some() {
                         setters.insert(inner);
                     }
@@ -794,10 +891,11 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
         };
         if let Some(at) = rc_field(&body) {
             *closes.entry(at).or_default() += 1;
-        } else if let Some((at, push)) = pushes(&body) {
+        } else if let Some((at, push)) = pushes(image, &body) {
             *pushed.entry((push, at)).or_default() += 1;
         }
     }
+    let pushed = fold_copies(image, pushed);
     let mut by_push: BTreeMap<u64, usize> = BTreeMap::new();
     for (&(push, _), &n) in &pushed {
         *by_push.entry(push).or_default() += n;

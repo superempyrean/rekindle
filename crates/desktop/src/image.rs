@@ -103,6 +103,36 @@ impl<'a> Image<'a> {
         }
     }
 
+    /// The x86-64 register argument `n` arrives in, as iced names it:
+    /// `rdx` for the second on Windows, `rsi` on Linux and macOS. `None` on
+    /// AArch64 and for an argument passed on the stack.
+    #[must_use]
+    pub fn arg_register(&self, n: usize) -> Option<iced_x86::Register> {
+        use iced_x86::Register as R;
+        const GPR: [R; 16] = [
+            R::RAX,
+            R::RCX,
+            R::RDX,
+            R::RBX,
+            R::RSP,
+            R::RBP,
+            R::RSI,
+            R::RDI,
+            R::R8,
+            R::R9,
+            R::R10,
+            R::R11,
+            R::R12,
+            R::R13,
+            R::R14,
+            R::R15,
+        ];
+        if self.abi() == Abi::Aapcs64 {
+            return None;
+        }
+        GPR.get(usize::from(self.abi().arg(n)?.0)).copied()
+    }
+
     fn rva(&self, va: u64) -> Option<u32> {
         u32::try_from(va.checked_sub(self.base)?).ok()
     }

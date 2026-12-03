@@ -65,7 +65,7 @@ pub fn resolve(image: &Image<'_>) -> Result<ToolbarButton> {
         .iter()
         .position(|i| i.mnemonic() == Mnemonic::Ret)
         .context("no return after the member list button")?;
-    let row = calls(&body[..ret]);
+    let row = calls(image, &body[..ret]);
     let &(new_site, new) = row
         .first()
         .context("no call after the member list button's id")?;
@@ -110,7 +110,7 @@ pub fn resolve(image: &Image<'_>) -> Result<ToolbarButton> {
     for &(_, target) in &row[1..] {
         let code = function_code(image, target, 0x400)?;
         if let Some(at) = rc_field(&code) {
-            on_click = Some((at, return_size(&code)));
+            on_click = Some((at, return_size(image, &code)));
             break;
         }
     }
