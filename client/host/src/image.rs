@@ -171,7 +171,7 @@ pub(crate) struct Loaded {
     /// Its GNU build ID, read from its mapped `PT_NOTE`, if it has one.
     pub(crate) build_id: Option<Vec<u8>>,
     /// Its `PT_LOAD` segments, as mapped.
-    pub(crate) segments: Vec<crate::android::session::Segment>,
+    pub(crate) segments: Vec<crate::session::Segment>,
 }
 
 /// The client's library, once the dynamic linker has loaded it.
@@ -218,7 +218,7 @@ pub(crate) fn loaded_image() -> Option<Loaded> {
             // SAFETY: `dlpi_phdr` points at `dlpi_phnum` program headers.
             let ph = unsafe { &*info.dlpi_phdr.add(i) };
             if ph.p_type == libc::PT_LOAD {
-                segments.push(crate::android::session::Segment {
+                segments.push(crate::session::Segment {
                     start: bias + ph.p_vaddr as usize,
                     len: ph.p_memsz as usize,
                     exec: ph.p_flags & PF_X != 0,

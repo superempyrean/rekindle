@@ -38,7 +38,6 @@
 
 pub(crate) mod apk;
 pub(crate) mod jni;
-pub(crate) mod session;
 
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
@@ -237,13 +236,7 @@ pub(crate) fn run_worker() -> String {
         call: host_call,
         wake: Some(wake),
     });
-    // Before the plugins start, which ask for the feature as they activate.
-    // A change made before the setter is found fails.
-    #[cfg(target_arch = "x86_64")]
-    rekindle_extension::own_settings(rekindle_extension::OwnSettings {
-        read: rekindle_extension::cached_setting,
-        set_activity_sharing: session::set_activity_sharing,
-    });
+    crate::session::offer();
     // Before the swap: the guest names its palette in its first host calls,
     // and the first turn the hook sees has to reach the engine.
     out.push_str(&app::start());
@@ -302,8 +295,8 @@ pub(crate) fn run_worker() -> String {
     }
     report_event_hook(&hooks, early_event, &mut out);
     match hooks
-        .addr(session::SET_BOOL)
-        .and_then(|setter| session::install(setter, &loaded.segments))
+        .addr(crate::session::SET_BOOL)
+        .and_then(|setter| crate::session::install(setter, &loaded.segments, detour))
     {
         Ok(kind) => crate::field(&mut out, "session_hook", format_args!("kind={kind}")),
         Err(e) => crate::field(&mut out, "session_hook", crate::err(&e)),
@@ -896,6 +889,19 @@ pub(crate) fn set_nice(nice: i32) {
 fn gettid() -> i64 {
     // SAFETY: `gettid` takes no arguments and always succeeds.
     i64::from(unsafe { libc::gettid() })
+}
+
+/// An inline detour for [`crate::session::install`], kept for the life of
+/// the process.
+fn detour(target: usize, hook: usize) -> anyhow::Result<usize> {
+    use rekindle_hook::Detour as _;
+    // SAFETY: the session update, whose prologue the detour checks, and a
+    // hook with its ABI. The guest's thread may be running when its entry is
+    // written, as with the slot swaps.
+    let installed = unsafe { rekindle_hook::InlineDetour.install(target, hook)? };
+    let original = installed.trampoline();
+    std::mem::forget(installed);
+    Ok(original)
 }
 
 /// Write one line to logcat under the `rekindle` tag. Android apps have no

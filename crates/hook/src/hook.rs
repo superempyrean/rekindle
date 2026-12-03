@@ -10,7 +10,8 @@
 //! dropped.
 //!
 //! Detours run on x64 Windows and Linux, which share everything but the
-//! memory operations. On other targets [`Detour::install`] returns an error.
+//! memory operations, and on AArch64 Linux and Android (`a64`). On other
+//! targets [`Detour::install`] returns an error.
 
 use anyhow::Result;
 
@@ -22,7 +23,24 @@ mod x64;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub use x64::Installed;
 
-#[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android")
+))]
+mod a64;
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android")
+))]
+pub use a64::Installed;
+
+#[cfg(not(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "android")
+    )
+)))]
 pub use unsupported::Installed;
 
 /// Installs a hook at a live address.
@@ -51,7 +69,13 @@ pub trait Detour {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InlineDetour;
 
-#[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+#[cfg(not(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "android")
+    )
+)))]
 mod unsupported {
     use anyhow::{Result, bail};
 
@@ -59,7 +83,9 @@ mod unsupported {
 
     impl Detour for InlineDetour {
         unsafe fn install(&self, _target: usize, _hook: usize) -> Result<Installed> {
-            bail!("inline detours are implemented for x64 Windows and Linux only")
+            bail!(
+                "inline detours are implemented for x64 Windows and Linux and AArch64 Linux and Android only"
+            )
         }
     }
 
