@@ -544,10 +544,11 @@ fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part
 /// `mana`'s modal: a dialog over the client's window, with its own card,
 /// scrim and close.
 ///
-/// - `Modal::new(out, title: *const SharedString) -> out` fills a modal
-///   with its title and no content. The client also has a constructor
-///   without a title, `(out, 1, 0)`, copied into each codegen unit that
-///   uses it, which it calls far less.
+/// - `Modal::new` fills a modal with its title and no content. It takes
+///   the title as `(out, title: *const SharedString) -> out` on build 2208
+///   ([`ModalTitle::Shared`]). On build 2498 it is generic over the title
+///   and copied into each codegen unit that calls it, and the copy for a
+///   `&str` takes `(out, ptr, len) -> out` ([`ModalTitle::Str`]).
 /// - `body` and `footer` are `Vec<AnyElement>`s: the client's builders push
 ///   a child's element into `body` and a button's into `footer` with
 ///   `push(vec, element)`.
@@ -558,6 +559,8 @@ fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Modal {
     pub new: u64,
+    /// How `new` takes the title.
+    pub title: ModalTitle,
     pub into_any: u64,
     pub size: usize,
     pub body: usize,
@@ -565,6 +568,60 @@ pub struct Modal {
     pub on_close: usize,
     /// `Vec<AnyElement>::push(vec: *mut Vec, element: *const AnyElement)`.
     pub push: u64,
+}
+
+/// How a copy of `Modal::new` takes its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum ModalTitle {
+    /// `(out, title: *const SharedString)`, which moves the title in.
+    Shared,
+    /// `(out, ptr: *const u8, len: usize)`, which converts a `&str`.
+    Str,
+}
+
+/// How `f`, a function that loads the modal's id, takes a title, if it is
+/// a `Modal::new`. A copy that moves a `SharedString` in loads it from
+/// `[rdx]` before its first call. A copy for a `&str` passes `rdx` and `r8`
+/// through to its first call, a conversion that reads `r8` before it writes
+/// it. The copy for a `String` writes `r8` there, and the modal's render
+/// reads its argument at other offsets.
+fn modal_title(image: &Image<'_>, f: u64) -> Option<ModalTitle> {
+    let (start, end) = image.function(f)?;
+    if start != f {
+        return None;
+    }
+    let body = code_at(image, start, (end - start).min(0x200)).ok()?;
+    let first = body.iter().position(|i| i.mnemonic() == Mnemonic::Call)?;
+    let before = &body[..first];
+    let writes = |i: &Instruction, r: Register| {
+        i.op_count() > 0
+            && i.op0_kind() == OpKind::Register
+            && i.op0_register().full_register() == r
+    };
+    if before
+        .iter()
+        .any(|i| i.memory_base() == Register::RDX && i.memory_displacement64() == 0)
+    {
+        return Some(ModalTitle::Shared);
+    }
+    if before
+        .iter()
+        .any(|i| writes(i, Register::RDX) || writes(i, Register::R8))
+        || body[first].op0_kind() != OpKind::NearBranch64
+    {
+        return None;
+    }
+    let target = body[first].near_branch_target();
+    let conv = code_at(image, target, 0x40).ok()?;
+    let r8 = conv.iter().find(|i| {
+        (0..i.op_count()).any(|k| {
+            i.op_kind(k) == OpKind::Register && i.op_register(k).full_register() == Register::R8
+        }) || i.memory_base() == Register::R8
+    })?;
+    (r8.mnemonic() == Mnemonic::Mov
+        && r8.op1_kind() == OpKind::Register
+        && r8.op1_register() == Register::R8)
+        .then_some(ModalTitle::Str)
 }
 
 const MODAL: &[u8] = b"mana_html::hosted::modal::Modal";
@@ -662,7 +719,7 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
             .function(f)
             .is_some_and(|(start, end)| id_loads.iter().any(|lea| (start..end).contains(lea)))
     };
-    let mut news: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut news: BTreeMap<(ModalTitle, u64), usize> = BTreeMap::new();
     let mut setters: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     let mut builders = Vec::new();
     for (site, _) in image.calls_into(&[into_any]) {
@@ -686,8 +743,12 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
         };
         let body = code_at(image, start, end - start)?;
         let targets: Vec<u64> = calls(&body).iter().map(|c| c.1).collect();
-        if let Some(&new) = targets.iter().find(|&&t| loads_id(t)) {
-            *news.entry(new).or_default() += 1;
+        if let Some((title, new)) = targets
+            .iter()
+            .filter(|&&t| loads_id(t))
+            .find_map(|&t| Some((modal_title(image, t)?, t)))
+        {
+            *news.entry((title, new)).or_default() += 1;
         }
         for t in targets {
             if t == into_any {
@@ -703,7 +764,22 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
             }
         }
     }
-    let new = most("Modal::new", &news)?;
+    // A `SharedString` constructor is the one most builders call. The
+    // copies for a `&str` are the same function, so any of them will do.
+    let shared: BTreeMap<u64, usize> = news
+        .iter()
+        .filter(|((t, _), _)| *t == ModalTitle::Shared)
+        .map(|((_, f), n)| (*f, *n))
+        .collect();
+    let (title, new) = if shared.is_empty() {
+        let (&(title, new), _) = news
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .with_context(|| "no Modal::new among the modal's builders")?;
+        (title, new)
+    } else {
+        (ModalTitle::Shared, most("Modal::new", &shared)?)
+    };
     // The builders that store an `Rc` store `on_close`; of the others, the
     // ones that push an element into the modal call one function to push,
     // into `body` for most of them and into `footer` for the next most.
@@ -742,6 +818,7 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
     }
     Ok(Modal {
         new,
+        title,
         into_any,
         size,
         body,
@@ -767,7 +844,7 @@ mod tests {
         let m = modal(&image).unwrap();
         eprintln!("{m:#x?}");
         let rva = |va: u64| va - image.base();
-        assert_eq!(rva(m.new), 0x9883b90);
+        assert_eq!((rva(m.new), m.title), (0x9883b90, ModalTitle::Shared));
         assert_eq!((rva(m.into_any), m.size), (0x99724a0, 0x358));
         assert_eq!((m.body, m.footer, m.on_close), (0x18, 0x30, 0x208));
         assert_eq!(rva(m.push), 0xc428c);
