@@ -134,6 +134,19 @@ pub fn resolve(image: &Image<'_>) -> Result<Text> {
     if found.len() > 1 {
         found.retain(|(_, drops_string)| *drops_string);
     }
+    // Build 2498 has a second 24-byte element that drops a string. Every
+    // `.child("...")` converts a `SharedString`, so its conversion is the
+    // one called from the most places (17 sites on build 2208, 16 against
+    // 1 on 2498).
+    if found.len() > 1 {
+        let starts: Vec<u64> = found.iter().map(|t| t.0.into_any).collect();
+        let sites = image.calls_into(&starts);
+        let count = |at: u64| sites.iter().filter(|(_, to)| *to == at).count();
+        let most = starts.iter().map(|s| count(*s)).max().unwrap_or(0);
+        if starts.iter().filter(|s| count(**s) == most).count() == 1 {
+            found.retain(|t| count(t.0.into_any) == most);
+        }
+    }
     match found.len() {
         1 => Ok(found.remove(0).0),
         0 => bail!("no AnyElement::new for a 24-byte SharedString element"),

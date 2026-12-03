@@ -15,7 +15,7 @@
 //! [sret + 0x80] = 0                  ; first child slot
 //! ```
 //!
-//! The initializer's `mov [rsi + N], rdi` gives `N`, the `StyleRefinement`
+//! The initializer's `mov [rsi + N], rdi` (or `rax`) gives `N`, the `StyleRefinement`
 //! pointer's offset. The accessor is the unique function that loads
 //! `[[Div + 8] + N]` into `rax` and returns, which is what the client's own
 //! components call before they refine a style.
@@ -173,7 +173,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
     }
 
     // The initializer: the `div()` callee that allocates the 640-byte
-    // `StyleRefinement`. Its `mov [rsi + N], rdi` candidates are checked
+    // `StyleRefinement`. Its `mov [rsi + N], rdi` (or `rax`) candidates are checked
     // against the accessor: the right `N` is the one whose
     // `mov rax, [rcx + 8]; mov rax, [rax + N]` shape names exactly one
     // function.
@@ -193,7 +193,22 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
         if !allocates_style {
             continue;
         }
-        for at in stores_into(&inner, Register::RDI) {
+        // The box is stored from `rdi` (build 2208), or from `rax`, the
+        // allocator's result, or a register it was copied to (build 2498).
+        let mut holders = vec![Register::RDI, Register::RAX];
+        holders.extend(
+            inner
+                .iter()
+                .filter(|insn| {
+                    insn.mnemonic() == Mnemonic::Mov
+                        && insn.op0_kind() == OpKind::Register
+                        && insn.op1_kind() == OpKind::Register
+                        && insn.op1_register() == Register::RAX
+                })
+                .map(Instruction::op0_register),
+        );
+        let stores = holders.iter().flat_map(|r| stores_into(&inner, *r));
+        for at in stores {
             if at == 0 || at % 8 != 0 {
                 continue;
             }
@@ -242,9 +257,9 @@ fn paint_entry(image: &Image<'_>, vtable: u64) -> Result<u64> {
     Ok(entry)
 }
 
-/// `Div::into_any_element`: the only function that references the plain
-/// `Drawable<Div>` vtable, checks the live element arena (`xor ecx, ecx;
-/// call`), and copies a 0x88-byte `Div`.
+/// `Div::into_any_element`: of the functions that reference the plain
+/// `Drawable<Div>` vtable and copy a 0x88-byte `Div`, the one no other
+/// candidate calls.
 fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
     let mut functions = Vec::new();
     for hit in image.leas_to(vtable, vtable + 1) {
@@ -261,14 +276,22 @@ fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
             .context("into_any is outside .pdata")?;
         let len = usize::try_from(end - start)?;
         let code = image.read(start, len).context("into_any is unmapped")?;
-        if code.windows(3).any(|w| w == [0x31, 0xC9, 0xE8])
-            && code
-                .windows(6)
-                .any(|w| w == [0x41, 0xB8, 0x88, 0x00, 0x00, 0x00])
+        if code
+            .windows(6)
+            .any(|w| w == [0x41, 0xB8, 0x88, 0x00, 0x00, 0x00])
         {
-            live.push(start);
+            live.push((start, calls(&decode(image, start, end)?)));
         }
     }
+    // The arena conversion calls a fallback that copies the `Div` too
+    // (build 2208's checks the arena with `xor ecx, ecx; call`, 2498's
+    // calls a function for it).
+    let called: Vec<u64> = live.iter().flat_map(|(_, c)| c.clone()).collect();
+    let live: Vec<u64> = live
+        .iter()
+        .map(|(start, _)| *start)
+        .filter(|start| !called.contains(start))
+        .collect();
     match live.as_slice() {
         [one] => Ok(*one),
         [] => bail!("no arena into_any for the Drawable<Div> vtable {vtable:#x}"),
