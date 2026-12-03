@@ -415,12 +415,28 @@ fn pressed_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRul
 /// them when hidden, else place them among their siblings, write the
 /// style's cells, and the text colour on the text under them too. Empty
 /// for a style that sets nothing.
+///
+/// A hidden node's siblings lose their `margin`. The guest lays a panel
+/// out over its parent and moves it clear of the node beside it with a
+/// margin: the phones' channel list is 72 px in from the left, the server
+/// rail's width, and would leave that strip blank with the rail gone.
 pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
     if style.hidden {
-        return vec![RowRule {
-            select,
-            action: RowAction::Drop,
-        }];
+        let siblings = Selector::All(vec![
+            Selector::ChildOf(Box::new(Selector::ParentOf(Box::new(select.clone())))),
+            Selector::Not(Box::new(select.clone())),
+            Selector::HasCell(prop("margin")),
+        ]);
+        return vec![
+            RowRule {
+                select,
+                action: RowAction::Drop,
+            },
+            RowRule {
+                select: siblings,
+                action: RowAction::Cells(vec![Cell::new(prop("margin"), Value::Quad([0.0; 4]))]),
+            },
+        ];
     }
     let mut out = Vec::new();
     if let Some(n) = style.order {
@@ -914,7 +930,12 @@ mod tests {
             opacity: Some(0.5),
             ..Style::default()
         };
-        assert_eq!(rules(sel.clone(), &hidden)[0].action, RowAction::Drop);
+        let dropped = rules(sel.clone(), &hidden);
+        assert_eq!(dropped[0].action, RowAction::Drop);
+        assert_eq!(
+            dropped[1].action,
+            RowAction::Cells(vec![Cell::new(prop("margin"), Value::Quad([0.0; 4]))])
+        );
         assert!(rules(sel.clone(), &Style::default()).is_empty());
         let coloured = Style {
             color: Some(0xffff_0000),
