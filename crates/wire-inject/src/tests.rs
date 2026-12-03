@@ -3798,3 +3798,57 @@ fn a_colour_a_worklet_paints_from_values_takes_the_recolour() {
             .any(|op| matches!(op, NodeOp::Motion { words } if *words == set(0xff12_3456)))
     );
 }
+
+#[test]
+fn a_hidden_rail_closes_the_margin_its_siblings_kept_for_it() {
+    let p = |n: &str| PropId::from_name(n).unwrap();
+    let hidden = style::Style {
+        hidden: true,
+        ..style::Style::default()
+    };
+    let (mut e, mut host) = engine(Work {
+        rows: style::rules(tag("rail"), &hidden),
+        ..Work::default()
+    });
+    let mut t = Turn::new();
+    let cells: [(NodeId, Vec<(PropId, Value)>); 4] = [
+        (1, vec![(a11y::ID, str("home-shell"))]),
+        (
+            2,
+            vec![
+                (TAG, str("rail")),
+                (p("absolute"), Value::Bool(true)),
+                (p("width"), Value::I32(72)),
+            ],
+        ),
+        (
+            3,
+            vec![
+                (p("absolute"), Value::Bool(true)),
+                (p("margin"), Value::Quad([72.0, 0.0, 0.0, 0.0])),
+            ],
+        ),
+        (4, vec![(p("margin"), Value::Quad([8.0; 4]))]),
+    ];
+    for (node, props) in cells {
+        t.push(NodeOp::Create {
+            node,
+            kind: ElementKind::VIEW,
+            props,
+        });
+    }
+    t.push(NodeOp::Children {
+        node: 1,
+        children: vec![2, 3, 4],
+    });
+    let (applied, _) = send(&mut e, &mut host, &t);
+    assert!(!mentions(&applied, 2));
+    assert_eq!(
+        host.props().get(3, p("margin")),
+        Some(&Value::Quad([0.0; 4]))
+    );
+    assert_eq!(
+        host.props().get(4, p("margin")),
+        Some(&Value::Quad([8.0; 4]))
+    );
+}

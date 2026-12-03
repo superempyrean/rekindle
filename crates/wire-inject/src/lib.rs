@@ -1108,7 +1108,8 @@ impl Engine {
                 RowAction::Cells(_)
                 | RowAction::Pressed(_)
                 | RowAction::Map { .. }
-                | RowAction::Eased(_) => {}
+                | RowAction::Eased(_)
+                | RowAction::CloseGap => {}
             }
         }
         (drop, rewrites, orders)
@@ -1603,6 +1604,57 @@ impl Engine {
         true
     }
 
+    /// The `margin` writes that close the room the guest's `hidden` node
+    /// kept among its siblings, as [`style::rules`] describes.
+    fn closed_gaps(&self, guest: &select::View, hidden: NodeId) -> Writes {
+        let name = |n: &str| PropId::from_name(n).expect("a recovered PropId");
+        let (width, height) = (name("width"), name("height"));
+        let (margin, absolute) = (name("margin"), name("absolute"));
+        let props = self.guest.props();
+        let length = |node: NodeId, p: PropId| match props.get(node, p) {
+            Some(Value::F64(x)) => Some(*x as f32),
+            Some(v) => v.as_int().map(|x| x as f32),
+            None => None,
+        };
+        let size = |node: NodeId| (length(node, width), length(node, height));
+        let mut gap = style::Gap {
+            width: None,
+            height: None,
+            own: true,
+        };
+        (gap.width, gap.height) = size(hidden);
+        let mut under = hidden;
+        while gap.width.is_none() && gap.height.is_none() {
+            let [only] = guest.children(under) else {
+                return Vec::new();
+            };
+            under = *only;
+            (gap.width, gap.height) = size(under);
+            gap.own = false;
+        }
+        let Some(parent) = guest.parent(hidden) else {
+            return Vec::new();
+        };
+        let siblings = guest.children(parent);
+        let Some(at) = siblings.iter().position(|n| *n == hidden) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, &n) in siblings.iter().enumerate() {
+            if i == at || self.mirror.node(n).is_none() {
+                continue;
+            }
+            let Some(Value::Quad(m)) = props.get(n, margin) else {
+                continue;
+            };
+            let floats = props.get(n, absolute) == Some(&Value::Bool(true));
+            if let Some(closed) = style::closed_margin(gap, i > at, floats, *m) {
+                out.push((n, vec![(margin, Value::Quad(closed))]));
+            }
+        }
+        out
+    }
+
     /// The cells the `cells`, `labels` and row rules write this turn, before
     /// the ones the host's tree already holds are left out.
     fn rule_writes(&self) -> Writes {
@@ -1677,6 +1729,11 @@ impl Engine {
                             .unwrap_or(mapped);
                             writes.push((n, vec![(SPANS, v)]));
                         }
+                    }
+                }
+                RowAction::CloseGap => {
+                    for n in guest.select(&rule.select) {
+                        writes.append(&mut self.closed_gaps(&guest, n));
                     }
                 }
                 RowAction::Drop

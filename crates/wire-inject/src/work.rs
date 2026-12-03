@@ -242,6 +242,10 @@ pub enum RowAction {
     /// `press_look` worklet of rekindle's own on the guest's motion engine.
     /// For a node the guest gives no worklet, such as a row. See [`Eased`].
     Eased(Eased),
+    /// Close the room the node kept clear while it is dropped: each
+    /// sibling's `margin` edge that faces the node and equals its `width`
+    /// or `height` is written as 0. See [`crate::style::rules`].
+    CloseGap,
 }
 
 /// What moves an [`Eased`] look in and out.

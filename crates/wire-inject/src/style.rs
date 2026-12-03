@@ -411,30 +411,68 @@ fn pressed_rules(select: Selector, style: &Style, motion: &Motion) -> Vec<RowRul
     out
 }
 
+/// The room a hidden node took beside its siblings, for
+/// [`RowAction::CloseGap`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Gap {
+    pub(crate) width: Option<f32>,
+    pub(crate) height: Option<f32>,
+    /// The size is in the node's own cells, not measured by a child.
+    pub(crate) own: bool,
+}
+
+/// A sibling's `margin` with the edges that kept clear of the hidden node
+/// at 0, or `None` when no edge did. `after` is whether the sibling comes
+/// after the hidden node among its parent's children.
+pub(crate) fn closed_margin(
+    gap: Gap,
+    after: bool,
+    absolute: bool,
+    margin: [f32; 4],
+) -> Option<[f32; 4]> {
+    if !(gap.own || absolute && after) {
+        return None;
+    }
+    let (across, down) = if after { (0, 1) } else { (2, 3) };
+    let mut out = margin;
+    let mut closed = false;
+    for (edge, size) in [(across, gap.width), (down, gap.height)] {
+        if size.is_some_and(|s| s > 0.0 && (out[edge] - s).abs() < 0.5) {
+            out[edge] = 0.0;
+            closed = true;
+        }
+    }
+    closed.then_some(out)
+}
+
 /// The rules that draw `style` on the guest's nodes `select` finds: drop
 /// them when hidden, else place them among their siblings, write the
 /// style's cells, and the text colour on the text under them too. Empty
 /// for a style that sets nothing.
 ///
-/// A hidden node's siblings lose their `margin`. The guest lays a panel
-/// out over its parent and moves it clear of the node beside it with a
-/// margin: the phones' channel list is 72 px in from the left, the server
-/// rail's width, and would leave that strip blank with the rail gone.
+/// A hidden node's siblings close the room they kept clear of it. The
+/// guest lays a panel out over its parent and moves it clear of the node
+/// beside it with a margin: the phones' channel list is 72 px in from the
+/// left, the server rail's width, and would leave that strip blank with
+/// the rail gone. Only a margin edge that faces the hidden node and equals
+/// its `width` or `height` becomes 0: the left or top edge of a sibling
+/// after it, the right or bottom edge of one before it. Other margins stay.
+///
+/// The engine has no layout, so the size comes from cells. A hidden node
+/// without a number in its own `width` or `height` is measured by the
+/// only child under it that has one, and then only an `absolute` sibling
+/// after it loses its left or top edge. A node sized by flex or by its
+/// content closes no gap.
 pub fn rules(select: Selector, style: &Style) -> Vec<RowRule> {
     if style.hidden {
-        let siblings = Selector::All(vec![
-            Selector::ChildOf(Box::new(Selector::ParentOf(Box::new(select.clone())))),
-            Selector::Not(Box::new(select.clone())),
-            Selector::HasCell(prop("margin")),
-        ]);
         return vec![
             RowRule {
-                select,
+                select: select.clone(),
                 action: RowAction::Drop,
             },
             RowRule {
-                select: siblings,
-                action: RowAction::Cells(vec![Cell::new(prop("margin"), Value::Quad([0.0; 4]))]),
+                select,
+                action: RowAction::CloseGap,
             },
         ];
     }
@@ -932,10 +970,7 @@ mod tests {
         };
         let dropped = rules(sel.clone(), &hidden);
         assert_eq!(dropped[0].action, RowAction::Drop);
-        assert_eq!(
-            dropped[1].action,
-            RowAction::Cells(vec![Cell::new(prop("margin"), Value::Quad([0.0; 4]))])
-        );
+        assert_eq!(dropped[1].action, RowAction::CloseGap);
         assert!(rules(sel.clone(), &Style::default()).is_empty());
         let coloured = Style {
             color: Some(0xffff_0000),
@@ -943,5 +978,45 @@ mod tests {
         };
         // The text under the node, then the node.
         assert_eq!(rules(sel, &coloured).len(), 2);
+    }
+
+    #[test]
+    fn a_hidden_nodes_sibling_loses_only_the_margin_that_kept_clear_of_it() {
+        // The phones' server rail, 72 wide, and the channel list laid over
+        // the home screen after it.
+        let rail = Gap {
+            width: Some(72.0),
+            height: None,
+            own: true,
+        };
+        assert_eq!(
+            closed_margin(rail, true, true, [72.0, 0.0, 0.0, 0.0]),
+            Some([0.0; 4])
+        );
+        // Ordinary spacing stays: an 8 px margin, and a 72 px margin on
+        // the edge away from the rail.
+        assert_eq!(closed_margin(rail, true, false, [8.0; 4]), None);
+        assert_eq!(
+            closed_margin(rail, true, true, [8.0, 72.0, 72.0, 8.0]),
+            None
+        );
+        assert_eq!(
+            closed_margin(rail, false, false, [8.0, 0.0, 72.0, 0.0]),
+            Some([8.0, 0.0, 0.0, 0.0])
+        );
+        // Measured by a child: only an absolute sibling after the node.
+        let measured = Gap { own: false, ..rail };
+        assert_eq!(
+            closed_margin(measured, true, false, [72.0, 0.0, 0.0, 0.0]),
+            None
+        );
+        assert_eq!(
+            closed_margin(measured, false, true, [0.0, 0.0, 72.0, 0.0]),
+            None
+        );
+        assert_eq!(
+            closed_margin(measured, true, true, [72.0, 8.0, 0.0, 0.0]),
+            Some([0.0, 8.0, 0.0, 0.0])
+        );
     }
 }
