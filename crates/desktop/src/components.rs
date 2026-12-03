@@ -235,6 +235,16 @@ fn switch(image: &Image<'_>) -> Result<Switch> {
         }
         if let Some(at) = shared_string_field(&body) {
             setters.push((at, return_size(&body)));
+        } else if let [(_, inner)] = calls(&body)[..]
+            && image.function(inner).map(|f| f.0) == Some(inner)
+        {
+            // Build 2498 wraps the label's setter: it copies the leading
+            // part out, calls the part's own setter on it and copies it
+            // back.
+            let inner = function_code(image, inner, 0x400)?;
+            if let Some(at) = shared_string_field(&inner) {
+                setters.push((at, return_size(&inner)));
+            }
         }
     }
     let (k, _, on_change, size) = on_change.context("no Switch::on_change after Switch::new")?;
@@ -453,8 +463,17 @@ pub struct Kit {
     pub divider: Part,
 }
 
-const HEADING: &[u8] = b"mana_gpui::components::heading::Heading";
-const DIVIDER: &[u8] = b"mana_gpui::components::divider::Divider";
+/// Each component's type names, in the order they're tried. Build 2498
+/// moved both to `mana_html::hosted::display`. Build 2208 also has a
+/// `mana_html` divider, a different one its settings rarely use.
+const HEADING: &[&[u8]] = &[
+    b"mana_gpui::components::heading::Heading",
+    b"mana_html::hosted::display::Heading",
+];
+const DIVIDER: &[&[u8]] = &[
+    b"mana_gpui::components::divider::Divider",
+    b"mana_html::hosted::display::Divider",
+];
 
 /// Find the heading and the divider in `image`, whose `Div` is `div_size`
 /// bytes.
@@ -471,8 +490,12 @@ pub fn kit(image: &Image<'_>, div_size: usize) -> Result<Kit> {
     })
 }
 
-fn part(image: &Image<'_>, type_name: &[u8], div_size: usize) -> Result<Part> {
-    let (into_any, size) = into_any_of(image, type_name)?;
+fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part> {
+    let (into_any, size) = type_names
+        .iter()
+        .find(|name| !image.find(name).is_empty())
+        .context("none of the component's type names")
+        .and_then(|name| into_any_of(image, name))?;
     // `Div::child::<T>`: callers of it that return a `Div`.
     let mut children: BTreeMap<u64, usize> = BTreeMap::new();
     for (site, _) in image.calls_into(&[into_any]) {

@@ -216,36 +216,96 @@ fn argument_copies(insns: &[Instruction]) -> Vec<(usize, Register, usize)> {
     out
 }
 
-/// The method's and the URL's offsets: the last copies into `r8` and `r9`
-/// before the call that the headers' `0x60`-byte move follows.
-fn method_and_url(insns: &[Instruction]) -> Result<(usize, usize)> {
-    let moves = insns.windows(2).enumerate().filter_map(|(k, w)| {
-        (w[0].code() == Code::Pushq_imm8
-            && imm(&w[0], 0) == Some(HEADER_MAP as u64)
-            && w[1].mnemonic() == Mnemonic::Pop
-            && w[1].op0_register() == Register::RCX)
-            .then_some(k)
-    });
-    let copies = argument_copies(insns);
-    for at in moves {
-        let Some((call, _)) = direct_calls(&insns[..at]).last() else {
-            continue;
-        };
-        let before = |r: Register| {
-            copies
-                .iter()
-                .filter(|(k, reg, _)| *k < call && *reg == r)
-                .map(|&(_, _, d)| d)
-                .next_back()
-        };
-        if let (Some(m), Some(u)) = (before(Register::R8), before(Register::R9)) {
-            return Ok((m, u));
+/// A `String` field read straight off the request pointer: a `movups xmm,
+/// [req+d]` for the pointer and capacity, with a `mov r, [req+d+0x10]` for
+/// the length. Returns the base register and `d` of each.
+fn string_reads(insns: &[Instruction]) -> Vec<(Register, usize)> {
+    let is_base = |r: Register| {
+        !matches!(
+            r,
+            Register::RIP | Register::RBP | Register::RSP | Register::None
+        )
+    };
+    let mut heads = Vec::new();
+    let mut lens = BTreeSet::new();
+    for insn in insns {
+        if insn.op1_kind() == OpKind::Memory
+            && is_base(insn.memory_base())
+            && insn.memory_index() == Register::None
+            && let Some(d) = disp(insn)
+        {
+            if insn.mnemonic() == Mnemonic::Movups && insn.op0_kind() == OpKind::Register {
+                heads.push((insn.memory_base(), d));
+            } else if insn.mnemonic() == Mnemonic::Mov && insn.op0_kind() == OpKind::Register {
+                lens.insert((insn.memory_base(), d));
+            }
         }
     }
-    bail!("send copies no method and URL into a call before it moves the headers")
+    heads
+        .into_iter()
+        .filter(|&(b, d)| lens.contains(&(b, d + 0x10)))
+        .collect()
 }
 
-/// The body's tag: `lea r, [base + d]` whose `[r]` indexes a jump table.
+/// The method's and the URL's offsets. The method is the `String` copied
+/// into `r8` for the reqwest call. The URL is the other `String` read off
+/// the request pointer: the method and the URL are the request's last two
+/// fields, so the URL is the highest `String` read that is not the method
+/// (the body's `Bytes`, which reads the same way, sits below both).
+///
+/// build 2208 copies the URL straight into `r9`; build 2498 stages it
+/// through a local first, so reading it off the request pointer is more
+/// durable than following the `r9` copy.
+fn method_and_url(insns: &[Instruction]) -> Result<(usize, usize)> {
+    let mut methods: Vec<usize> = argument_copies(insns)
+        .into_iter()
+        .filter(|&(_, reg, _)| reg == Register::R8)
+        .map(|(_, _, d)| d)
+        .collect();
+    methods.sort_unstable();
+    methods.dedup();
+    let method = one_of("the request method copied into r8", &methods)?;
+    let reads = string_reads(insns);
+    let base = reads
+        .iter()
+        .find(|&&(_, d)| d == method)
+        .map(|&(b, _)| b)
+        .context("the request method is not read off the request pointer")?;
+    let url = reads
+        .iter()
+        .filter(|&&(b, d)| b == base && d != method)
+        .map(|&(_, d)| d)
+        .max()
+        .context("send copies no method and URL off the request pointer")?;
+    Ok((method, url))
+}
+
+/// Whether the tag loaded from `[ptr]` (the pointer held in `ptr`) indexes a
+/// jump table in the window starting at `from`: `mov index, [ptr]; movsxd r,
+/// [table + index*4]`.
+fn dispatches_on(insns: &[Instruction], from: usize, ptr: Register) -> bool {
+    let window = &insns[from..(from + 24).min(insns.len())];
+    let Some(at) = window.iter().position(|i| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op0_kind() == OpKind::Register
+            && i.op1_kind() == OpKind::Memory
+            && i.memory_base() == ptr
+            && i.memory_displacement64() == 0
+    }) else {
+        return false;
+    };
+    let index = window[at].op0_register();
+    window[at + 1..].iter().take(3).any(|i| {
+        i.mnemonic() == Mnemonic::Movsxd && i.memory_index_scale() == 4 && i.memory_index() == index
+    })
+}
+
+/// The body's tag: `lea r, [base + d]` whose `[r]` indexes a jump table. The
+/// displacement `d` is the body's offset in the request.
+///
+/// build 2208 dereferences the pointer straight away. build 2498 spills it
+/// to the stack and reloads it before the dispatch, so a spill to a stack
+/// slot and its reload are followed through too.
 fn body_tag(insns: &[Instruction]) -> Result<usize> {
     let mut found = BTreeSet::new();
     for (k, lea) in insns.iter().enumerate() {
@@ -258,22 +318,32 @@ fn body_tag(insns: &[Instruction]) -> Result<usize> {
             continue;
         }
         let r = lea.op0_register();
-        let tail = &insns[k + 1..(k + 24).min(insns.len())];
-        let loaded = tail.iter().position(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op1_kind() == OpKind::Memory
-                && i.memory_base() == r
-                && i.memory_displacement64() == 0
-        });
-        let Some(at) = loaded else { continue };
-        let index = tail[at].op0_register();
-        let dispatches = tail[at + 1..].iter().take(3).any(|i| {
-            i.mnemonic() == Mnemonic::Movsxd
-                && i.memory_index_scale() == 4
-                && i.memory_index() == index
-        });
-        if dispatches && let Some(d) = disp(lea) {
+        let Some(d) = disp(lea) else { continue };
+        if dispatches_on(insns, k + 1, r) {
             found.insert(d);
+            continue;
+        }
+        // The pointer is spilled to a stack slot soon after the `lea`, then
+        // reloaded and dereferenced for the dispatch further on.
+        let spill = insns[k + 1..(k + 12).min(insns.len())].iter().find(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Memory
+                && matches!(i.memory_base(), Register::RBP | Register::RSP)
+                && i.op1_register() == r
+        });
+        let Some(spill) = spill else { continue };
+        let (slot_base, slot_disp) = (spill.memory_base(), spill.memory_displacement64());
+        for (j, reload) in insns.iter().enumerate().skip(k + 1) {
+            if reload.mnemonic() == Mnemonic::Mov
+                && reload.op0_kind() == OpKind::Register
+                && reload.op1_kind() == OpKind::Memory
+                && reload.memory_base() == slot_base
+                && reload.memory_displacement64() == slot_disp
+                && dispatches_on(insns, j + 1, reload.op0_register())
+            {
+                found.insert(d);
+                break;
+            }
         }
     }
     let found: Vec<usize> = found.into_iter().collect();

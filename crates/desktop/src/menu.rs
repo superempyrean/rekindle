@@ -428,9 +428,12 @@ fn ids(image: &Image<'_>, build_fn: u64) -> Result<(usize, usize)> {
     let loads: Vec<usize> = Decoder::with_ip(64, code, build_fn, DecoderOptions::NONE)
         .into_iter()
         .filter(|i| {
+            // build 2208 keeps the channel id in `rdi`, build 2498 writes it
+            // into `rax`; either way the load is from `[rax+disp]` at an
+            // in-range displacement (the bare `mov rax,[rax]` pointer-walk is
+            // at disp 0, already excluded).
             i.mnemonic() == Mnemonic::Mov
                 && i.op0_kind() == OpKind::Register
-                && i.op0_register() != Register::RAX
                 && i.op1_kind() == OpKind::Memory
                 && i.memory_base() == Register::RAX
                 && (0x20..0x200).contains(&i.memory_displacement64())

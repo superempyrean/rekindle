@@ -19,6 +19,10 @@
 //!   range. `min` and `max` are the fields the setters that panic with
 //!   "`min` must be greater than 0" and "`max` must be greater than `min`"
 //!   write.
+//! - Build 2498 replaced the state with `mana_html`'s, which keeps no
+//!   thumb. Its range constructor calls nothing: it stores `min` and `max`,
+//!   checks them (`ucomiss max, min; jb` to a panic) and stores the value
+//!   itself (`mov dword [rcx], 0; movss [rcx + value], xmm`).
 //! - The Stream Attenuation setting's row loads its slider's id,
 //!   `stream-attenuation-strength`, and calls `Slider::new` next. The
 //!   row's `rep movsb` copies give the slider's size, and its second to
@@ -30,7 +34,12 @@ use serde::Serialize;
 
 use crate::image::{Image, one_of};
 
-const STATE_NAME: &[u8] = b"gpui_base::slider::SliderState";
+/// The state's type names, in the order they're tried. Build 2498 has the
+/// second.
+const STATE_NAMES: &[&[u8]] = &[
+    b"gpui_base::slider::SliderState",
+    b"mana_html::slider::value::SliderState",
+];
 const STEP: u32 = 0x3dcc_cccd;
 const MIN_PANIC: &[u8] = b"`min` must be greater than 0";
 const MAX_PANIC: &[u8] = b"`max` must be greater than `min`";
@@ -49,7 +58,8 @@ pub struct Slider {
     pub max: usize,
     pub step: usize,
     /// `(state)`, which places the thumb from the value and the range.
-    pub update: u64,
+    /// Build 2498's state has no thumb, and no such method.
+    pub update: Option<u64>,
     /// `Slider::new(out, id: *const u8, id_len, state: *const Entity) ->
     /// out`. The id is a `&'static str`.
     pub new: u64,
@@ -110,9 +120,17 @@ fn stored_xmm2(image: &Image<'_>, panic: &[u8]) -> Result<usize> {
     one_of("the field the setter writes", &at)
 }
 
-fn state(image: &Image<'_>) -> Result<(u64, usize, usize, u64)> {
+/// The state's value, step, thumb update and, when the range constructor
+/// stores them itself, its `min` and `max`.
+type Layout = (usize, usize, Option<u64>, Option<(usize, usize)>);
+
+fn state(image: &Image<'_>) -> Result<(u64, Layout)> {
+    let name = STATE_NAMES
+        .iter()
+        .find(|name| !image.find(name).is_empty())
+        .context("no SliderState type name")?;
     let mut found = Vec::new();
-    for f in loaders(image, STATE_NAME) {
+    for f in loaders(image, name) {
         for t in function(image, f)?.iter().filter_map(call_target) {
             let Ok(body) = function(image, t) else {
                 continue;
@@ -140,18 +158,18 @@ fn state(image: &Image<'_>) -> Result<(u64, usize, usize, u64)> {
         each.push((*new, layout(image, body, *step)?));
     }
     let shapes: Vec<_> = each.iter().map(|e| e.1).collect();
-    let (value, step, update) = one_of("the SliderState layout", &{
+    let layout = one_of("the SliderState layout", &{
         let mut s = shapes.clone();
         s.sort_unstable();
         s.dedup();
         s
     })?;
-    Ok((each[0].0, value, step, update))
+    Ok((each[0].0, layout))
 }
 
 /// The value's and the step's fields and the thumb update, from one
 /// `cx.new::<SliderState>` whose step store is `body[step]`.
-fn layout(image: &Image<'_>, body: &[Instruction], step: usize) -> Result<(usize, usize, u64)> {
+fn layout(image: &Image<'_>, body: &[Instruction], step: usize) -> Result<Layout> {
     // The range constructor: the last call before the step's store, whose
     // `rcx` is the state, set by the last `lea rcx` before it.
     let call = body[..step]
@@ -176,11 +194,10 @@ fn layout(image: &Image<'_>, body: &[Instruction], step: usize) -> Result<(usize
         .iter()
         .position(|i| i.mnemonic() == Mnemonic::Ret)
         .context("the range constructor doesn't return")?;
-    let setter = r[..ret]
-        .iter()
-        .rev()
-        .find_map(call_target)
-        .context("the range constructor calls nothing")?;
+    let Some(setter) = r[..ret].iter().rev().find_map(call_target) else {
+        let (value, range) = inline_range(&r[..ret])?;
+        return Ok((value, step_at, None, Some(range)));
+    };
     let s = function(image, setter)?;
     let value = s
         .iter()
@@ -191,14 +208,59 @@ fn layout(image: &Image<'_>, body: &[Instruction], step: usize) -> Result<(usize
         .iter()
         .find_map(call_target)
         .context("the setter calls nothing")?;
-    Ok((value, step_at, update))
+    Ok((value, step_at, Some(update), None))
+}
+
+/// A range constructor that stores the state itself: the value, the store
+/// after `mov dword [rcx], 0`, and `(min, max)`, the fields stored from
+/// the registers of `ucomiss max, min`.
+fn inline_range(r: &[Instruction]) -> Result<(usize, (usize, usize))> {
+    let stores_rcx = |i: &Instruction| {
+        i.code() == Code::Movss_xmmm32_xmm
+            && i.memory_base() == Register::RCX
+            && i.memory_index() == Register::None
+    };
+    let value = r
+        .windows(2)
+        .find(|w| {
+            w[0].code() == Code::Mov_rm32_imm32
+                && w[0].memory_base() == Register::RCX
+                && w[0].memory_displacement64() == 0
+                && w[0].immediate32() == 0
+                && stores_rcx(&w[1])
+        })
+        .context("the range constructor stores no value")?[1]
+        .memory_displacement64() as usize;
+    let check = r
+        .iter()
+        .position(|i| {
+            i.mnemonic() == Mnemonic::Ucomiss
+                && i.op0_kind() == OpKind::Register
+                && i.op1_kind() == OpKind::Register
+        })
+        .context("the range constructor doesn't check its range")?;
+    let stored = |reg: Register| {
+        r[..check]
+            .iter()
+            .rev()
+            .find(|i| stores_rcx(i) && i.op1_register() == reg)
+            .map(|i| i.memory_displacement64() as usize)
+    };
+    let max = stored(r[check].op0_register()).context("no max stored")?;
+    let min = stored(r[check].op1_register()).context("no min stored")?;
+    Ok((value, (min, max)))
 }
 
 /// Find the client's slider in `image`.
 pub fn slider(image: &Image<'_>) -> Result<Slider> {
-    let (state_new, value, step, update) = state(image)?;
-    let min = stored_xmm2(image, MIN_PANIC)?;
-    let max = stored_xmm2(image, MAX_PANIC)?;
+    let (state_new, (value, step, update, range)) = state(image)?;
+    let (min, max) = match range {
+        Some(range) => range,
+        None => (
+            stored_xmm2(image, MIN_PANIC)?,
+            stored_xmm2(image, MAX_PANIC)?,
+        ),
+    };
     let mut rows = Vec::new();
     for (lea, _) in image.leas_into(&image.find(SLIDER_ID)) {
         let (start, end) = image.function(lea).context("the row's function")?;
@@ -267,8 +329,10 @@ pub struct Avatar {
 /// `AnyElement::new::<Avatar>` loads the type's name and copies the avatar,
 /// `mov r8d, size; call memcpy`. The member list's row loads
 /// `name-style-preview-avatar`, and of its calls `Avatar::new` is the short
-/// one that calls its inner constructor and copies the result out, `mov
-/// ecx, size; rep movsb`.
+/// one that copies an avatar into its first argument, `mov ecx, size; mov
+/// rdi, out; ...; rep movsb`. Build 2208's calls one inner constructor;
+/// build 2498's has it inlined, with three calls. Another of the row's
+/// calls copies an avatar in, from its second argument.
 pub fn avatar(image: &Image<'_>) -> Result<Avatar> {
     let mut conv = Vec::new();
     for f in loaders(image, AVATAR_NAME) {
@@ -294,18 +358,38 @@ pub fn avatar(image: &Image<'_>) -> Result<Avatar> {
             let Some((start, end)) = image.function(t) else {
                 continue;
             };
-            if end - start > 0x100 || start != t {
+            if end - start > 0x200 || start != t {
                 continue;
             }
             let body = decode(image, start, end)?;
-            let calls = body.iter().filter(|i| call_target(i).is_some()).count();
-            let copies = body.windows(3).any(|w| {
+            // The register `out` is kept in.
+            let Some(out) = body
+                .iter()
+                .take(24)
+                .find(|i| {
+                    i.mnemonic() == Mnemonic::Mov
+                        && i.op0_kind() == OpKind::Register
+                        && i.op1_kind() == OpKind::Register
+                        && i.op1_register() == Register::RCX
+                })
+                .map(Instruction::op0_register)
+            else {
+                continue;
+            };
+            let copies_out = body.windows(5).any(|w| {
                 w[0].code() == Code::Mov_r32_imm32
                     && w[0].op0_register() == Register::ECX
                     && w[0].immediate32() as usize == size
-                    && w[2].mnemonic() == Mnemonic::Movsb
+                    && w[1..4].iter().any(|i| {
+                        i.mnemonic() == Mnemonic::Mov
+                            && i.op0_kind() == OpKind::Register
+                            && i.op0_register() == Register::RDI
+                            && i.op1_kind() == OpKind::Register
+                            && i.op1_register() == out
+                    })
+                    && w[1..].iter().any(|i| i.mnemonic() == Mnemonic::Movsb)
             });
-            if calls == 1 && copies {
+            if copies_out {
                 news.push(t);
             }
         }
@@ -694,8 +778,13 @@ mod tests {
         let s = slider(&image).unwrap();
         let b = image.base();
         assert_eq!(
-            (s.state_new - b, s.update - b, s.new - b, s.child - b),
-            (0x827f3f0, 0x96ecba0, 0x96f5a75, 0x8ceeb55)
+            (
+                s.state_new - b,
+                s.update.map(|u| u - b),
+                s.new - b,
+                s.child - b
+            ),
+            (0x827f3f0, Some(0x96ecba0), 0x96f5a75, 0x8ceeb55)
         );
         assert_eq!((s.value, s.min, s.max, s.step), (4, 0x18, 0x1c, 0x20));
         assert_eq!(s.size, 0x2b0);

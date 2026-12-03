@@ -7,7 +7,7 @@
 //! key listener is an `Rc<dyn Fn>` over the entity alone, so a host that
 //! finds the handle among an element's children has the entity.
 //!
-//! - The listener is a function that calls one of the two that name
+//! - The listener is a function that calls one of those that name
 //!   `channel_sidebar_width` (it saves the new width), and the `call` of a
 //!   vtable whose closure is an `Entity`, `0x20` bytes. It reads the entity
 //!   first, `call read; movss xmm, [rax + width]`: `read(entity, app)`.
@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
-use crate::image::{Image, one_of};
+use crate::image::{Image, Machine, one_of};
 
 const KEY: &[u8] = b"channel_sidebar_width";
 /// An `Entity`'s size, the listener's closure.
@@ -68,7 +68,9 @@ fn functions(image: &Image<'_>, sites: Vec<(u64, u64)>) -> Vec<u64> {
     out
 }
 
-/// The functions that pass `KEY` as a `&&str`.
+/// The functions that pass `KEY` as a `&&str`, or copy the `&str` out of
+/// read-only data with a `movups xmm, [rip + slice]`, as the function that
+/// saves the width does in build 2498.
 fn key_users(image: &Image<'_>) -> Vec<u64> {
     let texts = image.find(KEY);
     let mut slices = Vec::new();
@@ -81,7 +83,36 @@ fn key_users(image: &Image<'_>) -> Vec<u64> {
             }
         }
     }
-    functions(image, image.leas_into(&slices))
+    let mut sites = image.leas_into(&slices);
+    if image.machine() == Machine::X86_64 {
+        sites.extend(movups_into(image, &slices));
+    }
+    functions(image, sites)
+}
+
+/// Every `movups xmm, [rip + disp]` that loads one of `targets`, as
+/// `(site, target)`.
+fn movups_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for (start, end) in image.text() {
+        let Some(code) = usize::try_from(end - start)
+            .ok()
+            .and_then(|len| image.read(start, len))
+        else {
+            continue;
+        };
+        for at in 0..code.len().saturating_sub(6) {
+            if code[at] == 0x0f && code[at + 1] == 0x10 && code[at + 2] & 0xc7 == 0x05 {
+                let disp =
+                    i32::from_le_bytes([code[at + 3], code[at + 4], code[at + 5], code[at + 6]]);
+                let target = (start + at as u64 + 7).wrapping_add_signed(i64::from(disp));
+                if targets.contains(&target) {
+                    out.push((start + at as u64, target));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The vtables of closures over an `Entity` whose `call` is one of `calls`.

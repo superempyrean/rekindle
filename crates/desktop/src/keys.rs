@@ -13,7 +13,7 @@
 use anyhow::{Result, bail};
 use serde::Serialize;
 
-use crate::image::{Image, one_of};
+use crate::image::Image;
 
 const ANCHOR: &[u8] = b"QUICKSWITCHER_SHOWmod+k";
 /// How far from the anchor the table's literals are looked for.
@@ -66,8 +66,18 @@ fn action_before(image: &Image<'_>, va: u64) -> String {
 }
 
 pub fn resolve(image: &Image<'_>) -> Result<Vec<Shortcut>> {
-    let anchor = one_of("the quick switcher's shortcut", &image.find(ANCHOR))?;
-    let (lo, hi) = (anchor - REACH, anchor + REACH);
+    // build 2498 packs two copies of the anchor, each with its own table (one
+    // a subset of the other). Take every occurrence and union their records,
+    // rather than demanding a single anchor.
+    let anchors = image.find(ANCHOR);
+    if anchors.is_empty() {
+        bail!("the quick switcher's shortcut: nothing found");
+    }
+    let near = |ptr: u64| {
+        anchors
+            .iter()
+            .any(|&a| (a - REACH..a + REACH).contains(&ptr))
+    };
     let mut out = Vec::new();
     for (start, end) in image.data() {
         let Some(bytes) = image.read(start, usize::try_from(end - start)?) else {
@@ -76,7 +86,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Vec<Shortcut>> {
         let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
         for at in (0..bytes.len().saturating_sub(15)).step_by(8) {
             let (ptr, len) = (word(at), word(at + 8));
-            if !(lo..hi).contains(&ptr) || !(3..=24).contains(&len) {
+            if !near(ptr) || !(3..=24).contains(&len) {
                 continue;
             }
             let Some(text) = image

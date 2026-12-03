@@ -12,9 +12,10 @@
 //! function that names `gpui::view::AnyView` (the type's name it passes
 //! for a debug frame):
 //!
-//! - `cmp dword [self + style], 2` then `lea rcx, [self + style]` and a
-//!   `cmovne`: the cached style, an `Option<StyleRefinement>` held inline,
-//!   whose `None` is a 2 in its first word.
+//! - `cmp dword [self + style], 2` and a `cmovne`, with a
+//!   `lea rcx, [self + style]` next to them: the cached style, an
+//!   `Option<StyleRefinement>` held inline, whose `None` is a 2 in its
+//!   first word.
 //! - `mov r32, dword [self + cached]`, tested for zero first: the view's
 //!   own id while it is cached, `Option<EntityId>`.
 //! - `add self, entity` (or `lea r, [self + entity]`) below `cached`: the
@@ -55,17 +56,20 @@ fn decode(image: &Image<'_>, start: u64, end: u64) -> Result<Vec<Instruction>> {
 
 /// The offsets one function gives, if it is `AnyView::request_layout`.
 fn offsets(insns: &[Instruction]) -> Option<Views> {
-    let style = insns.windows(3).find_map(|w| {
-        let cmp = &w[0];
-        let lea = &w[1];
+    // The `lea` comes between the `cmp` and the `cmovne`, or, in build
+    // 2498, before the `cmp`.
+    let style = insns.iter().enumerate().find_map(|(at, cmp)| {
+        let near = |lo: usize, hi: usize| &insns[at.saturating_sub(lo)..(at + hi).min(insns.len())];
         (cmp.code() == Code::Cmp_rm32_imm8
             && cmp.op0_kind() == OpKind::Memory
             && cmp.immediate8() == STYLE_NONE as u8
-            && lea.mnemonic() == Mnemonic::Lea
-            && lea.memory_base() == cmp.memory_base()
-            && lea.memory_displacement64() == cmp.memory_displacement64()
-            && w[2].mnemonic() == Mnemonic::Cmovne)
-            .then(|| cmp.memory_displacement64() as usize)
+            && near(0, 3).iter().any(|i| i.mnemonic() == Mnemonic::Cmovne)
+            && near(3, 4).iter().any(|lea| {
+                lea.mnemonic() == Mnemonic::Lea
+                    && lea.memory_base() == cmp.memory_base()
+                    && lea.memory_displacement64() == cmp.memory_displacement64()
+            }))
+        .then(|| cmp.memory_displacement64() as usize)
     })?;
     // The cached id is read first and tested for zero.
     let cached = insns.windows(2).find_map(|w| {

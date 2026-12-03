@@ -53,17 +53,26 @@ pub struct Gate {
 /// conditional jump. A raw scan, since a patched prologue would misalign a
 /// linear decode from the function's entry.
 fn connection_check(code: &[u8]) -> bool {
-    // `[41] 83 /7 modrm disp8 03 7x`: `cmp dword [reg+disp8], 3` (opcode
-    // 0x83, reg field 7, mod 01, not a SIB) before a `jcc` short.
+    // `[41] 83 /7 modrm disp 03 7x`: `cmp dword [reg+disp], 3` (opcode 0x83,
+    // reg field 7, not a SIB) before a `jcc` short. build 2208 holds the
+    // connection state at a disp8 (`[rcx+0x78]`, mod 01); build 2498 at a
+    // disp32 (`[rcx+0x100]`, mod 10), so both displacement forms count.
     let mut i = 0;
     while i + 5 <= code.len() {
         let op = if code[i] == 0x41 { i + 1 } else { i };
         if code.get(op) == Some(&0x83) {
             let modrm = code[op + 1];
             let (mod_, reg, rm) = (modrm >> 6, (modrm >> 3) & 7, modrm & 7);
-            let imm = op + 3; // opcode, modrm, disp8
+            // imm follows the displacement: 1 byte at mod 01, 4 at mod 10.
+            let imm = match mod_ {
+                1 => op + 3,
+                2 => op + 6,
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
             if reg == 7
-                && mod_ == 1
                 && rm != 4
                 && code.get(imm) == Some(&0x03)
                 && code
@@ -127,6 +136,9 @@ mod tests {
         // The same body after the entry is patched to `xor eax,eax; ret`.
         let patched = [0x31, 0xc0, 0xc3, 0x28, 0x83, 0x79, 0x78, 0x03, 0x75, 0x0c];
         assert!(connection_check(&patched));
+        // build 2498: `cmp dword [rcx+0x100],3; jne +0xc` at a disp32.
+        let wide = [0x83, 0xb9, 0x00, 0x01, 0x00, 0x00, 0x03, 0x75, 0x0c];
+        assert!(connection_check(&wide));
         // A `cmp dword [rcx+0x78], 4` is not the connection check.
         let other = [0x83, 0x79, 0x78, 0x04, 0x75, 0x0c];
         assert!(!connection_check(&other));

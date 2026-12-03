@@ -129,13 +129,13 @@ fn calls(f: &[Instruction]) -> impl Iterator<Item = (u64, u64)> + '_ {
         .map(|i| (i.ip(), i.near_branch_target()))
 }
 
-/// The downgrade's shape: `mov rax, [rcx + 0x28]; lea rdx, [rcx + 0x20];
-/// mov rcx, rax; jmp`. A leaf too.
+/// The downgrade's shape: `mov rax, [rcx + disp8]; lea rdx, [rcx + 0x20];
+/// mov rcx, rax; jmp`. A leaf too. The entity handle sits at view offset
+/// `0x28` on build 2208 and `0x30` on build 2498, so the first load's
+/// displacement is read loosely; the weak-source `lea` stays at `0x20`.
 pub fn is_downgrade(image: &Image<'_>, va: u64) -> bool {
     image.read(va, 12).is_some_and(|b| {
-        b == [
-            0x48, 0x8b, 0x41, 0x28, 0x48, 0x8d, 0x51, 0x20, 0x48, 0x89, 0xc1, 0xe9,
-        ]
+        b[..3] == [0x48, 0x8b, 0x41] && b[4..] == [0x48, 0x8d, 0x51, 0x20, 0x48, 0x89, 0xc1, 0xe9]
     })
 }
 

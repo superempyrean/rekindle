@@ -2,13 +2,14 @@
 //!
 //! The client draws a presence dot with a fixed colour per status, not a
 //! palette token: online, idle, do not disturb, offline and streaming, five
-//! `0xRRGGBBAA` words in a row in read-only data, followed by a zero word.
+//! `0xRRGGBBAA` words in a row in read-only data. The word after them is
+//! not opaque: zero in build 2208, the start of other data in build 2498.
 //! The renders that cut the dot out of the avatar, which panic with
 //! `blob_mask.rs` as their location, index that table by the status.
 //!
 //! [`status_colours`] finds it: an address those functions form (a `lea`,
 //! or an `adrp` and an `add`) in read-only data that holds five opaque words
-//! and then a zero word. A host writes other colours into it.
+//! and then one that isn't. A host writes other colours into it.
 
 use anyhow::{Context, Result};
 
@@ -49,7 +50,7 @@ fn locations(image: &Image<'_>) -> Vec<u64> {
     out
 }
 
-/// Five opaque `0xRRGGBBAA` words and a zero word at `va`.
+/// Five opaque `0xRRGGBBAA` words at `va`, and a sixth that isn't.
 fn table_at(image: &Image<'_>, va: u64) -> Option<[u32; STATUSES]> {
     let mut words = [0u32; STATUSES];
     for (i, w) in words.iter_mut().enumerate() {
@@ -58,7 +59,7 @@ fn table_at(image: &Image<'_>, va: u64) -> Option<[u32; STATUSES]> {
             return None;
         }
     }
-    (image.dword(va + 4 * STATUSES as u64)? == 0).then_some(words)
+    (image.dword(va + 4 * STATUSES as u64)? & 0xff != 0xff).then_some(words)
 }
 
 /// The status colours' table and what it holds.

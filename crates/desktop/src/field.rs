@@ -19,10 +19,12 @@
 //! - `AnyEntity`'s drop is the function that loads `Detected over-release
 //!   of a entity.` and takes one off the count with `lock xadd`.
 //! - `FieldState::text(out, field, app)` loads `RichTextState`'s type
-//!   name, keeps `out` in `rsi`, reads its entity with
-//!   `lea rcx, [r8 + entities]`, where `entities` is the `App`'s
-//!   `EntityMap`, and writes a 24-byte `SharedString` into `out`. Its
-//!   first call is the map's lookup, `(map, index, generation) -> data`.
+//!   name, keeps `out` in `rsi`, reads the field's `Entity<RichTextState>`
+//!   with `mov r32, [rdx + rich]; mov r8d, [rdx + rich + 4]` and its
+//!   entity with `lea rcx, [r8 + entities]`, where `entities` is the
+//!   `App`'s `EntityMap`, and writes a 24-byte `SharedString` into `out`.
+//!   Its first call is the map's lookup, `(map, index, generation) ->
+//!   data`.
 //! - `TextInput`'s conversion to an `AnyElement` loads its type name and
 //!   copies the element, `mov r8d, size`. `TextInput::new(out, entity)`
 //!   opens with `add rcx, at; call Entity::clone`, and the last of its
@@ -67,17 +69,25 @@ pub struct Field {
     pub entities_at: u32,
     /// `FieldState::text(out: *mut SharedString, field, app) -> out`.
     pub text: u64,
+    /// `FieldState`'s `Entity<RichTextState>`: 0 in build 2208, 0xb0 in
+    /// build 2498.
+    pub rich_at: u32,
     /// `TextInput::new(out, &Entity<FieldState>) -> out`.
     pub input_new: u64,
     /// `AnyElement::new::<TextInput>`: `(out, &mut TextInput) -> out`.
     pub input_into_any: u64,
     /// The size of a `TextInput`.
     pub input_size: usize,
-    /// `FieldState::set_value(field, text, len, window, cx: &mut
-    /// Context<FieldState>)`, which doesn't read `window`.
+    /// `FieldState::set_value(field, text: *mut SharedString, window, cx:
+    /// &mut Context<FieldState>)`, which takes the text and doesn't read
+    /// `window`.
     pub set_value: u64,
     /// `FieldState`'s two placeholders, each an `Option<SharedString>`.
-    pub placeholders: [u32; 2],
+    /// `None` in build 2498, whose `FieldState::new` clears no
+    /// `Option<SharedString>` but the pending value: its two 64-byte
+    /// options at 0 and 0x58 have a zero niche, and hold no `SharedString`
+    /// rekindle could write.
+    pub placeholders: Option<[u32; 2]>,
     /// `Window::focus(window, &FocusHandle, cx)`, which reads only the
     /// handle's id.
     pub window_focus: u64,
@@ -216,8 +226,9 @@ fn entity_drop(image: &Image<'_>) -> Result<u64> {
     one_of("AnyEntity's drop", &found)
 }
 
-/// `FieldState::text`, the entity map's lookup and the `App`'s map.
-fn text(image: &Image<'_>) -> Result<(u64, u64, u32)> {
+/// `FieldState::text`, the entity map's lookup, the `App`'s map and the
+/// field's `Entity<RichTextState>`.
+fn text(image: &Image<'_>) -> Result<(u64, u64, u32, u32)> {
     let names: Vec<u64> = image.find(RICH_TEXT_STATE);
     let mut found = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -246,11 +257,27 @@ fn text(image: &Image<'_>) -> Result<(u64, u64, u32)> {
                 .then(|| u32::try_from(i.memory_displacement64()).ok())
                 .flatten()
         });
-        let reads_entity = head.iter().any(|i| {
-            i.op1_kind() == OpKind::Memory
-                && i.memory_base() == Register::RDX
-                && i.memory_displacement64() == 0
-        });
+        // The entity's index and generation, `[rdx + rich]` and the dword
+        // after it.
+        let reads = |d: u64| {
+            head.iter().any(|i| {
+                i.mnemonic() == Mnemonic::Mov
+                    && i.op1_kind() == OpKind::Memory
+                    && i.memory_base() == Register::RDX
+                    && i.memory_index() == Register::None
+                    && i.memory_size() == MemorySize::UInt32
+                    && i.memory_displacement64() == d
+            })
+        };
+        let mut rich: Vec<u32> = head
+            .iter()
+            .filter(|i| i.op1_kind() == OpKind::Memory && i.memory_base() == Register::RDX)
+            .map(|i| i.memory_displacement64())
+            .filter(|&d| reads(d) && reads(d + 4))
+            .filter_map(|d| u32::try_from(d).ok())
+            .collect();
+        rich.sort_unstable();
+        rich.dedup();
         let returns_out = insns.windows(2).any(|w| {
             w[0].mnemonic() == Mnemonic::Mov
                 && w[0].op0_register() == Register::RAX
@@ -268,10 +295,10 @@ fn text(image: &Image<'_>) -> Result<(u64, u64, u32)> {
             })
         };
         let returns_out = returns_out && stores(0x10) && !stores(0x18);
-        if let (true, Some(entities), true, true) = (keeps_out, entities, reads_entity, returns_out)
+        if let (true, Some(entities), [rich], true) = (keeps_out, entities, &rich[..], returns_out)
             && let Some(&get) = direct_calls(&insns).first()
         {
-            found.push((start, get, entities));
+            found.push((start, get, entities, *rich));
         }
     }
     one_of("FieldState::text", &found)
@@ -353,13 +380,12 @@ fn input_new(image: &Image<'_>, clone: u64, size: usize) -> Result<u64> {
 }
 
 /// `FieldState::set_value` and the pending value it clears: of the callers
-/// of `text`, the one that first makes a `SharedString` of its argument
-/// with a function `text` calls too, then calls `text`, sets one
+/// of `text`, the one that calls `text` first, sets one
 /// `Option<SharedString>` to `None` (`mov byte [r + d], 0xff`) and leases
-/// the `RichTextState` by its name's length.
+/// the `RichTextState` by its name's length. It takes a `SharedString`.
+/// Build 2208 also has a copy that takes a `&str` and makes the
+/// `SharedString` first; build 2498 has none.
 fn set_value(image: &Image<'_>, text: u64) -> Result<(u64, u32)> {
-    let (_, text_insns) = function_code(image, text).context("FieldState::text unreadable")?;
-    let text_calls = direct_calls(&text_insns);
     let name_len = RICH_TEXT_STATE.len() as u64;
     let mut found = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -374,7 +400,7 @@ fn set_value(image: &Image<'_>, text: u64) -> Result<(u64, u32)> {
             continue;
         };
         let calls = direct_calls(&insns);
-        if calls.len() < 4 || calls[1] != text || !text_calls.contains(&calls[0]) {
+        if calls.len() < 4 || calls[0] != text {
             continue;
         }
         let cleared: Vec<u32> = insns
@@ -430,9 +456,6 @@ fn cleared_slots(image: &Image<'_>, inner: u64) -> Result<Vec<u32>> {
         .collect();
     slots.sort_unstable();
     slots.dedup();
-    if slots.len() != 3 {
-        bail!("FieldState::new clears {} slots: {slots:#x?}", slots.len());
-    }
     Ok(slots)
 }
 
@@ -651,14 +674,16 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
         bail!("the two cx.new copies call different clones");
     }
     let entity_drop = entity_drop(image)?;
-    let (text, entity_get, entities_at) = text(image)?;
+    let (text, entity_get, entities_at, rich_at) = text(image)?;
     let (input_into_any, input_size) = input_into_any(image)?;
     let input_new = input_new(image, clone, input_size)?;
     let (set_value, pending) = set_value(image, text)?;
     let slots = cleared_slots(image, inner)?;
     let placeholders: Vec<u32> = slots.iter().copied().filter(|&s| s != pending).collect();
-    let [first, second] = placeholders[..] else {
-        bail!("FieldState::new clears {slots:#x?}, and set_value {pending:#x}");
+    let placeholders = match placeholders[..] {
+        [first, second] => Some([first, second]),
+        [] => None,
+        _ => bail!("FieldState::new clears {slots:#x?}, and set_value {pending:#x}"),
     };
     let (window_focus, focus_at) = window_focus(image)?;
     let (state_focus, state_check) = state_focus(image, focus_at)?;
@@ -669,11 +694,12 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
         entity_get,
         entities_at,
         text,
+        rich_at,
         input_new,
         input_into_any,
         input_size,
         set_value,
-        placeholders: [first, second],
+        placeholders,
         window_focus,
         focus_at,
         state_focus,
@@ -703,11 +729,12 @@ mod tests {
         assert_eq!(rva(f.entity_get), 0x876ffb0);
         assert_eq!(f.entities_at, 0x28);
         assert_eq!(rva(f.text), 0x9007610);
+        assert_eq!(f.rich_at, 0);
         assert_eq!(rva(f.input_new), 0x88c1850);
         assert_eq!(rva(f.input_into_any), 0x88febd0);
         assert_eq!(f.input_size, 0x2d8);
-        assert_eq!(rva(f.set_value), 0x8faa340);
-        assert_eq!(f.placeholders, [0x30, 0x60]);
+        assert_eq!(rva(f.set_value), 0x8fa9ee0);
+        assert_eq!(f.placeholders, Some([0x30, 0x60]));
         assert_eq!(rva(f.window_focus), 0x8b2ce30);
         assert_eq!(f.focus_at, 0x3888);
         assert_eq!(f.state_focus, 0x208);
