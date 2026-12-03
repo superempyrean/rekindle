@@ -19,6 +19,15 @@
 //! Pending is the tag `u64::MAX - 1` in the first word, and an error
 //! `u64::MAX`.
 //!
+//! A build whose `poll` returns the response unbuffered (build 2498) stores
+//! its body boxed, `{data, vtable}`, the vtable loaded with `lea` just
+//! before the store. A second future reads that body into a `Vec<u8>`: its
+//! `poll` starts by copying the whole response off the start of the future
+//! (`mov ecx, size; mov rsi, rdx; rep movsb`), and its result has the
+//! `0x80`-byte layout above. Its state is the byte its `poll` dispatches
+//! on, and 0 is unresumed, with the response still at the future's start.
+//! The body box's data pointer, the same in both, ties the two futures.
+//!
 //! The box's allocation goes through the client's `__rust_alloc(size,
 //! align)`, and `__rust_dealloc(ptr, size, align)` hands the same allocator
 //! static to its implementation, then counts the freed bytes down with
@@ -96,6 +105,17 @@ pub struct ResponseLayout {
     pub status: usize,
 }
 
+/// The future that reads an unbuffered response's body into a `Vec<u8>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ReadFuture {
+    /// Its `poll`, called directly.
+    pub poll: u64,
+    /// The byte `poll` dispatches on; 0 holds the response at the start.
+    pub state: usize,
+    /// The body box's data pointer in the response.
+    pub body_box: usize,
+}
+
 /// The REST transport.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Transport {
@@ -105,7 +125,11 @@ pub struct Transport {
     /// `SendFuture::poll`, and every vtable slot that holds it.
     pub poll: u64,
     pub poll_slots: Vec<u64>,
+    /// The layout of the result with the body in a `Vec`: `poll`'s, or the
+    /// read future's when there is one.
     pub response: ResponseLayout,
+    /// The future that buffers the body, when `poll` doesn't.
+    pub read: Option<ReadFuture>,
     /// `__rust_alloc(size, align)` and `__rust_dealloc(ptr, size, align)`.
     pub alloc: u64,
     pub dealloc: u64,
@@ -398,9 +422,9 @@ fn future_vtable(image: &Image<'_>, send: &[Instruction]) -> Result<(u64, u64)> 
     one_of("the future send boxes", &found)
 }
 
-/// The response's layout, from the size `poll` copies into its result.
-fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
-    let result = insns
+/// The register a `poll(out, future, cx)` keeps `out` in.
+fn result_register(insns: &[Instruction]) -> Option<Register> {
+    insns
         .iter()
         .take(24)
         .find(|i| {
@@ -411,7 +435,21 @@ fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
                 && i.op0_kind() == OpKind::Register
         })
         .map(Instruction::op0_register)
-        .context("poll keeps no copy of its result pointer")?;
+}
+
+/// Whether `insns` store `PENDING` to `[result]`.
+fn stores_pending(insns: &[Instruction], result: Register) -> bool {
+    insns.iter().any(|i| {
+        i.op0_kind() == OpKind::Memory
+            && i.memory_base() == result
+            && i.memory_displacement64() == 0
+            && imm(i, 1) == Some(PENDING)
+    })
+}
+
+/// The response's layout, from the size `poll` copies into its result.
+fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
+    let result = result_register(insns).context("poll keeps no copy of its result pointer")?;
     let copies: Vec<u64> = insns
         .windows(4)
         .filter_map(|w| {
@@ -432,12 +470,7 @@ fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
             (into && rep).then_some(size)
         })
         .collect();
-    let pending = insns.iter().any(|i| {
-        i.op0_kind() == OpKind::Memory
-            && i.memory_base() == result
-            && i.memory_displacement64() == 0
-            && imm(i, 1) == Some(PENDING)
-    });
+    let pending = stores_pending(insns, result);
     match copies.as_slice() {
         [size, ..]
             if *size == BUFFERED_RESULT as u64 && copies.iter().all(|s| s == size) && pending =>
@@ -454,8 +487,115 @@ fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
     }
 }
 
-/// `__rust_alloc`: the call in the box helper preceded by `mov edx, 8`,
-/// whose first call is followed by `test al, al`.
+/// `(size, body box)` of a response `poll` returns unbuffered: the body's
+/// `{data, vtable}` is stored with the vtable just loaded by `lea`, and the
+/// size is the end of the stores into the result around it, rounded up to
+/// 8.
+fn unbuffered_response(image: &Image<'_>, insns: &[Instruction]) -> Result<(usize, usize)> {
+    let result = result_register(insns).context("poll keeps no copy of its result pointer")?;
+    let mut found = BTreeSet::new();
+    for (k, lea) in insns.iter().enumerate() {
+        if lea.mnemonic() != Mnemonic::Lea || lea.memory_base() != Register::RIP {
+            continue;
+        }
+        let vtable = lea.ip_rel_memory_address();
+        let words: Option<Vec<u64>> = (0..4).map(|n| image.qword(vtable + 8 * n)).collect();
+        let Some([drop, size, align, method]) = words.as_deref().map(|w| [w[0], w[1], w[2], w[3]])
+        else {
+            continue;
+        };
+        if !(is_start(image, drop)
+            && is_start(image, method)
+            && (1..=0x1000).contains(&size)
+            && [1, 2, 4, 8, 16].contains(&align))
+        {
+            continue;
+        }
+        let Some(store) = insns[k + 1..].iter().take(3).find(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Memory
+                && i.memory_base() == result
+                && i.op1_kind() == OpKind::Register
+                && i.op1_register() == lea.op0_register()
+        }) else {
+            continue;
+        };
+        let Some(at) = disp(store).filter(|&d| d >= 8) else {
+            continue;
+        };
+        let end = insns[k.saturating_sub(48)..(k + 16).min(insns.len())]
+            .iter()
+            .filter(|i| i.op0_kind() == OpKind::Memory && i.memory_base() == result)
+            .filter_map(|i| Some(disp(i)? + i.memory_size().size()))
+            .max()
+            .unwrap_or(0);
+        found.insert((end.next_multiple_of(8), at - 8));
+    }
+    let found: Vec<(usize, usize)> = found.into_iter().collect();
+    one_of("the response's boxed body", &found)
+}
+
+/// The future that reads a `size`-byte response's body: the one `poll`
+/// that copies `size` bytes off its future's start and returns the
+/// buffered layout.
+fn read_future(image: &Image<'_>, size: usize, body_box: usize) -> Result<ReadFuture> {
+    let n = u32::try_from(size)?.to_le_bytes();
+    let mut first = vec![0xb9];
+    first.extend_from_slice(&n);
+    first.extend_from_slice(&[0x48, 0x89, 0xd6, 0xf3, 0xa4]);
+    let mut second = vec![0x48, 0x89, 0xd6, 0xb9];
+    second.extend_from_slice(&n);
+    second.extend_from_slice(&[0xf3, 0xa4]);
+    let mut starts: Vec<u64> = image
+        .find(&first)
+        .into_iter()
+        .chain(image.find(&second))
+        .filter(|&at| image.is_code(at))
+        .filter_map(|at| image.function(at).map(|f| f.0))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut found = Vec::new();
+    for start in starts {
+        let Ok((_, _, insns)) = function_code(image, "a response reader", start) else {
+            continue;
+        };
+        let Some(result) = result_register(&insns) else {
+            continue;
+        };
+        let state = insns.iter().take(24).find_map(|i| {
+            (i.mnemonic() == Mnemonic::Movzx
+                && i.op1_kind() == OpKind::Memory
+                && i.memory_base() == Register::RDX
+                && i.memory_size().size() == 1)
+                .then(|| disp(i))
+                .flatten()
+        });
+        let status = insns.iter().any(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Memory
+                && i.memory_base() == result
+                && disp(i) == Some(HEADER_MAP + STRING)
+                && i.memory_size().size() == 2
+        });
+        if let Some(state) = state
+            && state >= size
+            && status
+            && stores_pending(&insns, result)
+        {
+            found.push(ReadFuture {
+                poll: start,
+                state,
+                body_box,
+            });
+        }
+    }
+    one_of("the future that reads the response's body", &found)
+}
+
+/// `__rust_alloc`: the call in the box helper preceded by `mov edx, 8` or
+/// by a register moved into `rdx`, whose first call is followed by `test
+/// al, al`.
 fn allocator(image: &Image<'_>, boxer: u64) -> Result<u64> {
     let (_, _, insns) = function_code(image, "the future's box", boxer)?;
     let mut frontier: Vec<u64> = direct_calls(&insns).map(|(_, t)| t).collect();
@@ -470,9 +610,15 @@ fn allocator(image: &Image<'_>, boxer: u64) -> Result<u64> {
                 continue;
             }
             for (k, t) in direct_calls(&code) {
-                let aligned = code[k.saturating_sub(3)..k]
-                    .iter()
-                    .any(|i| i.op0_register() == Register::EDX && imm(i, 1) == Some(8));
+                // Build 2208 passes the alignment as `mov edx, 8`; build
+                // 2498's helper takes it from its caller and moves it into
+                // `rdx` from a register.
+                let aligned = code[k.saturating_sub(3)..k].iter().any(|i| {
+                    (i.op0_register() == Register::EDX && imm(i, 1) == Some(8))
+                        || (i.mnemonic() == Mnemonic::Mov
+                            && i.op0_register() == Register::RDX
+                            && i.op1_kind() == OpKind::Register)
+                });
                 if aligned && checks_allocator(image, t) {
                     found.insert(t);
                 }
@@ -624,7 +770,19 @@ pub fn transport(image: &Image<'_>) -> Result<Transport> {
         .qword(vtable + 24)
         .context("the future's vtable is unmapped")?;
     let (_, _, poll_insns) = function_code(image, "poll", poll)?;
-    let response = response_layout(&poll_insns)?;
+    let buffered = ResponseLayout {
+        body: HEADER_MAP,
+        status: HEADER_MAP + STRING,
+    };
+    let (response, read) = match response_layout(&poll_insns) {
+        Ok(r) => (r, None),
+        Err(e) => {
+            let read = unbuffered_response(image, &poll_insns)
+                .and_then(|(size, body_box)| read_future(image, size, body_box))
+                .map_err(|u| e.context(format!("{u:#}")))?;
+            (buffered, Some(read))
+        }
+    };
     let slots: Vec<u64> = pointers_into(image, &[poll])
         .into_iter()
         .map(|(s, _)| s)
@@ -644,6 +802,7 @@ pub fn transport(image: &Image<'_>) -> Result<Transport> {
         poll,
         poll_slots,
         response,
+        read,
         alloc,
         dealloc,
         static_bytes,
@@ -1037,6 +1196,7 @@ mod tests {
                 status: 0x78
             }
         );
+        assert_eq!(t.read, None);
         assert_eq!((rva(t.alloc), rva(t.dealloc)), (0x456d100, 0x456d150));
         assert_eq!(rva(t.static_bytes), 0x16cbd6d0);
         assert_eq!(
