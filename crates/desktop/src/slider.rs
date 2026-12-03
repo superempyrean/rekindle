@@ -13,6 +13,11 @@
 //! [`thumb_colour`] finds it: the loads of `white`'s word in the function
 //! that calls the helpers loading `gpui-base`'s `slider.rs` panic
 //! locations. The render reaches it from two branches, each with a copy.
+//!
+//! Build 2498 draws its sliders with mana-html's hosted slider instead.
+//! Its render loads `mana-html/src/hosted/slider.rs` panic locations and
+//! calls a function that calls the thumb's render, which loads `white`
+//! the same way, once.
 
 use anyhow::{Context, Result};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -20,22 +25,21 @@ use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
 use crate::image::{Image, one_of};
 
 const FILE: &[u8] = b"slider.rs";
-const DIR: &[u8] = b"gpui-base";
 
-/// The panic locations whose file is `gpui-base/src/slider.rs`, with
-/// either separator.
-fn locations(image: &Image<'_>) -> Vec<u64> {
+/// The panic locations whose file is `slider.rs` under the directories
+/// `path`, such as `gpui-base/src/`, with either separator.
+fn locations(image: &Image<'_>, path: &[&[u8]]) -> Vec<u64> {
+    let before: usize = path.iter().map(|p| p.len() + 1).sum();
     let ends: Vec<u64> = image
         .find(FILE)
         .into_iter()
         .filter(|&at| {
-            // `gpui-base` `/` `src` `\` `slider.rs`
-            let before = DIR.len() as u64 + 5;
-            image.read(at - before, before as usize).is_some_and(|b| {
-                b.starts_with(DIR)
-                    && matches!(b[DIR.len()], b'/' | b'\\')
-                    && &b[DIR.len() + 1..DIR.len() + 4] == b"src"
-                    && matches!(b[DIR.len() + 4], b'/' | b'\\')
+            image.read(at - before as u64, before).is_some_and(|mut b| {
+                path.iter().all(|dir| {
+                    let ok = b.starts_with(dir) && matches!(b[dir.len()], b'/' | b'\\');
+                    b = &b[dir.len() + 1..];
+                    ok
+                })
             })
         })
         .map(|at| at + FILE.len() as u64)
@@ -59,14 +63,10 @@ fn locations(image: &Image<'_>) -> Vec<u64> {
 /// The thumb's loads of `white`, whose word is at `white` bytes into a
 /// theme's colours: each one's address and bytes.
 pub fn thumb_colour(image: &Image<'_>, white: u32) -> Result<Vec<(u64, Vec<u8>)>> {
-    let locs = locations(image);
-    let mut helpers: Vec<u64> = image
-        .leas_into(&locs)
+    let helpers: Vec<u64> = functions_using(image, &locations(image, &[b"gpui-base", b"src"]))
         .into_iter()
-        .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
+        .map(|f| f.0)
         .collect();
-    helpers.sort_unstable();
-    helpers.dedup();
     let mut renders: Vec<(u64, u64)> = image
         .calls_into(&helpers)
         .into_iter()
@@ -74,8 +74,50 @@ pub fn thumb_colour(image: &Image<'_>, white: u32) -> Result<Vec<(u64, Vec<u8>)>
         .collect();
     renders.sort_unstable();
     renders.dedup();
+    if renders.is_empty() {
+        let hosted = locations(image, &[b"mana-html", b"src", b"hosted"]);
+        renders = callees(image, &callees(image, &functions_using(image, &hosted))?)?;
+    }
+    loads_in(image, &renders, white)
+}
+
+/// The functions whose code takes the address of one of `locations`.
+fn functions_using(image: &Image<'_>, locations: &[u64]) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = image
+        .leas_into(locations)
+        .into_iter()
+        .filter_map(|(lea, _)| image.function(lea))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The functions `functions` call directly.
+fn callees(image: &Image<'_>, functions: &[(u64, u64)]) -> Result<Vec<(u64, u64)>> {
+    let mut out = Vec::new();
+    for &(start, end) in functions {
+        let code = image
+            .read(start, usize::try_from(end - start)?)
+            .context("a caller's code")?;
+        for insn in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
+            if insn.mnemonic() == Mnemonic::Call
+                && insn.op0_kind() == OpKind::NearBranch64
+                && let Some(f) = image.function(insn.near_branch64())
+            {
+                out.push(f);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The loads of `white` in `renders`, all in one function.
+fn loads_in(image: &Image<'_>, renders: &[(u64, u64)], white: u32) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut found = Vec::new();
-    for (start, end) in renders {
+    for &(start, end) in renders {
         let Some(code) = image.read(start, usize::try_from(end - start)?) else {
             continue;
         };
@@ -86,6 +128,12 @@ pub fn thumb_colour(image: &Image<'_>, white: u32) -> Result<Vec<(u64, Vec<u8>)>
                 && insn.op1_kind() == OpKind::Memory
                 && !insn.is_ip_rel_memory_operand()
                 && insn.memory_index() == iced_x86::Register::None
+                // Not a stack slot, which a frame this large can have at
+                // the same offset.
+                && !matches!(
+                    insn.memory_base(),
+                    iced_x86::Register::RSP | iced_x86::Register::RBP
+                )
                 && insn.memory_displacement64() == u64::from(white)
             {
                 let at = insn.ip();
@@ -169,6 +217,20 @@ mod tests {
         let loads = thumb_colour(&image, 0xbb0).unwrap();
         let at: Vec<u64> = loads.iter().map(|(a, _)| a - image.base()).collect();
         assert_eq!(at, [0x8cc2267, 0x8cc2353]);
+        assert!(loads.iter().all(|(_, b)| fixed_load(b, 0).is_some()));
+    }
+
+    #[test]
+    fn finds_the_hosted_thumb_load_on_build_2498() {
+        let Ok(path) = std::env::var("REKINDLE_DESKTOP_EXE_2498") else {
+            eprintln!("REKINDLE_DESKTOP_EXE_2498 not set; skipped");
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes).unwrap();
+        let loads = thumb_colour(&image, 0xbb0).unwrap();
+        let at: Vec<u64> = loads.iter().map(|(a, _)| a - image.base()).collect();
+        assert_eq!(at, [0x940063a]);
         assert!(loads.iter().all(|(_, b)| fixed_load(b, 0).is_some()));
     }
 }
