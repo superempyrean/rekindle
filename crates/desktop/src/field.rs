@@ -275,7 +275,7 @@ fn text(image: &Image<'_>) -> Result<(u64, u64, u32, u32)> {
         let mut rich: Vec<u32> = head
             .iter()
             .filter(|i| i.op1_kind() == OpKind::Memory && i.memory_base() == Register::RDX)
-            .map(|i| i.memory_displacement64())
+            .map(Instruction::memory_displacement64)
             .filter(|&d| reads(d) && reads(d + 4))
             .filter_map(|d| u32::try_from(d).ok())
             .collect();

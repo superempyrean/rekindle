@@ -694,6 +694,24 @@ fn most<K: Copy + Ord + std::fmt::Debug>(what: &str, counts: &BTreeMap<K, usize>
     }
 }
 
+/// The `Modal::new` of `news`, the builders' calls to each copy. A
+/// `SharedString` constructor is the one most builders call. The copies for
+/// a `&str` are the same function, so any of them will do.
+fn pick_new(news: &BTreeMap<(ModalTitle, u64), usize>) -> Result<(ModalTitle, u64)> {
+    let shared: BTreeMap<u64, usize> = news
+        .iter()
+        .filter(|((t, _), _)| *t == ModalTitle::Shared)
+        .map(|((_, f), n)| (*f, *n))
+        .collect();
+    if !shared.is_empty() {
+        return Ok((ModalTitle::Shared, most("Modal::new", &shared)?));
+    }
+    news.iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(&k, _)| k)
+        .context("no Modal::new among the modal's builders")
+}
+
 /// Find `mana`'s modal in `image`.
 ///
 /// `into_any_element` loads the modal's type name, as the heading's does.
@@ -764,22 +782,7 @@ pub fn modal(image: &Image<'_>) -> Result<Modal> {
             }
         }
     }
-    // A `SharedString` constructor is the one most builders call. The
-    // copies for a `&str` are the same function, so any of them will do.
-    let shared: BTreeMap<u64, usize> = news
-        .iter()
-        .filter(|((t, _), _)| *t == ModalTitle::Shared)
-        .map(|((_, f), n)| (*f, *n))
-        .collect();
-    let (title, new) = if shared.is_empty() {
-        let (&(title, new), _) = news
-            .iter()
-            .max_by_key(|(_, n)| **n)
-            .with_context(|| "no Modal::new among the modal's builders")?;
-        (title, new)
-    } else {
-        (ModalTitle::Shared, most("Modal::new", &shared)?)
-    };
+    let (title, new) = pick_new(&news)?;
     // The builders that store an `Rc` store `on_close`; of the others, the
     // ones that push an element into the modal call one function to push,
     // into `body` for most of them and into `footer` for the next most.

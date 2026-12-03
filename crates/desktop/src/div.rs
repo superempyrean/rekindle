@@ -126,6 +126,10 @@ fn stores_into(instructions: &[Instruction], register: Register) -> Vec<usize> {
 }
 
 /// Resolve `div()` and validate its stores.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the checks of one constructor, in order"
+)]
 pub fn resolve(image: &Image<'_>) -> Result<Div> {
     let hits = image.find(PROLOGUE);
     let hits = hits
