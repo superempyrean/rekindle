@@ -1034,7 +1034,9 @@ mod tests {
         let home = Home::new(&home_dir).with_trust(TrustContext::with_keys(vec![project.public()]));
         let midnight = include_str!("../../../plugins/themes/midnight.theme.json");
         let ship = |version: &str| {
-            let bytes = midnight.replacen("\"1.0.0\"", &format!("\"{version}\""), 1);
+            let mut theme: serde_json::Value = serde_json::from_str(midnight).unwrap();
+            theme["version"] = version.into();
+            let bytes = serde_json::to_string_pretty(&theme).unwrap();
             let path = dir.join("dev.rekindle.midnight-file.theme.json");
             std::fs::write(&path, &bytes).unwrap();
             project
