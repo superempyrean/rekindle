@@ -1,3 +1,4 @@
+use rekindle_plugin_host::MockBackend;
 use rekindle_plugin_host::settings::SettingValue;
 use rekindle_plugin_host::testing::Harness;
 
@@ -49,4 +50,14 @@ fn unloading_shows_the_lists() {
     h.keybind("toggle");
     h.stop().unwrap();
     assert!(!hidden(&h, "guild-list") && !hidden(&h, "channel-list"));
+}
+
+#[test]
+fn without_a_channel_header_only_the_server_list_collapses() {
+    let mut b = MockBackend::new();
+    b.set_slot_available("channel.toolbar", false);
+    let mut h = Harness::builder(PLUGIN).backend(b).start().unwrap();
+    h.click_slot("collapse", h.current_channel());
+    assert!(hidden(&h, "guild-list"));
+    assert!(!hidden(&h, "channel-list"));
 }

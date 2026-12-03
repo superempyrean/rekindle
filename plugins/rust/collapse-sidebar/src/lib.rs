@@ -2,6 +2,11 @@
 //! where the client has no header slot, and a keybind (Ctrl+Alt+B) that
 //! hide the server and channel lists. The settings choose which of the two
 //! collapse. Collapsed or not is kept across restarts.
+//!
+//! On a client with no channel header (the phones), the chat is a screen of
+//! its own rather than beside the lists, and the home screen holds nothing
+//! but them. There only the server list collapses, which leaves the channel
+//! list the width of the screen.
 
 use rekindle_sdk::prelude::*;
 use rekindle_sdk::slots::UiError;
@@ -16,13 +21,17 @@ struct Collapse {
     collapsed: Persisted<bool>,
     /// The slot the button is in, once it is placed.
     slot: Option<&'static str>,
+    /// Whether the chat sits beside the lists: the client has a channel
+    /// header. Only then does the channel list collapse.
+    beside_chat: bool,
 }
 
 impl Collapse {
     fn apply(&self) {
         let collapsed = *self.collapsed.get();
         for (surface, key) in LISTS {
-            if collapsed && settings::bool(key) {
+            let can = surface != "channel-list" || self.beside_chat;
+            if collapsed && can && settings::bool(key) {
                 let style = SurfaceStyle {
                     hidden: true,
                     opacity: None,
@@ -77,6 +86,7 @@ impl Plugin for Collapse {
         let s = Collapse {
             collapsed: Persisted::with_default("collapsed", false),
             slot,
+            beside_chat: slot == Some(slots::CHANNEL_TOOLBAR),
         };
         match ui::register_keybind(KEYBIND, "Collapse or show the sidebar", Some("Ctrl+Alt+B")) {
             Ok(()) | Err(UiError::Unavailable) => {}
