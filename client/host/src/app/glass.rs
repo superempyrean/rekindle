@@ -539,8 +539,8 @@ mod imp {
     }
 
     /// The layers decorated, by tag: the layer and its effect view, both
-    /// retained.
-    static FOUND: Mutex<BTreeMap<u32, (usize, usize)>> = Mutex::new(BTreeMap::new());
+    /// retained, and the effect's `UIBlurEffectStyle`.
+    static FOUND: Mutex<BTreeMap<u32, (usize, usize, isize)>> = Mutex::new(BTreeMap::new());
     static WORK: Mutex<Vec<Want>> = Mutex::new(Vec::new());
 
     pub(super) fn api_level() -> i32 {
@@ -649,16 +649,25 @@ mod imp {
             get(o, c"release");
         };
         // A layer the client took out of its window, or whose effect view
-        // it took out, is found again.
-        found.retain(|t, (layer, effect)| {
-            let live = wanted.iter().any(|w| w.tag == *t)
+        // it took out, is found again. A layer still in it takes the
+        // material of its surface's fill now, which the user's theme
+        // changes without a relaunch.
+        found.retain(|t, (layer, effect, shown)| {
+            let want = wanted.iter().find(|w| w.tag == *t);
+            let live = want.is_some()
                 && !unsafe { get(*layer as Id, c"window") }.is_null()
                 && unsafe { get(*effect as Id, c"superview") } == *layer as Id;
             if !live {
                 release(*layer as Id);
                 release(*effect as Id);
+                return false;
             }
-            live
+            let dark = unsafe { dark_under(*layer as Id) }.unwrap_or(dark);
+            let now = style(want.map_or(0.0, |w| w.blur), dark);
+            if now != *shown && unsafe { set_style(*effect as Id, now) } {
+                *shown = now;
+            }
+            true
         });
         if wanted.iter().all(|w| found.contains_key(&w.tag)) || !super::walk_due() {
             return;
@@ -681,10 +690,11 @@ mod imp {
                 && !found.contains_key(&w.tag)
             {
                 let dark = unsafe { dark_under(v) }.unwrap_or(dark);
-                let effect = unsafe { effect_view(v, style(w.blur, dark)) };
+                let style = style(w.blur, dark);
+                let effect = unsafe { effect_view(v, style) };
                 if !effect.is_null() {
                     unsafe { get(v, c"retain") };
-                    found.insert(w.tag, (v as usize, effect as usize));
+                    found.insert(w.tag, (v as usize, effect as usize, style));
                 }
             }
             let subviews = unsafe { get(v, c"subviews") };
@@ -702,23 +712,42 @@ mod imp {
         ));
     }
 
+    /// A `UIBlurEffect` of `style`, autoreleased, or null.
+    unsafe fn blur(style: isize) -> Id {
+        let with_style: unsafe extern "C" fn(Id, Sel, isize) -> Id =
+            unsafe { std::mem::transmute(send()) };
+        unsafe {
+            with_style(
+                objc_getClass(c"UIBlurEffect".as_ptr()),
+                sel(c"effectWithStyle:"),
+                style,
+            )
+        }
+    }
+
+    /// Give `effect`, a `UIVisualEffectView`, a blur of `style`. False if
+    /// UIKit made none.
+    unsafe fn set_style(effect: Id, style: isize) -> bool {
+        let blur = unsafe { blur(style) };
+        if blur.is_null() {
+            return false;
+        }
+        let set: unsafe extern "C" fn(Id, Sel, Id) = unsafe { std::mem::transmute(send()) };
+        unsafe { set(effect, sel(c"setEffect:"), blur) };
+        true
+    }
+
     /// A `UIVisualEffectView` of `style` at the back of `layer`, the size
     /// of it and following its size, taking no touches. Retained.
     unsafe fn effect_view(layer: Id, style: isize) -> Id {
         unsafe {
-            let with_style: unsafe extern "C" fn(Id, Sel, isize) -> Id =
-                std::mem::transmute(send());
             let with_effect: unsafe extern "C" fn(Id, Sel, Id) -> Id = std::mem::transmute(send());
             let set_frame: unsafe extern "C" fn(Id, Sel, Rect) = std::mem::transmute(send());
             let bounds: unsafe extern "C" fn(Id, Sel) -> Rect = std::mem::transmute(send());
             let set_int: unsafe extern "C" fn(Id, Sel, usize) = std::mem::transmute(send());
             let set_bool: unsafe extern "C" fn(Id, Sel, bool) = std::mem::transmute(send());
             let insert: unsafe extern "C" fn(Id, Sel, Id, isize) = std::mem::transmute(send());
-            let blur = with_style(
-                objc_getClass(c"UIBlurEffect".as_ptr()),
-                sel(c"effectWithStyle:"),
-                style,
-            );
+            let blur = blur(style);
             let class = objc_getClass(c"UIVisualEffectView".as_ptr());
             if blur.is_null() || class.is_null() {
                 return std::ptr::null_mut();
