@@ -182,10 +182,31 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
             continue;
         };
         let boxed = u32::try_from(boxed)?;
-        let mut stores: Vec<i64> = inner
+        // The box, a reload of the stack slot it was spilled to, or what a
+        // call that takes it first returns (`memcpy` returns its
+        // destination): build 2208 spills the box around the copy.
+        let mut holds_box = vec![Value::Ret(boxed, 0)];
+        let slots: Vec<(Value, i64)> = inner
             .stores
             .iter()
             .filter(|st| st.width == 8 && st.value == Value::Ret(boxed, 0))
+            .filter(|st| matches!(st.base, Value::Stack(_)))
+            .map(|st| (st.base, st.disp))
+            .collect();
+        for (n, load) in inner.loads.iter().enumerate() {
+            if load.width == 8 && slots.contains(&(load.base, load.disp)) {
+                holds_box.push(Value::Load(u32::try_from(n)?, 0));
+            }
+        }
+        for (n, c) in inner.calls.iter().enumerate() {
+            if c.args.first().is_some_and(|a| holds_box.contains(a)) {
+                holds_box.push(Value::Ret(u32::try_from(n)?, 0));
+            }
+        }
+        let mut stores: Vec<i64> = inner
+            .stores
+            .iter()
+            .filter(|st| st.width == 8 && holds_box.contains(&st.value))
             .filter(|st| !matches!(st.base, Value::Stack(_)))
             .map(|st| st.disp)
             .collect();
