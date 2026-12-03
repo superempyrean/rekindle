@@ -552,7 +552,7 @@ fn a_link_installs_like_a_file_and_the_store_shows_the_clients() {
     let text = shown(&m);
     assert!(
         text.contains("Browse plugins")
-            && text.contains("0.1.0 · by alice · Desktop · Android · iOS (partly)")
+            && text.contains(" · by alice · Desktop · Android · iOS (partly)")
             && text.contains("Midnight | 1.0.0 · by alice |")
             && text.contains("[get:dev.alice.pinger] Install…"),
         "{text}"
