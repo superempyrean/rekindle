@@ -182,7 +182,7 @@ impl Shared {
                     }
                     let (s, timeout) = self
                         .wake
-                        .wait_timeout(state, std::time::Duration::from_secs(60))
+                        .wait_timeout(state, std::time::Duration::from_mins(1))
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     state = s;
                     if timeout.timed_out() && state.queue.is_empty() {
@@ -298,7 +298,13 @@ pub fn check_url(template: &str) -> Result<(), String> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 #[cfg(test)]
