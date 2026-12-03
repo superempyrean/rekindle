@@ -390,21 +390,24 @@ impl<'a> PeImage<'a> {
     /// non-PIE ELF and those of a Mach-O with `LC_DYLD_INFO` rebases hold
     /// their pointers already.
     pub fn loaded_pointer(&self, rva: u32) -> Option<u32> {
-        self.pointers
-            .get_or_init(|| {
-                let Ok(obj) = object::File::parse(self.bytes) else {
-                    return std::collections::HashMap::default();
-                };
-                let to_rva = |va: u64| u32::try_from(va.checked_sub(self.image_base)?).ok();
-                // Both are link-time addresses: a relative relocation's
-                // addend is the target's address before the load bias.
-                rekindle_analysis::relocs::relative(&obj)
-                    .into_iter()
-                    .filter_map(|(slot, value)| Some((to_rva(slot)?, to_rva(value)?)))
-                    .collect()
-            })
-            .get(&rva)
-            .copied()
+        self.loaded_pointers().get(&rva).copied()
+    }
+
+    /// Every slot the loader writes a pointer to, as `slot RVA -> target
+    /// RVA`: an ELF's relative relocations, a Mach-O's chained rebases.
+    pub fn loaded_pointers(&self) -> &std::collections::HashMap<u32, u32> {
+        self.pointers.get_or_init(|| {
+            let Ok(obj) = object::File::parse(self.bytes) else {
+                return std::collections::HashMap::default();
+            };
+            let to_rva = |va: u64| u32::try_from(va.checked_sub(self.image_base)?).ok();
+            // Both are link-time addresses: a relative relocation's
+            // addend is the target's address before the load bias.
+            rekindle_analysis::relocs::relative(&obj)
+                .into_iter()
+                .filter_map(|(slot, value)| Some((to_rva(slot)?, to_rva(value)?)))
+                .collect()
+        })
     }
 
     /// The file offset of `rva`, if a section's file bytes hold it. A section

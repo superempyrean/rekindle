@@ -700,23 +700,7 @@ fn deallocator(image: &Image<'_>, alloc: u64) -> Result<u64> {
 /// Every aligned word in the data sections that holds one of `targets`, as
 /// `(slot, target)`.
 fn pointers_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
-    let set: BTreeSet<u64> = targets.iter().copied().collect();
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let Some(bytes) = usize::try_from(end - start)
-            .ok()
-            .and_then(|n| image.read(start, n & !7))
-        else {
-            continue;
-        };
-        for (k, w) in bytes.chunks_exact(8).enumerate() {
-            let v = u64::from_le_bytes(w.try_into().unwrap_or_default());
-            if set.contains(&v) {
-                out.push((start + 8 * k as u64, v));
-            }
-        }
-    }
-    out
+    image.pointers_into(targets)
 }
 
 /// The slots, among `slots`, that are a vtable's first method: a drop, a

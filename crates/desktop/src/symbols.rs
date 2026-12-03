@@ -192,7 +192,9 @@ pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
         };
         for (i, chunk) in bytes.chunks_exact(8).enumerate() {
             let at = start + i as u64 * 8;
-            let Some(drop) = u64::from_le_bytes(chunk.try_into().unwrap()).checked_sub(0) else {
+            // A slot an ELF relocates holds zero in the file.
+            let raw = u64::from_le_bytes(chunk.try_into().unwrap());
+            let Some(drop) = (if raw == 0 { image.qword(at) } else { Some(raw) }) else {
                 continue;
             };
             if drop < image.base() {
@@ -227,13 +229,14 @@ pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
 /// boxed `Interactivity` at `0x4e8` and drops the children `SmallVec` at
 /// `+0x40`.
 fn drops_div(image: &Image<'_>, drop: u64) -> bool {
-    let Some((start, end)) = image.function(drop) else {
-        return false;
-    };
+    div_drop(image, drop).is_some()
+}
+
+/// `Div::drop`: `drop` itself or the function it calls with that shape.
+pub(crate) fn div_drop(image: &Image<'_>, drop: u64) -> Option<u64> {
+    let (start, end) = image.function(drop)?;
     let len = usize::try_from(end - start).unwrap_or(0);
-    let Some(code) = image.read(start, len) else {
-        return false;
-    };
+    let code = image.read(start, len)?;
     let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
     let mut insn = Instruction::default();
     while decoder.can_decode() {
@@ -243,11 +246,11 @@ fn drops_div(image: &Image<'_>, drop: u64) -> bool {
             && let Some((cs, ce)) = image.function(target)
             && div_drop_shape(image, cs, ce)
         {
-            return true;
+            return Some(cs);
         }
     }
     // Some builds keep `Div::drop` in the same function.
-    div_drop_shape(image, start, end)
+    div_drop_shape(image, start, end).then_some(start)
 }
 
 fn div_drop_shape(image: &Image<'_>, start: u64, end: u64) -> bool {

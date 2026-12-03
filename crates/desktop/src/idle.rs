@@ -28,24 +28,28 @@ pub struct CallIdle {
 }
 
 /// Whether a qword in the data sections holds `va`, as a vtable's slot
-/// does.
+/// does, in the file or once the loader relocates it.
 fn held_in_data(image: &Image<'_>, va: u64) -> bool {
-    let want = va.to_le_bytes();
-    image.data().into_iter().any(|(start, end)| {
-        image
-            .read(start, (end - start) as usize)
-            .is_some_and(|b| b.chunks_exact(8).any(|q| q == want))
-    })
+    !image.pointers_into(&[va]).is_empty()
 }
 
 fn poll_of(image: &Image<'_>, marker: &[u8]) -> Result<u64> {
     let name = String::from_utf8_lossy(marker);
     let text = one_of(&format!("the literal {name:?}"), &image.find(marker))?;
     let leas: Vec<u64> = image.leas_into(&[text]).iter().map(|l| l.0).collect();
-    let lea = one_of(&format!("the load of {name:?}"), &leas)?;
-    let (body, _) = image
-        .function(lea)
+    if leas.is_empty() {
+        bail!("nothing loads {name:?}");
+    }
+    // A function can load the literal more than once.
+    let bodies: BTreeSet<u64> = leas
+        .iter()
+        .map(|&lea| image.function(lea).map(|f| f.0))
+        .collect::<Option<_>>()
         .with_context(|| format!("{name:?} is loaded outside a function"))?;
+    let body = one_of(
+        &format!("the function that loads {name:?}"),
+        &bodies.into_iter().collect::<Vec<_>>(),
+    )?;
     if held_in_data(image, body) {
         return Ok(body);
     }

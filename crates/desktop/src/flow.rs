@@ -332,8 +332,11 @@ impl Flow {
 }
 
 /// The register state of the pass.
-struct State {
+struct State<'g> {
     abi: Abi,
+    /// The pointer the loader writes to an image slot the code loads
+    /// through, such as an ELF's GOT entry: a load from it is that address.
+    got: &'g dyn Fn(u64) -> Option<u64>,
     regs: Vec<Value>,
     /// The values stored to `[sp + d]` since the stack pointer last moved:
     /// the stack arguments of the next call.
@@ -346,8 +349,8 @@ struct State {
     flow: Flow,
 }
 
-impl State {
-    fn new(abi: Abi) -> Self {
+impl<'g> State<'g> {
+    fn new(abi: Abi, got: &'g dyn Fn(u64) -> Option<u64>) -> Self {
         let regs = (0..abi.registers())
             .map(|r| {
                 if Reg(r) == abi.sp() {
@@ -359,6 +362,7 @@ impl State {
             .collect();
         Self {
             abi,
+            got,
             regs,
             outgoing: HashMap::new(),
             pending: HashMap::new(),
@@ -409,6 +413,11 @@ impl State {
             disp,
             width,
         });
+        if width == 8
+            && let Some(target) = base.offset(disp).addr().and_then(self.got)
+        {
+            return Value::Addr(target);
+        }
         Value::Load(n, 0)
     }
 
@@ -523,9 +532,16 @@ fn merge(into: &mut [Value], from: &[Value]) {
 /// Read the function `code` at `start`, which ends at `start + code.len()`.
 #[must_use]
 pub fn read(abi: Abi, code: &[u8], start: u64) -> Flow {
+    read_with(abi, code, start, &|_| None)
+}
+
+/// [`read`], with `got` naming the pointer the loader writes to a slot
+/// the code loads through (an ELF's GOT, a Mach-O's `__got`). A load from
+/// such a slot is the address, and a call through it a direct one.
+pub fn read_with(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
     match abi {
-        Abi::Aapcs64 => read_a64(code, start),
-        Abi::Win64 | Abi::SysV => read_x64(abi, code, start),
+        Abi::Aapcs64 => read_a64(code, start, got),
+        Abi::Win64 | Abi::SysV => read_x64(abi, code, start, got),
     }
 }
 
@@ -542,9 +558,9 @@ fn x64_reg(r: Register) -> Option<Reg> {
     clippy::too_many_lines,
     reason = "one match over the instructions the pass reads"
 )]
-fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
+fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
     let end = start + code.len() as u64;
-    let mut s = State::new(abi);
+    let mut s = State::new(abi, got);
     let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
     let mut info = InstructionInfoFactory::new();
     // The xmm registers known to hold zero, for the `xorps` and `movups`
@@ -840,11 +856,11 @@ fn read_x64(abi: Abi, code: &[u8], start: u64) -> Flow {
     clippy::too_many_lines,
     reason = "one match over the instructions the pass reads"
 )]
-fn read_a64(code: &[u8], start: u64) -> Flow {
+fn read_a64(code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
     use a64::Insn;
     let end = start + code.len() as u64;
     let abi = Abi::Aapcs64;
-    let mut s = State::new(abi);
+    let mut s = State::new(abi, got);
     let src = |s: &State, r: u8| {
         if r == a64::ZR {
             Value::Imm(0)

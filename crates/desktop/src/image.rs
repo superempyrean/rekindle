@@ -140,7 +140,25 @@ impl<'a> Image<'a> {
     pub fn flow(&self, start: u64) -> Option<Flow> {
         let (start, end) = self.function(start)?;
         let code = self.read(start, usize::try_from(end - start).ok()?)?;
-        Some(flow::read(self.abi(), code, start))
+        Some(flow::read_with(self.abi(), code, start, &|slot| {
+            self.got(slot)
+        }))
+    }
+
+    /// The pointer the loader writes to `slot` when `slot` is in an ELF's
+    /// GOT or a Mach-O's `__got`. Code outside a PE reaches another
+    /// crate's function or data through it (`call [rip + slot]`).
+    #[must_use]
+    pub fn got(&self, slot: u64) -> Option<u64> {
+        if self.pe.format == Format::Pe {
+            return None;
+        }
+        let section = self.section_at(slot)?;
+        if !matches!(section.name.as_str(), ".got" | "__got" | ".got.plt") {
+            return None;
+        }
+        let target = self.pe.loaded_pointer(self.rva(slot)?)?;
+        Some(self.base + u64::from(target))
     }
 
     /// [`Image::flow`] for a function the table may not list, such as a
@@ -152,7 +170,9 @@ impl<'a> Image<'a> {
             return Some(flow);
         }
         let code = self.read(start, len)?;
-        Some(flow::read(self.abi(), code, start))
+        Some(flow::read_with(self.abi(), code, start, &|slot| {
+            self.got(slot)
+        }))
     }
 
     fn extents(
@@ -364,6 +384,20 @@ impl<'a> Image<'a> {
                 continue;
             }
             for at in 0..code.len().saturating_sub(4) {
+                // `call [rip + slot]` through a GOT entry.
+                if code[at] == 0xff
+                    && code.get(at + 1) == Some(&0x15)
+                    && let Some(disp) = code.get(at + 2..at + 6)
+                {
+                    let disp = i32::from_le_bytes(disp.try_into().unwrap());
+                    let slot = (start + at as u64 + 6).wrapping_add_signed(i64::from(disp));
+                    if let Some(target) = self.got(slot)
+                        && sorted.binary_search(&target).is_ok()
+                    {
+                        out.push((start + at as u64, target));
+                    }
+                    continue;
+                }
                 if code[at] != 0xe8 {
                     continue;
                 }
@@ -427,6 +461,41 @@ impl<'a> Image<'a> {
             return Some(self.base + rva);
         }
         Some(raw)
+    }
+
+    /// Every pointer-sized slot in a data section that holds one of
+    /// `targets` once loaded, as `(slot, target)`: the words the file
+    /// holds, and the slots an ELF's relocations or a Mach-O's fixups
+    /// fill (which hold no address in the file).
+    #[must_use]
+    pub fn pointers_into(&self, targets: &[u64]) -> Vec<(u64, u64)> {
+        let set: std::collections::BTreeSet<u64> = targets.iter().copied().collect();
+        let mut out = Vec::new();
+        for (start, end) in self.data() {
+            let Some(bytes) = usize::try_from(end - start)
+                .ok()
+                .and_then(|n| self.read(start, n & !7))
+            else {
+                continue;
+            };
+            for (k, w) in bytes.chunks_exact(8).enumerate() {
+                let v = u64::from_le_bytes(w.try_into().unwrap_or_default());
+                if set.contains(&v) {
+                    out.push((start + 8 * k as u64, v));
+                }
+            }
+        }
+        if self.pe.format != Format::Pe {
+            for (&slot, &target) in self.pe.loaded_pointers() {
+                let target = self.base + u64::from(target);
+                if set.contains(&target) {
+                    out.push((self.base + u64::from(slot), target));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// A u32 at `va`.

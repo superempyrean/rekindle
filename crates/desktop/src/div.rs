@@ -15,7 +15,7 @@
 //! [sret + 0x80] = 0                  ; first child slot
 //! ```
 //!
-//! The initializer's `mov [rsi + N], rdi` (or `rax`) gives `N`, the `StyleRefinement`
+//! The initializer's store of the `StyleRefinement` box gives `N`, the
 //! pointer's offset. The accessor is the unique function that loads
 //! `[[Div + 8] + N]` into `rax` and returns, which is what the client's own
 //! components call before they refine a style.
@@ -23,14 +23,13 @@
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
+use crate::flow::{Reg, Value};
 use crate::image::Image;
 
-/// `55 56 57 48 81 ec 40 05 00 00 ... 48 89 ce 31 c9 e8`.
-const PROLOGUE: &[u8] = &[
-    0x55, 0x56, 0x57, 0x48, 0x81, 0xEC, 0x40, 0x05, 0x00, 0x00, 0x48, 0x8D, 0xAC, 0x24, 0x80, 0x00,
-    0x00, 0x00, 0x48, 0xC7, 0x85, 0xB8, 0x04, 0x00, 0x00, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x89, 0xCE,
-    0x31, 0xC9, 0xE8,
-];
+/// The boxed `Interactivity`'s size and the `StyleRefinement`'s, as each
+/// allocation passes them.
+const INTERACTIVITY_ALLOC: u64 = 0x4E8;
+const STYLE_ALLOC: u64 = 0x280;
 
 /// The recovered `div()`.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -102,117 +101,100 @@ fn decode(image: &Image<'_>, start: u64, end: u64) -> Result<Vec<Instruction>> {
     Ok(out)
 }
 
-/// The call targets in `instructions`.
-fn calls(instructions: &[Instruction]) -> Vec<u64> {
-    instructions
-        .iter()
-        .filter(|insn| insn.mnemonic() == Mnemonic::Call)
-        .filter_map(|insn| match insn.op0_kind() {
-            OpKind::NearBranch64 => Some(insn.near_branch64()),
-            _ => None,
-        })
-        .collect()
+/// `mov r32, imm32` for `reg`.
+fn mov_imm32(reg: Reg, imm: u32) -> Vec<u8> {
+    let mut out = if reg.0 >= 8 {
+        vec![0x41, 0xB8 + (reg.0 - 8)]
+    } else {
+        vec![0xB8 + reg.0]
+    };
+    out.extend_from_slice(&imm.to_le_bytes());
+    out
 }
 
-/// `mov [base + N], rdi` with an immediate or a register source; returns `N`.
-fn stores_into(instructions: &[Instruction], register: Register) -> Vec<usize> {
-    instructions
-        .iter()
-        .filter(|insn| insn.mnemonic() == Mnemonic::Mov)
-        .filter(|insn| insn.op0_kind() == OpKind::Memory)
-        .filter(|insn| insn.op1_kind() == OpKind::Register && insn.op1_register() == register)
-        .map(|insn| insn.memory_displacement64() as usize)
-        .collect()
+/// Whether `call` allocates `size` bytes aligned to 8: `__rust_alloc`'s
+/// arguments.
+fn allocates(call: &crate::flow::Call, size: u64) -> bool {
+    call.args[0] == Value::Imm(size) && call.args[1] == Value::Imm(8)
+}
+
+/// The functions shaped like `div()`: they allocate the boxed
+/// `Interactivity`, store it at `[sret + 8]` and clear the first child
+/// slot at `[sret + 0x80]`.
+fn constructors(image: &Image<'_>) -> Vec<u64> {
+    let imm = u32::try_from(INTERACTIVITY_ALLOC)
+        .unwrap_or(0)
+        .to_le_bytes();
+    let mut functions: Vec<u64> = image
+        .find(&imm)
+        .into_iter()
+        .filter(|&at| image.is_code(at))
+        .filter_map(|at| Some(image.function(at)?.0))
+        .collect();
+    functions.sort_unstable();
+    functions.dedup();
+    functions.retain(|&f| {
+        let Some(flow) = image.flow(f) else {
+            return false;
+        };
+        let Some(sret) = flow.abi.arg(0) else {
+            return false;
+        };
+        let into_sret = |disp: i64| {
+            flow.stores
+                .iter()
+                .filter(move |st| st.base == Value::Entry(sret, 0) && st.disp == disp)
+        };
+        flow.calls.iter().any(|c| allocates(c, INTERACTIVITY_ALLOC))
+            && into_sret(8).next().is_some()
+            && into_sret(0x80).any(|st| st.value == Value::Imm(0))
+            && flow.calls.iter().filter_map(|c| c.target).any(|t| {
+                image
+                    .flow(t)
+                    .is_some_and(|f| f.calls.iter().any(|c| allocates(c, STYLE_ALLOC)))
+            })
+    });
+    functions
 }
 
 /// Resolve `div()` and validate its stores.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the checks of one constructor, in order"
-)]
 pub fn resolve(image: &Image<'_>) -> Result<Div> {
-    let hits = image.find(PROLOGUE);
-    let hits = hits
-        .into_iter()
-        .filter(|&va| image.function(va).is_some())
-        .collect::<Vec<_>>();
+    let hits = constructors(image);
     let new = match hits.as_slice() {
         [one] => *one,
-        [] => bail!("no div() with the 0x540-frame prologue"),
+        [] => bail!("no div() allocates a 0x4E8 Interactivity into its sret"),
         many => bail!("{} div()-shaped functions: {many:x?}", many.len()),
     };
     let (start, end) = image.function_named("div()", new)?;
     let instructions = decode(image, start, end)?;
-    if !instructions.iter().any(|insn| {
-        insn.mnemonic() == Mnemonic::Mov
-            && insn.op0_kind() == OpKind::Register
-            && insn.op0_register() == Register::ECX
-            && insn.op1_kind() == OpKind::Immediate32
-            && insn.immediate32() == 0x4E8
-    }) {
-        bail!("div() at {new:#x} no longer allocates a 0x4E8 Interactivity");
-    }
-    if !instructions.iter().any(|insn| {
-        insn.mnemonic() == Mnemonic::Mov
-            && insn.op0_kind() == OpKind::Memory
-            && insn.memory_displacement64() == 8
-            && insn.op1_kind() == OpKind::Register
-    }) {
-        bail!("div() at {new:#x} no longer stores the boxed Interactivity at [sret+8]");
-    }
-    if !instructions.iter().any(|insn| {
-        insn.mnemonic() == Mnemonic::Mov
-            && insn.op0_kind() == OpKind::Memory
-            && insn.memory_displacement64() == 0x80
-            && matches!(
-                insn.op1_kind(),
-                OpKind::Immediate32
-                    | OpKind::Immediate32to64
-                    | OpKind::Immediate8
-                    | OpKind::Immediate8to64
-            )
-            && insn.immediate32() == 0
-    }) {
-        bail!("div() at {new:#x} no longer clears [sret+0x80]");
-    }
+    let flow = image.flow(new).context("div() can't be read")?;
 
     // The initializer: the `div()` callee that allocates the 640-byte
-    // `StyleRefinement`. Its `mov [rsi + N], rdi` (or `rax`) candidates are checked
-    // against the accessor: the right `N` is the one whose
-    // `mov rax, [rcx + 8]; mov rax, [rax + N]` shape names exactly one
-    // function.
+    // `StyleRefinement`. Each place it stores the box is checked against
+    // the accessor: the right `N` is the one whose `[[self + 8] + N]` load
+    // names exactly one function.
     let mut initialize = None;
-    for target in calls(&instructions) {
-        let Some((istart, iend)) = image.function(target) else {
+    for target in flow.calls.iter().filter_map(|c| c.target) {
+        let Some(inner) = image.flow(target) else {
             continue;
         };
-        let inner = decode(image, istart, iend)?;
-        let allocates_style = inner.iter().any(|insn| {
-            insn.mnemonic() == Mnemonic::Mov
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == Register::ECX
-                && insn.op1_kind() == OpKind::Immediate32
-                && insn.immediate32() == 0x280
-        });
-        if !allocates_style {
+        let Some(boxed) = inner.calls.iter().position(|c| allocates(c, STYLE_ALLOC)) else {
             continue;
-        }
-        // The box is stored from `rdi` (build 2208), or from `rax`, the
-        // allocator's result, or a register it was copied to (build 2498).
-        let mut holders = vec![Register::RDI, Register::RAX];
-        holders.extend(
-            inner
-                .iter()
-                .filter(|insn| {
-                    insn.mnemonic() == Mnemonic::Mov
-                        && insn.op0_kind() == OpKind::Register
-                        && insn.op1_kind() == OpKind::Register
-                        && insn.op1_register() == Register::RAX
-                })
-                .map(Instruction::op0_register),
-        );
-        let stores = holders.iter().flat_map(|r| stores_into(&inner, *r));
+        };
+        let boxed = u32::try_from(boxed)?;
+        let mut stores: Vec<i64> = inner
+            .stores
+            .iter()
+            .filter(|st| st.width == 8 && st.value == Value::Ret(boxed, 0))
+            .filter(|st| !matches!(st.base, Value::Stack(_)))
+            .map(|st| st.disp)
+            .collect();
+        stores.sort_unstable();
+        stores.dedup();
         for at in stores {
+            let Ok(at) = usize::try_from(at) else {
+                continue;
+            };
             if at == 0 || at % 8 != 0 {
                 continue;
             }
@@ -265,12 +247,17 @@ fn pushes_id(image: &Image<'_>, vtable: u64) -> bool {
     let Some(mut entry) = image.qword(vtable + 0x20) else {
         return false;
     };
-    if let Ok(thunk) = decode(image, entry, entry + 5)
+    if let Ok(thunk) = decode(image, entry, entry + 6)
         && let Some(jmp) = thunk.first()
         && jmp.mnemonic() == Mnemonic::Jmp
-        && jmp.op0_kind() == OpKind::NearBranch64
+        && (jmp.op0_kind() == OpKind::NearBranch64 || jmp.is_ip_rel_memory_operand())
     {
-        entry = jmp.near_branch64();
+        if jmp.op0_kind() == OpKind::NearBranch64 {
+            entry = jmp.near_branch64();
+        } else if let Some(target) = image.got(jmp.ip_rel_memory_address()) {
+            // `jmp [rip + slot]` through an ELF's GOT.
+            entry = target;
+        }
     }
     let Some((start, end)) = image.function(entry) else {
         return false;
@@ -302,6 +289,9 @@ fn paint_entry(image: &Image<'_>, vtable: u64) -> Result<u64> {
 /// `Drawable<Div>` vtable and copy a 0x88-byte `Div`, the one no other
 /// candidate calls.
 fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
+    // The copy's length, `memcpy`'s third argument.
+    let abi = image.abi();
+    let copy = mov_imm32(abi.arg(2).context("no third argument register")?, 0x88);
     let mut functions = Vec::new();
     for hit in image.leas_to(vtable, vtable + 1) {
         if let Some((start, _)) = image.function(hit) {
@@ -317,11 +307,15 @@ fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
             .context("into_any is outside .pdata")?;
         let len = usize::try_from(end - start)?;
         let code = image.read(start, len).context("into_any is unmapped")?;
-        if code
-            .windows(6)
-            .any(|w| w == [0x41, 0xB8, 0x88, 0x00, 0x00, 0x00])
-        {
-            live.push((start, calls(&decode(image, start, end)?)));
+        if code.windows(copy.len()).any(|w| w == copy.as_slice()) {
+            let flow = image.flow(start).context("into_any can't be read")?;
+            live.push((
+                start,
+                flow.calls
+                    .iter()
+                    .filter_map(|c| c.target)
+                    .collect::<Vec<_>>(),
+            ));
         }
     }
     // The arena conversion calls a fallback that copies the `Div` too
@@ -344,63 +338,60 @@ fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
 }
 
 /// The children `SmallVec`'s shape, from the function `Div::drop` calls on
-/// `&children`: `mov rax, [rcx + cap]; cmp rax, 2`, then a loop that steps
-/// `rdi` by the element stride.
+/// `&children`: it compares the capacity word (`[self + cap]`) with the
+/// inline capacity, then steps through the elements by their stride, in
+/// its own body (Windows) or in the function it calls for the slice
+/// (Linux).
 fn children(image: &Image<'_>, div: &[Instruction]) -> Result<Children> {
-    /// `mov rax, [rcx + cap]; cmp rax, inline`.
-    const CAP: &[u8] = &[0x48, 0x8B, 0x41, 0x40, 0x48, 0x83, 0xF8, 0x02];
     let mut shapes = Vec::new();
-    for hit in image.find(CAP) {
-        let Some((start, end)) = image.function(hit) else {
+    for vtable in crate::symbols::div_vtables(image)? {
+        let Some(drop) = image
+            .qword(vtable)
+            .and_then(|d| crate::symbols::div_drop(image, d))
+        else {
             continue;
         };
-        let len = usize::try_from(end - start)?;
-        let Some(code) = image.read(start, len) else {
+        let Some(flow) = image.flow(drop) else {
             continue;
         };
-        // The push copies from `[rdx]`; the drop does not.
-        if code.windows(3).any(|w| w == [0x0F, 0x10, 0x02]) {
-            continue;
-        }
-        // `add rdi, stride`.
-        if !code.windows(4).any(|w| w == [0x48, 0x83, 0xC7, 0x20]) {
-            continue;
-        }
-        let body = decode(image, start, end)?;
-        let mut cap_rel = None;
-        let mut inline = None;
-        let mut element = None;
-        for insn in &body {
-            if insn.mnemonic() == Mnemonic::Mov
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == Register::RAX
-                && insn.op1_kind() == OpKind::Memory
-                && insn.memory_base() == Register::RCX
-                && insn.memory_displacement64() != 0
-            {
-                cap_rel = Some(insn.memory_displacement64() as usize);
+        // The call passes `&children`, which Windows' frame spills and
+        // reloads; the callee's shape is what tells it apart.
+        for target in flow.calls.iter().filter_map(|c| c.target) {
+            let Some(inner) = image.flow(target) else {
+                continue;
+            };
+            let Some(this) = inner.abi.arg(0) else {
+                continue;
+            };
+            let Some((cap_rel, inline)) = inner.cmps.iter().find_map(|c| {
+                let load = inner.load(c.value)?;
+                (load.base == Value::Entry(this, 0)
+                    && load.disp > 0
+                    && load.width == 8
+                    && (1..=16).contains(&c.imm))
+                .then(|| {
+                    Some((
+                        usize::try_from(load.disp).ok()?,
+                        usize::try_from(c.imm).ok()?,
+                    ))
+                })
+                .flatten()
+            }) else {
+                continue;
+            };
+            let callees = inner.calls.iter().filter_map(|c| c.target);
+            let element = std::iter::once(target)
+                .chain(callees)
+                .find_map(|f| stride(image, f));
+            if let Some(element) = element {
+                shapes.push((target, cap_rel, inline, element));
             }
-            if insn.mnemonic() == Mnemonic::Cmp
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == Register::RAX
-                && let Some(value) = small_immediate(insn)
-            {
-                inline = Some(value as usize);
-            }
-            if insn.mnemonic() == Mnemonic::Add
-                && insn.op0_kind() == OpKind::Register
-                && insn.op0_register() == Register::RDI
-                && let Some(value) = small_immediate(insn)
-            {
-                element = Some(value as usize);
-            }
-        }
-        if let (Some(cap), Some(inline), Some(element)) = (cap_rel, inline, element) {
-            shapes.push((start, cap, inline, element));
         }
     }
-    shapes.sort_unstable();
-    shapes.dedup();
+    // Without identical-code folding (Linux) a `Div`'s drop and a
+    // `Stateful<Div>`'s each keep their own copy of the same function.
+    shapes.sort_unstable_by_key(|s| (s.1, s.2, s.3, s.0));
+    shapes.dedup_by_key(|s| (s.1, s.2, s.3));
     let (_, cap_rel, inline, element) = match shapes.as_slice() {
         [one] => *one,
         [] => bail!("no Div children drop found"),
@@ -445,9 +436,32 @@ fn children(image: &Image<'_>, div: &[Instruction]) -> Result<Children> {
     })
 }
 
-/// The unique function whose body loads `[[rcx + 8] + style_at]` into `rax`.
+/// The stride a loop steps a pointer by: the first `add r64, imm8` in the
+/// function that isn't the stack pointer's.
+fn stride(image: &Image<'_>, function: u64) -> Option<usize> {
+    let (start, end) = image.function(function)?;
+    decode(image, start, end).ok()?.iter().find_map(|insn| {
+        (insn.mnemonic() == Mnemonic::Add
+            && insn.op0_kind() == OpKind::Register
+            && insn.op0_register().is_gpr64()
+            && insn.op0_register() != Register::RSP
+            && matches!(
+                insn.op1_kind(),
+                OpKind::Immediate8to64 | OpKind::Immediate8to32
+            ))
+        .then(|| small_immediate(insn).and_then(|v| usize::try_from(v).ok()))
+        .flatten()
+        .filter(|v| *v >= 8 && v.is_multiple_of(8))
+    })
+}
+
+/// The unique function whose body loads `[[self + 8] + style_at]` into `rax`.
 fn accessor(image: &Image<'_>, style_at: usize) -> Result<Option<u64>> {
-    let mut needle = vec![0x48, 0x8B, 0x41, 0x08, 0x48, 0x8B, 0x80];
+    let this = image.abi().arg(0).context("no first argument register")?;
+    if this.0 >= 8 {
+        bail!("the first argument is in r{}", this.0);
+    }
+    let mut needle = vec![0x48, 0x8B, 0x40 | this.0, 0x08, 0x48, 0x8B, 0x80];
     needle.extend_from_slice(&(style_at as u32).to_le_bytes());
     let mut functions = Vec::new();
     for hit in image.find(&needle) {
