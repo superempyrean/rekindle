@@ -13,8 +13,15 @@
 //!   `mana_gpui::components::blob_mask::BlobMask`. With a URL it draws the
 //!   picture the client's media loader fetches; without one, the initials
 //!   in the two colours.
+//!
+//! Build 2498 has neither. Its icon is `discord_desktop_base`'s
+//! `GuildIcon`, 0x80 bytes of props the callers build inline, and
+//! `render(out, props: &GuildIcon, window, cx)` returns an `AnyElement`: the one
+//! function with `discord-desktop-base`'s `features_ui/guild_icon.rs` panic
+//! locations that calls the other one, the initials' font size. The props
+//! are in `rekindle-phoenix-native`'s `guild_icon`.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +29,7 @@ use crate::image::{Image, one_of};
 
 const FILE: &[u8] = b"guild_icon.rs";
 const CRATE: &[u8] = b"mana-html";
+const DESKTOP_BASE: &[u8] = b"discord-desktop-base";
 const BLOB_MASK: &[u8] = b"mana_gpui::components::blob_mask::BlobMask";
 /// `mov dword [reg + 0xc], 16.0` for `reg` in `rax` to `rdi`.
 const TEXT_SIZE: u32 = 0x4180_0000;
@@ -29,9 +37,11 @@ const TEXT_SIZE: u32 = 0x4180_0000;
 /// The client's guild icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuildIcon {
-    /// `GuildIcon::new`.
-    pub new: u64,
-    /// `render(out, props, background, text, cx) -> out`, an `AnyElement`.
+    /// `GuildIcon::new`, or `None` on a build whose render takes props
+    /// built inline.
+    pub new: Option<u64>,
+    /// `render(out, props, background, text, cx) -> out`, an `AnyElement`,
+    /// or with no `new`, `render(out, props, window, cx) -> out`.
     pub render: u64,
 }
 
@@ -49,16 +59,16 @@ fn call_target(i: &Instruction) -> Option<u64> {
         .then(|| i.near_branch_target())
 }
 
-/// The panic locations in `mana-html`'s `guild_icon.rs`: a `&str` of the
+/// The panic locations in `krate`'s `guild_icon.rs`: a `&str` of the
 /// path, then the line and column.
-fn locations(image: &Image<'_>) -> Vec<u64> {
+fn locations(image: &Image<'_>, krate: &[u8]) -> Vec<u64> {
     let ends: Vec<u64> = image
         .find(FILE)
         .into_iter()
         .filter(|&at| {
             image
                 .read(at.saturating_sub(64), 64)
-                .is_some_and(|b| b.windows(CRATE.len()).any(|w| w == CRATE))
+                .is_some_and(|b| b.windows(krate.len()).any(|w| w == krate))
         })
         .map(|at| at + FILE.len() as u64)
         .collect();
@@ -117,9 +127,9 @@ fn constructor(image: &Image<'_>) -> Result<u64> {
 
 /// Find the client's guild icon in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<GuildIcon> {
-    let locs = locations(image);
+    let locs = locations(image, CRATE);
     if locs.is_empty() {
-        bail!("no panic location in mana-html's guild_icon.rs");
+        return features_ui(image).context("no panic location in mana-html's guild_icon.rs");
     }
     let converts = image.str_users(BLOB_MASK);
     let mut renders: Vec<u64> = image
@@ -150,9 +160,38 @@ pub fn resolve(image: &Image<'_>) -> Result<GuildIcon> {
         )
     })?;
     Ok(GuildIcon {
-        new: constructor(image)?,
+        new: Some(constructor(image)?),
         render,
     })
+}
+
+/// Build 2498's render: of the functions with `discord-desktop-base`'s
+/// `guild_icon.rs` panic locations, the one that calls another.
+fn features_ui(image: &Image<'_>) -> Result<GuildIcon> {
+    let locs = locations(image, DESKTOP_BASE);
+    let mut users: Vec<u64> = image
+        .leas_into(&locs)
+        .into_iter()
+        .filter_map(|(lea, _)| Some(image.function(lea)?.0))
+        .collect();
+    users.sort_unstable();
+    users.dedup();
+    let mut found = Vec::new();
+    for &f in &users {
+        let Some((start, end)) = image.function(f) else {
+            continue;
+        };
+        if decode(image, start, end)?
+            .iter()
+            .filter_map(call_target)
+            .any(|t| t != f && users.contains(&t))
+        {
+            found.push(f);
+        }
+    }
+    let render = one_of("discord-desktop-base's guild icon render", &found)
+        .with_context(|| format!("{} locations, {} users", locs.len(), users.len()))?;
+    Ok(GuildIcon { new: None, render })
 }
 
 #[cfg(test)]
@@ -168,7 +207,20 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         let image = Image::parse(&bytes).unwrap();
         let g = resolve(&image).unwrap();
-        assert_eq!(g.new - image.base(), 0x87e_6910);
+        assert_eq!(g.new.unwrap() - image.base(), 0x87e_6910);
         assert_eq!(g.render - image.base(), 0x880_3f20);
+    }
+
+    #[test]
+    fn finds_the_guild_icon_on_build_2498() {
+        let Ok(path) = std::env::var("REKINDLE_DESKTOP_EXE_2498") else {
+            eprintln!("REKINDLE_DESKTOP_EXE_2498 not set; skipped");
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes).unwrap();
+        let g = resolve(&image).unwrap();
+        assert_eq!(g.new, None);
+        assert_eq!(g.render - image.base(), 0x92d_86d2);
     }
 }
