@@ -223,7 +223,8 @@ pub enum RowAction {
     Pressed(Pressed),
     /// The node's `prop` string cell, when it holds one of `to`'s keys, is
     /// written as that key's value: one rule for a table of images by
-    /// name.
+    /// name. The `prop` of each `image` record in the node's `spans` (a
+    /// message's emoji) is written the same way.
     Map {
         #[serde(with = "crate::json::prop")]
         prop: PropId,

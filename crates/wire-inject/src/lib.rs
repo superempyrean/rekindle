@@ -1663,6 +1663,20 @@ impl Engine {
                         {
                             writes.push((n, vec![(*prop, Value::Str(v.clone()))]));
                         }
+                        // A text's inline images (a message's emoji), with
+                        // the theme's span colours kept.
+                        if let Some(spans) = self.guest.props().get(n, SPANS)
+                            && let Some(mapped) = map_span_images(spans, *prop, to)
+                        {
+                            let recolors = self.recolor_map();
+                            let v = map_spans(&mapped, |c| {
+                                recolors
+                                    .get(c, ColorRole::Content)
+                                    .map(|t| recolored(c >> 24, t))
+                            })
+                            .unwrap_or(mapped);
+                            writes.push((n, vec![(SPANS, v)]));
+                        }
                     }
                 }
                 RowAction::Drop
@@ -2484,6 +2498,42 @@ fn map_spans(value: &Value, f: impl Fn(u32) -> Option<u32>) -> Option<Value> {
                 {
                     *v = Value::color(new);
                     changed = true;
+                }
+            }
+            Value::Object(fields)
+        })
+        .collect();
+    changed.then_some(Value::Array(out))
+}
+
+/// A `spans` cell with the `prop` string of each span's `image` record
+/// written as `to` maps it. `None` when no image changes.
+fn map_span_images(value: &Value, prop: PropId, to: &BTreeMap<String, String>) -> Option<Value> {
+    let image = PropId::from_name("image")?;
+    let Value::Array(spans) = value else {
+        return None;
+    };
+    let mut changed = false;
+    let out = spans
+        .iter()
+        .map(|span| {
+            let Value::Object(fields) = span else {
+                return span.clone();
+            };
+            let mut fields = fields.clone();
+            for (p, v) in &mut fields {
+                let Value::Object(img) = v else { continue };
+                if *p != image {
+                    continue;
+                }
+                for (q, s) in img.iter_mut() {
+                    if *q == prop
+                        && let Value::Str(old) = s
+                        && let Some(new) = to.get(old.as_str())
+                    {
+                        *s = Value::Str(new.clone());
+                        changed = true;
+                    }
                 }
             }
             Value::Object(fields)

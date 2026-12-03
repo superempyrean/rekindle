@@ -3709,6 +3709,48 @@ fn a_map_rewrites_a_string_cell_by_its_value() {
 }
 
 #[test]
+fn a_map_rewrites_the_images_in_a_texts_spans() {
+    let uri = PropId::from_name("uri").unwrap();
+    let image = PropId::from_name("image").unwrap();
+    let text = PropId::from_name("text").unwrap();
+    let (mut e, mut host) = engine(Work {
+        rows: vec![RowRule {
+            select: Selector::HasCell(SPANS),
+            action: RowAction::Map {
+                prop: uri,
+                to: [("emoji://1f7e8".to_string(), "data:x".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        }],
+        ..Work::default()
+    });
+    let span = |u: &str| {
+        Value::Object(vec![
+            (text, str("\u{1f7e8}")),
+            (
+                image,
+                Value::Object(vec![(uri, str(u)), (PropId(463), Value::F64(20.0))]),
+            ),
+        ])
+    };
+    let mut t = Turn::new();
+    t.push(NodeOp::Create {
+        node: 60,
+        kind: ElementKind::TEXT,
+        props: vec![(
+            SPANS,
+            Value::Array(vec![span("emoji://1f7e8"), span("emoji://1f7e6")]),
+        )],
+    });
+    send(&mut e, &mut host, &t);
+    assert_eq!(
+        host.props().get(60, SPANS),
+        Some(&Value::Array(vec![span("data:x"), span("emoji://1f7e6")]))
+    );
+}
+
+#[test]
 fn a_colour_a_worklet_paints_from_values_takes_the_recolour() {
     use rekindle_wire::motion::ids::WORKLET;
     use rekindle_wire::motion::worklet::{self, Worklet};

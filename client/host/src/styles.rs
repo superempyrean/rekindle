@@ -649,22 +649,48 @@ fn emoji_names(name: &str) -> Vec<String> {
     out
 }
 
+/// The `p` field of an object value.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn field(v: &rekindle_wire::Value, p: rekindle_wire::PropId) -> Option<&rekindle_wire::Value> {
+    match v {
+        rekindle_wire::Value::Object(fields) => {
+            fields.iter().find(|(q, _)| *q == p).map(|(_, v)| v)
+        }
+        _ => None,
+    }
+}
+
 /// The emoji the guest shows, by the names its images give them
 /// (`emoji://<name>`).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) fn shown_emoji(guest: &rekindle_wire::Tree) -> std::collections::BTreeSet<String> {
     let uri = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
-    guest
-        .nodes()
-        .filter_map(|n| match guest.props().get(n.id, uri)? {
-            rekindle_wire::Value::Str(s) => Some(s.strip_prefix("emoji://")?.to_string()),
-            _ => None,
-        })
-        .collect()
+    let image = rekindle_wire::PropId::from_name("image").expect("`image` is a PropId");
+    let name = |v: &rekindle_wire::Value| match v {
+        rekindle_wire::Value::Str(s) => Some(s.strip_prefix("emoji://")?.to_string()),
+        _ => None,
+    };
+    let mut shown = std::collections::BTreeSet::new();
+    for n in guest.nodes() {
+        shown.extend(guest.props().get(n.id, uri).and_then(name));
+        // A message's emoji are images in its text's spans.
+        if let Some(rekindle_wire::Value::Array(spans)) =
+            guest.props().get(n.id, rekindle_wire::turn::SPANS)
+        {
+            shown.extend(
+                spans
+                    .iter()
+                    .filter_map(|s| field(field(s, image)?, uri))
+                    .filter_map(name),
+            );
+        }
+    }
+    shown
 }
 
 /// The rule that draws the packs' emoji (name to file) in place of the
-/// guest's own, on every image whose `uri` is `emoji://`.
+/// guest's own, on every image whose `uri` is `emoji://` and every image
+/// in a text's spans.
 fn emoji_rule(emoji: &BTreeMap<String, String>) -> RowRule {
     let uri = rekindle_wire::PropId::from_name("uri").expect("`uri` is a PropId");
     let to = emoji
@@ -676,10 +702,14 @@ fn emoji_rule(emoji: &BTreeMap<String, String>) -> RowRule {
         })
         .collect();
     RowRule {
-        select: Selector::Prefix {
-            prop: uri,
-            prefix: "emoji://".into(),
-        },
+        select: Selector::Any(vec![
+            Selector::Prefix {
+                prop: uri,
+                prefix: "emoji://".into(),
+            },
+            // A message's emoji, images in its text's spans.
+            Selector::HasCell(rekindle_wire::turn::SPANS),
+        ]),
         action: rekindle_wire_inject::RowAction::Map { prop: uri, to },
     }
 }
