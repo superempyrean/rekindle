@@ -6,6 +6,7 @@
 mod toolchain;
 
 mod accent_panel;
+mod collapse_sidebar;
 mod compact_mode;
 mod copy_user_urls;
 mod dearrow;

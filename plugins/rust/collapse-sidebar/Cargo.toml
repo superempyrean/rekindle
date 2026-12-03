@@ -1,0 +1,33 @@
+[package]
+name = "collapse-sidebar"
+version = "0.1.0"
+edition = "2024"
+description = "Collapse the server and channel lists with a button or a keybind."
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.rekindle]
+id = "dev.rekindle.collapse-sidebar"
+name = "Collapse Sidebar"
+capabilities = ["ui", "theming", "storage"]
+
+[[package.metadata.rekindle.settings]]
+key = "servers"
+type = "toggle"
+label = "Collapse the server list"
+default = true
+
+[[package.metadata.rekindle.settings]]
+key = "channels"
+type = "toggle"
+label = "Collapse the channel list"
+default = true
+
+[dependencies]
+rekindle-sdk = { path = "../../../crates/sdk" }
+
+[lints]
+workspace = true
