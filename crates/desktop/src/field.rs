@@ -95,9 +95,12 @@ pub struct Field {
     pub focus_at: u32,
     /// `RichTextState`'s `FocusHandle`.
     pub state_focus: u32,
-    /// The `RichTextState` method that checks its `FocusHandle`:
-    /// `(state, window, cx)`, called as each field is drawn.
+    /// The `RichTextState` method that checks its `FocusHandle`, called
+    /// as each field is drawn: `(state, window, cx)` in build 2208. Build
+    /// 2498's is a closure that takes the state second.
     pub state_check: u64,
+    /// Which of `state_check`'s arguments is the state: 0 or 1.
+    pub state_arg: u32,
 }
 
 fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
@@ -618,11 +621,13 @@ fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
     one_of("FocusHandle::is_focused", &found)
 }
 
-/// `RichTextState`'s `FocusHandle` and the method that checks it: the
-/// `add rcx, at` before the one call of `FocusHandle::is_focused` in the
-/// code that loads `rich_text/state.rs`'s panic locations, and the function
-/// that call is in.
-fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64)> {
+/// `RichTextState`'s `FocusHandle`, the method that checks it and which of
+/// its arguments is the state: the one call of `FocusHandle::is_focused`
+/// in the code that loads `rich_text/state.rs`'s panic locations, and the
+/// function that call is in. The handle's `rcx` is `add rcx, at` on the
+/// method's first argument, or `lea rcx, [r + at]` where `r` keeps an
+/// argument (build 2498: `mov r15, rdx`).
+fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64, u32)> {
     let is_focused = is_focused(image, focus_at)?;
     let mut users: Vec<u64> = image
         .leas_into(&state_locations(image))
@@ -645,19 +650,48 @@ fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64)> {
         let Some(k) = insns.iter().position(|i| i.ip() == site) else {
             continue;
         };
-        if let Some(add) = k.checked_sub(1).map(|p| &insns[p])
-            && add.mnemonic() == Mnemonic::Add
-            && add.op0_kind() == OpKind::Register
-            && add.op0_register() == Register::RCX
+        // The last of the few instructions before the call that sets `rcx`.
+        let Some(set) = insns[k.saturating_sub(3)..k]
+            .iter()
+            .rev()
+            .find(|i| i.op0_kind() == OpKind::Register && i.op0_register() == Register::RCX)
+        else {
+            continue;
+        };
+        if set.mnemonic() == Mnemonic::Add
             && matches!(
-                add.op1_kind(),
+                set.op1_kind(),
                 OpKind::Immediate32to64 | OpKind::Immediate8to64
             )
         {
             found.push((
-                u32::try_from(add.immediate32to64()).context("a negative offset")?,
+                u32::try_from(set.immediate32to64()).context("a negative offset")?,
                 f,
+                0,
             ));
+        } else if set.mnemonic() == Mnemonic::Lea
+            && !matches!(
+                set.memory_base(),
+                Register::RIP | Register::RSP | Register::RBP | Register::None
+            )
+            && set.memory_index() == Register::None
+        {
+            const ARGS: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
+            let kept = insns.iter().take(24).find_map(|i| {
+                (i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Register
+                    && i.op0_register() == set.memory_base()
+                    && i.op1_kind() == OpKind::Register)
+                    .then(|| ARGS.iter().position(|&a| a == i.op1_register()))
+                    .flatten()
+            });
+            if let Some(arg) = kept {
+                found.push((
+                    u32::try_from(set.memory_displacement64()).context("a large offset")?,
+                    f,
+                    u32::try_from(arg)?,
+                ));
+            }
         }
     }
     found.sort_unstable();
@@ -686,7 +720,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
         _ => bail!("FieldState::new clears {slots:#x?}, and set_value {pending:#x}"),
     };
     let (window_focus, focus_at) = window_focus(image)?;
-    let (state_focus, state_check) = state_focus(image, focus_at)?;
+    let (state_focus, state_check, state_arg) = state_focus(image, focus_at)?;
     Ok(Field {
         cx_new,
         cx_new_multiline,
@@ -704,6 +738,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Field> {
         focus_at,
         state_focus,
         state_check,
+        state_arg,
     })
 }
 
@@ -739,5 +774,6 @@ mod tests {
         assert_eq!(f.focus_at, 0x3888);
         assert_eq!(f.state_focus, 0x208);
         assert_eq!(rva(f.state_check), 0x62fc5b0);
+        assert_eq!(f.state_arg, 0);
     }
 }

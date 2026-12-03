@@ -666,8 +666,9 @@ fn strings(target: Target) -> Vec<String> {
         .collect()
 }
 
-/// Whether a `mov reg, rdx` is among the first 24 instructions at `start`,
-/// before anything else writes `rdx`.
+/// Whether the first 24 instructions at `start` keep `rdx`, before anything
+/// else writes it: `mov reg, rdx`, or a spill to the frame, `mov [rbp|rsp +
+/// d], rdx`. Build 2498's user menu builder only spills it.
 fn keeps_rdx(image: &Image<'_>, start: u64) -> bool {
     let Some(code) = image.read(start, 0x80) else {
         return false;
@@ -676,8 +677,13 @@ fn keeps_rdx(image: &Image<'_>, start: u64) -> bool {
         .into_iter()
         .take(24)
     {
+        let kept_in = match insn.op0_kind() {
+            OpKind::Register => true,
+            OpKind::Memory => matches!(insn.memory_base(), Register::RBP | Register::RSP),
+            _ => false,
+        };
         if insn.mnemonic() == Mnemonic::Mov
-            && insn.op0_kind() == OpKind::Register
+            && kept_in
             && insn.op1_kind() == OpKind::Register
             && insn.op1_register() == Register::RDX
         {
