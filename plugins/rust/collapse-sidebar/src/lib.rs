@@ -7,7 +7,7 @@ use rekindle_sdk::prelude::*;
 use rekindle_sdk::slots::UiError;
 use rekindle_sdk::theme::SurfaceStyle;
 
-const BUTTON: &str = "toggle";
+const BUTTON: &str = "collapse";
 const KEYBIND: &str = "toggle";
 /// Each list, and the setting that says whether it collapses.
 const LISTS: [(&str, &str); 2] = [("guild-list", "servers"), ("channel-list", "channels")];

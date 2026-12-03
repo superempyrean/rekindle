@@ -19,9 +19,9 @@ fn the_header_button_collapses_both_lists_and_shows_them_again() {
     let items = h.slot_items("channel.toolbar");
     assert_eq!(items.len(), 1);
     let here = h.current_channel();
-    h.click_slot("toggle", here.clone());
+    h.click_slot("collapse", here.clone());
     assert!(hidden(&h, "guild-list") && hidden(&h, "channel-list"));
-    h.click_slot("toggle", here);
+    h.click_slot("collapse", here);
     assert!(!hidden(&h, "guild-list") && !hidden(&h, "channel-list"));
 }
 
