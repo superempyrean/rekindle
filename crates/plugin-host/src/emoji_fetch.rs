@@ -6,7 +6,9 @@
 //! public name, as for a plugin's `network` hosts, and the reply is an SVG
 //! (`image/svg+xml`) of at most [`MAX_BYTES`]. One URL fetches at most
 //! [`MAX_FILES`] emoji. A fetched file is kept on disk under the hash of
-//! its URL, with the hash of its bytes, so the next launch has it at once.
+//! its URL, with the hash of its bytes, and its URL is listed in
+//! [`INDEX`]. The first time a launch sees a pack's URL it loads every file
+//! it kept for it, before the client asks for any.
 //! An emoji that can't be fetched keeps the client's own.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -22,6 +24,8 @@ use crate::net::{HttpRequest, Method, NetClient, NetLimits};
 pub const MAX_BYTES: usize = 256 * 1024;
 /// The most emoji one pack's URL fetches, those that failed included.
 pub const MAX_FILES: usize = 4096;
+/// The file in the fetcher's dir that lists the URL of each file kept.
+pub const INDEX: &str = "fetched.txt";
 
 /// The emoji fetched so far, and those waiting.
 pub struct EmojiFetch {
@@ -43,6 +47,8 @@ struct State {
     queue: VecDeque<String>,
     /// How many URLs each template has asked for.
     asked: BTreeMap<String, usize>,
+    /// The templates whose kept files were loaded.
+    loaded: BTreeSet<String>,
     /// Counts the files fetched, so a reader can tell new ones arrived.
     generation: u64,
     worker: bool,
@@ -69,6 +75,9 @@ impl EmojiFetch {
             return;
         }
         let mut state = self.lock();
+        if state.loaded.insert(template.to_string()) {
+            self.shared.load_kept(&mut state, template);
+        }
         let mut queued = false;
         for name in names {
             let Some(name) = emoji_name(&name) else {
@@ -223,10 +232,46 @@ impl Shared {
     }
 
     fn keep(&self, url: &str, bytes: &[u8]) {
+        use std::io::Write as _;
         let (file, sum) = self.paths(url);
         let _ = std::fs::create_dir_all(&self.dir)
             .and_then(|()| std::fs::write(&file, bytes))
-            .and_then(|()| std::fs::write(&sum, hex(&Sha256::digest(bytes))));
+            .and_then(|()| std::fs::write(&sum, hex(&Sha256::digest(bytes))))
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.dir.join(INDEX))
+            })
+            .and_then(|mut f| writeln!(f, "{url}"));
+    }
+
+    /// Load the files kept for `template`'s URLs on an earlier launch.
+    fn load_kept(&self, state: &mut State, template: &str) {
+        let Ok(index) = std::fs::read_to_string(self.dir.join(INDEX)) else {
+            return;
+        };
+        let (head, tail) = template
+            .split_once("{codepoints}")
+            .unwrap_or((template, ""));
+        for url in index.lines().map(str::trim) {
+            let ours = url
+                .strip_prefix(head)
+                .and_then(|r| r.strip_suffix(tail))
+                .is_some_and(|n| emoji_name(n).is_some());
+            if !ours || state.done.contains_key(url) {
+                continue;
+            }
+            let asked = state.asked.entry(template.to_string()).or_default();
+            if *asked >= MAX_FILES {
+                break;
+            }
+            if let Some(file) = self.cached(url) {
+                *asked += 1;
+                state.done.insert(url.to_string(), Some(file));
+                state.generation += 1;
+            }
+        }
     }
 
     fn paths(&self, url: &str) -> (PathBuf, PathBuf) {
@@ -354,6 +399,12 @@ mod tests {
         let (again, asked) = fetcher(dir.path());
         again.want(T, ["1f525".to_string()]);
         assert_eq!(&*again.files(T)["1f525"], b"<svg/>");
+        assert_eq!(*asked.lock().unwrap(), 0);
+        // A new launch that sees the URL loads its kept files before the
+        // client asks for them.
+        let (fresh, asked) = fetcher(dir.path());
+        fresh.want(T, []);
+        assert_eq!(fresh.files(T).keys().collect::<Vec<_>>(), ["1f525"]);
         assert_eq!(*asked.lock().unwrap(), 0);
         // A changed file on disk is fetched again.
         let (file, _) = again.shared.paths("https://packs.example/e/1f525.svg");
