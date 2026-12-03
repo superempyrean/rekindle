@@ -224,10 +224,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
     let (initialize, style_at, style_fn) =
         initialize.context("div() no longer calls a StyleRefinement initializer")?;
     let children = children(image, &instructions)?;
-    let vtable = crate::symbols::div_vtables(image)?
-        .first()
-        .copied()
-        .context("no Drawable<Div> vtable")?;
+    let vtable = id_vtable(image)?;
     let into_any = into_any_function(image, vtable)?;
     let paint = paint_entry(image, vtable)?;
 
@@ -242,6 +239,46 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
         into_any,
         paint,
         children,
+    })
+}
+
+/// The first `Drawable<Div>` vtable whose `request_layout` reads the
+/// element's id.
+fn id_vtable(image: &Image<'_>) -> Result<u64> {
+    crate::symbols::div_vtables(image)?
+        .into_iter()
+        .find(|&v| pushes_id(image, v))
+        .context("no Drawable<Div> vtable whose request_layout reads an element id")
+}
+
+/// Whether the `request_layout` of the `Drawable` with `vtable` (its
+/// `+0x20` entry, through a `jmp` thunk) reads the element's id: it tests an
+/// `Option<ElementId>` for `None` with `cmp byte [..], 0xff`. Build 2208's
+/// `Div` and `Stateful<Div>` share one that does. On build 2498 the plain
+/// `Div`'s passes no id, so a `Div` built through it never reaches the
+/// window's id stack, and only `Stateful<Div>`'s vtable reads one.
+fn pushes_id(image: &Image<'_>, vtable: u64) -> bool {
+    let Some(mut entry) = image.qword(vtable + 0x20) else {
+        return false;
+    };
+    if let Ok(thunk) = decode(image, entry, entry + 5)
+        && let Some(jmp) = thunk.first()
+        && jmp.mnemonic() == Mnemonic::Jmp
+        && jmp.op0_kind() == OpKind::NearBranch64
+    {
+        entry = jmp.near_branch64();
+    }
+    let Some((start, end)) = image.function(entry) else {
+        return false;
+    };
+    decode(image, start, end).is_ok_and(|code| {
+        code.iter().any(|insn| {
+            insn.mnemonic() == Mnemonic::Cmp
+                && insn.op0_kind() == OpKind::Memory
+                && insn.memory_size() == iced_x86::MemorySize::UInt8
+                && insn.op1_kind() == OpKind::Immediate8
+                && insn.immediate8() == 0xFF
+        })
     })
 }
 
