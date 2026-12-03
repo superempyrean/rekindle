@@ -66,41 +66,87 @@ pub fn mode_for(client: &Path) -> LoadMode {
 }
 
 /// Open the client for the user, with rekindle loaded the way this install
-/// records ([`LoadMode`]).
+/// records ([`LoadMode`]). `Ok(Some(why))` if the client opened without
+/// plugins.
 ///
 /// In shim mode the shim is already beside the client, so this is a plain
-/// launch. In inject mode the launcher starts the client and loads the best
-/// installed host into it; a host that won't load falls back to opening the
-/// client stock (no plugins), so rekindle never keeps the client from
-/// starting.
-pub fn open_client(install: &Install, client: &Path) -> anyhow::Result<()> {
+/// launch, and the shim records how it went. In inject mode the launcher
+/// starts the client, loads the best installed host into it and waits for the
+/// host's report ([`Install::report_path`]), which [`record_open`] records. A
+/// host that won't load falls back to opening the client stock (no plugins),
+/// so rekindle never keeps the client from starting.
+pub fn open_client(install: &Install, client: &Path) -> anyhow::Result<Option<String>> {
     let state = install.state()?;
     match state.mode {
-        LoadMode::Shim => launch::open(client),
+        LoadMode::Shim => launch::open(client).map(|()| None),
         LoadMode::Inject => {
             // Bad versions are already out of `candidates`; take the best one
             // whose host is on disk.
-            let dir = state
+            let found = state
                 .candidates()
                 .into_iter()
-                .map(|v| install.version_dir(&v))
-                .find(|d| inject::host_in(d).is_file());
-            let Some(dir) = dir else {
+                .find(|v| inject::host_in(&install.version_dir(v)).is_file());
+            let Some(v) = found else {
                 install.log("no installed version to load; opening the client without plugins");
-                return launch::open(client);
+                launch::open(client)?;
+                return Ok(Some("no installed version of rekindle can load".into()));
             };
-            match inject::open(client, &dir) {
-                Ok(()) => Ok(()),
+            let report = install.report_path();
+            let _ = std::fs::remove_file(&report);
+            install.log(&format!("opening {} with {v}", client.display()));
+            match inject::open(client, &install.version_dir(&v), &report) {
+                Ok(verdict) => Ok(record_open(install, &v, verdict)),
                 Err(e) => {
                     install.log(&format!(
                         "the host didn't load ({e:#}); opening {} without plugins",
                         client.display()
                     ));
-                    launch::open(client)
+                    launch::open(client)?;
+                    Ok(Some(format!("rekindle's host didn't load: {e:#}")))
                 }
             }
         }
     }
+}
+
+/// Record what the host of `v` reported after [`open_client`] started the
+/// client with it, and log it. Returns why rekindle didn't start, if it
+/// reported that it couldn't. A version that has started before stays
+/// ([`State::failed`]). No report at all (the client ended first, or the
+/// wait timed out) is only logged: the user may have closed the client.
+pub fn record_open(install: &Install, v: &str, verdict: Verdict) -> Option<String> {
+    let mut state = match install.state() {
+        Ok(s) => s,
+        Err(e) => {
+            install.log(&format!(
+                "reading the state after opening the client: {e:#}"
+            ));
+            return None;
+        }
+    };
+    let why = match verdict {
+        Verdict::Up(report) => {
+            install.log(&format!("{v} came up: {report}"));
+            state.started(v);
+            None
+        }
+        Verdict::Refused(why) => {
+            let bad = state.failed(v);
+            install.log(&format!(
+                "{v} didn't start in the client{}: {why}",
+                if bad { " (marked bad)" } else { "" }
+            ));
+            Some(why)
+        }
+        Verdict::NoReport(why) => {
+            install.log(&format!("{v}: {why}"));
+            return None;
+        }
+    };
+    if let Err(e) = install.save(&state) {
+        install.log(&format!("saving the state: {e:#}"));
+    }
+    why
 }
 
 /// The Start Menu shortcut that opens the client through rekindle, placed
@@ -215,4 +261,78 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
         let _ = launch::unplace(client);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> Install {
+        let dir = std::env::temp_dir().join(format!(
+            "rekindle-launcher-open-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let install = Install::new(dir);
+        install
+            .save(&State {
+                format: 1,
+                current: Some("0.2.0".into()),
+                mode: LoadMode::Inject,
+                ..Default::default()
+            })
+            .unwrap();
+        install
+    }
+
+    #[test]
+    fn a_host_that_reports_it_cant_start_is_shown_and_recorded() {
+        let install = scratch("refused");
+        let why = "rekindle couldn't start inside the client: error=hooks:no anchor";
+
+        // Never started before: marked bad, and the user is told why.
+        assert_eq!(
+            record_open(&install, "0.2.0", Verdict::Refused(why.into())).as_deref(),
+            Some(why)
+        );
+        assert!(install.state().unwrap().bad.contains("0.2.0"));
+
+        // Started on an earlier client: kept, and the user is told again.
+        let mut s = install.state().unwrap();
+        s.bad.clear();
+        s.current = Some("0.2.0".into());
+        s.started("0.2.0");
+        install.save(&s).unwrap();
+        assert_eq!(
+            record_open(&install, "0.2.0", Verdict::Refused(why.into())).as_deref(),
+            Some(why)
+        );
+        let s = install.state().unwrap();
+        assert!(s.bad.is_empty() && s.current.as_deref() == Some("0.2.0"));
+
+        let log = std::fs::read_to_string(install.log_path()).unwrap();
+        assert!(
+            log.contains("0.2.0 didn't start in the client (marked bad)"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(install.root());
+    }
+
+    #[test]
+    fn a_host_that_comes_up_or_never_reports_shows_nothing() {
+        let install = scratch("up");
+        assert_eq!(
+            record_open(&install, "0.2.0", Verdict::Up("host ready=true".into())),
+            None
+        );
+        assert!(install.state().unwrap().healthy.contains("0.2.0"));
+        let ended = "the client ended before rekindle reported (0.3 s)";
+        assert_eq!(
+            record_open(&install, "0.2.0", Verdict::NoReport(ended.into())),
+            None
+        );
+        let log = std::fs::read_to_string(install.log_path()).unwrap();
+        assert!(log.contains(ended), "the bare launch says why: {log}");
+        let _ = std::fs::remove_dir_all(install.root());
+    }
 }

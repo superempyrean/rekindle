@@ -30,6 +30,15 @@ pub enum Page {
     InstalledPlain {
         details: String,
     },
+    /// The client opened, but rekindle reported from inside it that it
+    /// couldn't start, so it runs without plugins. Offer the update check.
+    StartedPlain {
+        details: String,
+    },
+    /// What the update check did.
+    Updated {
+        text: String,
+    },
     Uninstall {
         delete_plugins: bool,
     },
@@ -48,7 +57,11 @@ pub enum Page {
 pub enum Job {
     Install,
     Launch,
-    Uninstall { delete_plugins: bool },
+    /// Check the release channel for a newer rekindle.
+    Update,
+    Uninstall {
+        delete_plugins: bool,
+    },
 }
 
 impl Job {
@@ -57,6 +70,7 @@ impl Job {
         match self {
             Job::Install => "Installing rekindle…".into(),
             Job::Launch => format!("Starting {CLIENT}…"),
+            Job::Update => "Checking for updates…".into(),
             Job::Uninstall { .. } => "Removing rekindle…".into(),
         }
     }
@@ -80,7 +94,8 @@ pub enum Action {
 #[derive(Debug)]
 pub enum Outcome {
     Done,
-    /// The client started without rekindle, and why.
+    /// The client started without rekindle, and why. For [`Job::Update`],
+    /// what the check did.
     Plain(String),
     Failed(anyhow::Error),
 }
@@ -121,6 +136,12 @@ impl Model {
         })
     }
 
+    /// The window shown when the client opened but rekindle couldn't start
+    /// in it.
+    pub fn started_plain(details: String) -> Self {
+        Self::showing(Page::StartedPlain { details })
+    }
+
     /// A window that says what failed.
     pub fn problem(e: &anyhow::Error) -> Self {
         Self::showing(problem(e))
@@ -150,8 +171,9 @@ impl Model {
             },
             Page::InstallDone => format!("Open {CLIENT}"),
             Page::InstalledPlain { .. } => "Try again".into(),
+            Page::StartedPlain { .. } => "Check for updates".into(),
             Page::Uninstall { .. } => "Uninstall".into(),
-            Page::Uninstalled | Page::Problem { .. } => "Close".into(),
+            Page::Uninstalled | Page::Problem { .. } | Page::Updated { .. } => "Close".into(),
             Page::Working(_) | Page::Closed => return None,
         })
     }
@@ -162,7 +184,7 @@ impl Model {
             (Page::Working(_), _) => None,
             (_, Action::Close)
             | (Page::Uninstall { .. }, Action::Cancel)
-            | (Page::Uninstalled | Page::Problem { .. }, Action::Primary) => {
+            | (Page::Uninstalled | Page::Problem { .. } | Page::Updated { .. }, Action::Primary) => {
                 self.page = Page::Closed;
                 None
             }
@@ -183,6 +205,7 @@ impl Model {
             ) => Some(self.start(Job::Install)),
             (Page::Installed { .. } | Page::InstallDone, Action::Open)
             | (Page::InstallDone, Action::Primary) => Some(self.start(Job::Launch)),
+            (Page::StartedPlain { .. }, Action::Primary) => Some(self.start(Job::Update)),
             (Page::Installed { .. }, Action::StartUninstall) => {
                 self.page = Page::Uninstall {
                     delete_plugins: false,
@@ -221,15 +244,26 @@ impl Model {
                     .is_some_and(|c| crate::mode_for(c) == crate::state::LoadMode::Inject);
                 Page::InstallDone
             }
-            // Opening the client is the whole job; placing rekindle beside
-            // it, and saying when that failed, happened at install.
-            (Job::Launch, _) => Page::Closed,
+            // Injected, the host reports whether it started; a shim client's
+            // start was checked at install.
+            (Job::Launch, Outcome::Plain(details)) => Page::StartedPlain { details },
+            (Job::Update, Outcome::Plain(text)) => Page::Updated { text },
+            (Job::Launch | Job::Update, Outcome::Done) => Page::Closed,
             (Job::Uninstall { .. }, _) => Page::Uninstalled,
         };
     }
 }
 
 impl Model {
+    /// The text of a page that only says what happened: what the update
+    /// check did, or that rekindle was removed.
+    pub fn note(&self) -> String {
+        match &self.page {
+            Page::Updated { text } => text.clone(),
+            _ => format!("rekindle was removed. {CLIENT} is still installed."),
+        }
+    }
+
     /// The line under "rekindle is installed": how the user opens the
     /// client with plugins from now on.
     pub fn done_note(&self) -> String {
@@ -292,6 +326,35 @@ mod tests {
         m.finished(&Job::Install, Outcome::Done);
         assert_eq!(m.page, Page::InstallDone);
         run(&mut m, Action::Primary, || Outcome::Done);
+        assert_eq!(m.page, Page::Closed);
+    }
+
+    #[test]
+    fn a_client_rekindle_couldnt_start_in_offers_the_update_check() {
+        let mut m = Model::setup("0.2.0", None, Some("C:/Discord/Discord.exe".into()));
+        m.page = Page::InstallDone;
+        run(&mut m, Action::Primary, || {
+            Outcome::Plain("error=hooks:no anchor".into())
+        });
+        assert_eq!(
+            m.page,
+            Page::StartedPlain {
+                details: "error=hooks:no anchor".into()
+            }
+        );
+        assert_eq!(m.primary_label().as_deref(), Some("Check for updates"));
+        assert_eq!(m.act(Action::Primary), Some(Job::Update));
+        m.finished(
+            &Job::Update,
+            Outcome::Plain("rekindle is up to date.".into()),
+        );
+        assert_eq!(
+            m.page,
+            Page::Updated {
+                text: "rekindle is up to date.".into()
+            }
+        );
+        m.act(Action::Primary);
         assert_eq!(m.page, Page::Closed);
     }
 

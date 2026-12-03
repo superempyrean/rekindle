@@ -13,6 +13,21 @@ use anyhow::Result;
 /// The per-user uninstall entry's key, under `HKEY_CURRENT_USER`.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\rekindle";
 
+/// The uninstall entry of the install this program works on: [`UNINSTALL_KEY`]
+/// for the usual install, none for one `$REKINDLE_INSTALL_ROOT` moves. A
+/// scratch or test install then leaves the real install's entry alone.
+pub fn uninstall_key() -> Option<&'static str> {
+    uninstall_key_for(std::env::var_os(rekindle_install::ROOT_ENV).as_deref())
+}
+
+/// [`uninstall_key`], given `$REKINDLE_INSTALL_ROOT`.
+pub fn uninstall_key_for(root_override: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    match root_override {
+        Some(r) if !r.is_empty() => None,
+        _ => Some(UNINSTALL_KEY),
+    }
+}
+
 /// The `ShowWindow` command for a window opened the usual way.
 pub const SW_SHOWNORMAL: i32 = 1;
 
@@ -897,5 +912,22 @@ mod tests {
         };
         let _ = std::fs::remove_file(&out);
         assert_eq!(got.trim(), "OFF");
+    }
+}
+
+#[cfg(test)]
+mod uninstall_key_tests {
+    use std::ffi::OsStr;
+
+    use super::{UNINSTALL_KEY, uninstall_key_for};
+
+    #[test]
+    fn only_the_usual_install_writes_the_uninstall_entry() {
+        assert_eq!(uninstall_key_for(None), Some(UNINSTALL_KEY));
+        assert_eq!(uninstall_key_for(Some(OsStr::new(""))), Some(UNINSTALL_KEY));
+        assert_eq!(
+            uninstall_key_for(Some(OsStr::new(r"C:\scratch\root"))),
+            None
+        );
     }
 }

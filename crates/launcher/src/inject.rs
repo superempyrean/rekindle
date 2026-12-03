@@ -32,6 +32,7 @@
 //! copy [`crate::macos::prepare`] makes.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rekindle_install::{HOST_DLL, INJECT_HOST_DLL};
 
@@ -149,6 +150,43 @@ pub fn host_in(version_dir: &Path) -> std::path::PathBuf {
     }
 }
 
+/// How long [`open`] waits for the host's report. The first launch after a
+/// client update resolves cold, which took minutes on the test machine.
+pub const OPEN_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// Wait for the host's one-line report in `report` while `running` says the
+/// client is up, for at most `timeout`, and read what it says.
+pub fn await_report(
+    report: &Path,
+    mut running: impl FnMut() -> bool,
+    timeout: Duration,
+) -> crate::launch::Verdict {
+    use crate::launch::Verdict;
+    let started = Instant::now();
+    let secs = || started.elapsed().as_secs_f32();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(report)
+            && !text.trim().is_empty()
+        {
+            let text = text.trim().to_string();
+            return match rekindle_install::healthy(&text) {
+                Ok(()) => Verdict::Up(text),
+                Err(e) => Verdict::Refused(format!("{e:#}")),
+            };
+        }
+        if !running() {
+            return Verdict::NoReport(format!(
+                "the client ended before rekindle reported ({:.1} s)",
+                secs()
+            ));
+        }
+        if started.elapsed() >= timeout {
+            return Verdict::NoReport(format!("rekindle didn't report within {timeout:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[cfg(test)]
 mod parse_tests {
     use super::*;
@@ -227,6 +265,52 @@ mod parse_tests {
         let flags = dependent_load_flags_of(Path::new(&exe)).expect("a load config");
         assert_eq!(flags & SYSTEM32_ONLY, SYSTEM32_ONLY, "flags {flags:#x}");
         assert!(prefers_system32_only(Path::new(&exe)));
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use crate::launch::Verdict;
+
+    fn report(name: &str, text: Option<&str>) -> std::path::PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("rekindle-report-{name}-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        if let Some(t) = text {
+            std::fs::write(&p, t).unwrap();
+        }
+        p
+    }
+
+    #[test]
+    fn the_hosts_report_is_read_while_the_client_runs() {
+        let ms = Duration::from_millis(200);
+        let p = report("up", Some("rekindle-phoenix-host pid=1 ready=true\n"));
+        assert!(
+            matches!(await_report(&p, || true, ms), Verdict::Up(r) if r.ends_with("ready=true"))
+        );
+        let p = report(
+            "refused",
+            Some("rekindle-phoenix-host pid=1 error=hooks:no Window.layout_engine check\n"),
+        );
+        match await_report(&p, || true, ms) {
+            Verdict::Refused(why) => assert!(
+                why.ends_with("error=hooks:no Window.layout_engine check"),
+                "{why}"
+            ),
+            v => panic!("{v:?}"),
+        }
+        let p = report("ended", None);
+        assert!(
+            matches!(await_report(&p, || false, ms), Verdict::NoReport(w) if w.contains("ended"))
+        );
+        assert!(
+            matches!(await_report(&p, || true, ms), Verdict::NoReport(w) if w.contains("within"))
+        );
+        for n in ["up", "refused"] {
+            let _ = std::fs::remove_file(report(n, None));
+        }
     }
 }
 
@@ -474,16 +558,22 @@ mod imp {
         Ok(())
     }
 
-    /// Start `client` with the host of `version_dir`, for the user. The client
-    /// is left running.
-    pub fn open(client: &Path, version_dir: &Path) -> Result<()> {
+    /// Start `client` with the host of `version_dir`, for the user, and wait
+    /// for the host's report in `report` ([`super::await_report`]). The
+    /// client is left running.
+    pub fn open(client: &Path, version_dir: &Path, report: &Path) -> Result<Verdict> {
         let overrides = [
             (env::INSTALLED, OsStr::new("1")),
             (env::HOST_DIR, version_dir.as_os_str()),
+            (env::HANDSHAKE, report.as_os_str()),
             ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
         ];
-        let _ = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
-        Ok(())
+        let injected = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
+        Ok(super::await_report(
+            report,
+            || injected.running(),
+            super::OPEN_TIMEOUT,
+        ))
     }
 
     /// Start `client` with the host of `version_dir` off the desktop, read the
@@ -656,14 +746,21 @@ mod preload {
             .with_context(|| format!("starting {}", client_abs.display()))
     }
 
-    /// Start `client` with the host of `version_dir`, for the user.
-    pub fn open(client: &Path, version_dir: &Path) -> Result<()> {
+    /// Start `client` with the host of `version_dir`, for the user, and wait
+    /// for the host's report in `report` ([`super::await_report`]). The
+    /// client is left running.
+    pub fn open(client: &Path, version_dir: &Path, report: &Path) -> Result<Verdict> {
         let overrides = [
             (env::INSTALLED, OsStr::new("1")),
             (env::HOST_DIR, version_dir.as_os_str()),
+            (env::HANDSHAKE, report.as_os_str()),
         ];
-        start(client, &host_in(version_dir), &overrides)?;
-        Ok(())
+        let mut child = start(client, &host_in(version_dir), &overrides)?;
+        Ok(super::await_report(
+            report,
+            || child.try_wait().ok().flatten().is_none(),
+            super::OPEN_TIMEOUT,
+        ))
     }
 
     /// Start `client` with the host of `version_dir`, read the host's
@@ -734,7 +831,11 @@ mod preload {
 pub use preload::{PRELOAD, check, open, start};
 
 #[cfg(not(any(windows, unix)))]
-pub fn open(_client: &Path, _version_dir: &Path) -> anyhow::Result<()> {
+pub fn open(
+    _client: &Path,
+    _version_dir: &Path,
+    _report: &Path,
+) -> anyhow::Result<crate::launch::Verdict> {
     anyhow::bail!("loading the host by injection isn't available on this platform")
 }
 

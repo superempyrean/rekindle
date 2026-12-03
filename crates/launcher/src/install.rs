@@ -140,6 +140,7 @@ pub fn uninstall(install: &Install, uninstall_key: Option<&str>) -> Result<()> {
         install.state_path(),
         install.log_path(),
         install.old_log_path(),
+        install.report_path(),
     ] {
         let _ = std::fs::remove_file(f);
     }

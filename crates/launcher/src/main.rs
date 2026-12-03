@@ -6,7 +6,8 @@
 //! - no arguments, run from a download: the setup window (install, or
 //!   update, repair, open and uninstall when it's installed already).
 //! - no arguments, installed: open the client (the shim is already beside
-//!   it). A window shows only if the client can't be opened.
+//!   it, or the launcher injects the host). A window shows only if the client
+//!   can't be opened, or rekindle reports from inside it that it couldn't start.
 //! - `--uninstall`: what Settings › Apps runs (the uninstall window).
 //! - `--check [--client <exe>] [--framework <dir>] [--inject|--shim]`: run the
 //!   client off the desktop with a version's host (placed beside it as a shim,
@@ -28,6 +29,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -71,8 +73,12 @@ fn main() {
             .chain(args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
-        if win::start_through_explorer(&me, &again, win::SW_SHOWNORMAL).is_ok() {
-            return;
+        match win::start_through_explorer(&me, &again, win::SW_SHOWNORMAL) {
+            Ok(()) => {
+                log_installed(&format!("started again through Explorer: {}", me.display()));
+                return;
+            }
+            Err(e) => log_installed(&format!("starting again through Explorer: {e:#}")),
         }
     }
     let cli = !args.is_empty() && args[0] != "--uninstall";
@@ -80,12 +86,26 @@ fn main() {
         win::attach_console();
     }
     if let Err(e) = run(&args) {
+        log_installed(&format!(
+            "{}: {e:#}",
+            args.first().map_or("launch", String::as_str)
+        ));
         if cli {
             eprintln!("rekindle: {e:#}");
         } else if show(Model::problem(&e), Real::none()).is_err() {
             win::tell("rekindle", &format!("{e:#}"), Icon::Error);
         }
         std::process::exit(1);
+    }
+}
+
+/// Log a line to the install's `launcher.log`, if rekindle is installed.
+fn log_installed(line: &str) {
+    if let Ok(root) = Install::default_root() {
+        let install = Install::new(root);
+        if install.is_installed() {
+            install.log(line);
+        }
     }
 }
 
@@ -217,7 +237,7 @@ impl Real {
                     exe: &self.exe,
                     bundle,
                     client: &client,
-                    uninstall_key: Some(win::UNINSTALL_KEY),
+                    uninstall_key: win::uninstall_key(),
                 })?;
                 install.log(&format!("installed {}", bundle.version));
                 place(install, &client)
@@ -227,9 +247,9 @@ impl Real {
                     Some(c) => c,
                     None => find_client(install)?,
                 };
-                rekindle_launcher::open_client(install, &client)?;
-                Ok(None)
+                rekindle_launcher::open_client(install, &client)
             }
+            Job::Update => update_text(install).map(Some),
             Job::Uninstall { delete_plugins } => {
                 uninstall(install, *delete_plugins)?;
                 Ok(None)
@@ -305,7 +325,7 @@ fn setup_dialogs(install: &Install, exe: &[u8], bundle: &Bundle) -> Result<()> {
         exe,
         bundle,
         client: &client,
-        uninstall_key: Some(win::UNINSTALL_KEY),
+        uninstall_key: win::uninstall_key(),
     })?;
     install.log(&format!("installed {}", bundle.version));
     match place(install, &client)? {
@@ -317,8 +337,10 @@ fn setup_dialogs(install: &Install, exe: &[u8], bundle: &Bundle) -> Result<()> {
                 ),
                 false,
             );
-            if open == Answer::Yes {
-                rekindle_launcher::open_client(install, &client)?;
+            if open == Answer::Yes
+                && let Some(why) = rekindle_launcher::open_client(install, &client)?
+            {
+                win::tell("rekindle", &couldnt_start(&why), Icon::Warning);
             }
         }
         Some(why) => {
@@ -334,17 +356,68 @@ fn setup_dialogs(install: &Install, exe: &[u8], bundle: &Bundle) -> Result<()> {
     Ok(())
 }
 
-/// Installed, run bare (there is no shortcut): open the client. The shim is
-/// already beside it. Then check for a newer rekindle, which the next launch
-/// of the client loads.
+/// Installed, run bare (as the Start Menu shortcut runs it): open the client.
+/// Then check for a newer rekindle, which the next launch of the client loads.
+/// If rekindle reported from inside the client that it couldn't start, say so
+/// and offer the update check instead.
 fn launch_flow(install: &Install) -> Result<()> {
     let client = find_client(install)?;
-    rekindle_launcher::open_client(install, &client)
+    install.log(&format!(
+        "launch: opening {} ({} {})",
+        client.display(),
+        std::env::current_exe().unwrap_or_default().display(),
+        rekindle_launcher::LAUNCHER_VERSION
+    ));
+    let why = rekindle_launcher::open_client(install, &client)
         .with_context(|| format!("opening {CLIENT}"))?;
+    if let Some(why) = why {
+        let backend = Real {
+            install: Some(install.clone()),
+            exe: Vec::new(),
+            bundle: None,
+        };
+        if show(Model::started_plain(why.clone()), backend).is_err() {
+            win::tell("rekindle", &couldnt_start(&why), Icon::Warning);
+        }
+        return Ok(());
+    }
     if let Err(e) = check_for_update(install) {
         install.log(&format!("{e:#}"));
     }
     Ok(())
+}
+
+/// The message box for a client rekindle couldn't start in, where no window
+/// opens.
+fn couldnt_start(why: &str) -> String {
+    format!(
+        "rekindle is installed, but it couldn't start with {CLIENT}. {CLIENT} will open without plugins.
+
+{why}"
+    )
+}
+
+/// Run the update check for the window, and say what it did.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows window runs jobs")
+)]
+fn update_text(install: &Install) -> Result<String> {
+    let ran = check_for_update(install)?;
+    let mut text = match ran.as_ref().map(|r| &r.framework) {
+        Some(update::Checked::Downloaded(v)) => format!(
+            "rekindle {v} was downloaded. Close {CLIENT} and open it from the Start Menu again to try it."
+        ),
+        Some(update::Checked::UpToDate) => format!(
+            "rekindle is up to date. A version that starts with this {CLIENT} isn't out yet."
+        ),
+        None => "No release channel is configured.".into(),
+    };
+    if let Some(v) = ran.as_ref().and_then(|r| r.launcher.as_deref()) {
+        let _ = write!(text, " rekindle.exe was updated to {v}.");
+    }
+    install.log(&format!("update check: {text}"));
+    Ok(text)
 }
 
 /// Check the release channel: replace this program with a newer one,
@@ -412,7 +485,7 @@ fn start_on_login_flow(install: &Install, args: &[String]) -> Result<()> {
 /// Uninstall, and delete the user's plugins too if asked.
 fn uninstall(install: &Install, delete_plugins: bool) -> Result<()> {
     let home = rekindle_release::plugin_home()?;
-    install::uninstall(install, Some(win::UNINSTALL_KEY))?;
+    install::uninstall(install, win::uninstall_key())?;
     if delete_plugins && home.is_dir() {
         std::fs::remove_dir_all(&home).with_context(|| format!("removing {}", home.display()))?;
     }

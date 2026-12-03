@@ -205,7 +205,7 @@ fn page(ui: &mut egui::Ui, m: &Model, record: &mut dyn FnMut(Action, &egui::Resp
             ui.add_space(8.0);
             record(Action::Close, &button(ui, "Close", SECONDARY, false));
         }
-        Page::InstalledPlain { details } => {
+        Page::InstalledPlain { details } | Page::StartedPlain { details } => {
             say(
                 ui,
                 &format!("rekindle is installed, but it couldn't start with {CLIENT}."),
@@ -232,11 +232,8 @@ fn page(ui: &mut egui::Ui, m: &Model, record: &mut dyn FnMut(Action, &egui::Resp
             ui.add_space(8.0);
             record(Action::Cancel, &button(ui, "Cancel", SECONDARY, false));
         }
-        Page::Uninstalled => {
-            say(
-                ui,
-                &format!("rekindle was removed. {CLIENT} is still installed."),
-            );
+        Page::Uninstalled | Page::Updated { .. } => {
+            say(ui, &m.note());
             ui.add_space(14.0);
             record(Action::Primary, &button(ui, &primary, BLURPLE, true));
         }
@@ -364,6 +361,8 @@ mod tests {
             Model::uninstall(),
             Model { page: Page::Uninstalled, ..Model::uninstall() },
             Model::problem(&anyhow::anyhow!("disk full").context("writing state.json")),
+            Model::started_plain("rekindle couldn't start inside the client: error=hooks:no Window.layout_engine check before the calls".into()),
+            Model { page: Page::Updated { text: "rekindle is up to date.".into() }, ..Model::uninstall() },
         ];
         for m in &pages {
             assert_eq!(

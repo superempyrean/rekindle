@@ -10,6 +10,7 @@
 //!   versions\<version>\           rekindle's own files: the host library, recovered data, plugins
 //!   launcher.log                  what the last launches did
 //!   launcher.log.old              the log before it, once it passed 1 MB
+//!   host-report.txt               the injected host's report from the last launch
 //! ```
 //!
 //! The user's plugins and their settings are not here: they live in the
@@ -433,6 +434,12 @@ impl Install {
     /// The log [`Install::log`] moved aside when it passed 1 MB.
     pub fn old_log_path(&self) -> PathBuf {
         self.root.join("launcher.log.old")
+    }
+
+    /// Where a host the launcher injects for the user writes its one-line
+    /// report ([`env::HANDSHAKE`]), read by [`healthy`].
+    pub fn report_path(&self) -> PathBuf {
+        self.root.join("host-report.txt")
     }
 
     /// Whether rekindle is installed here.
