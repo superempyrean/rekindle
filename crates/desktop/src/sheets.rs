@@ -9,11 +9,13 @@
 //! the body, and reads it back with one function, [`CacheRead::read`]:
 //! `read(out, cache, url: *const u8, url_len, max_bytes) -> out`. Its
 //! result is `2` for none; otherwise the body is a `Vec<u8>` (`capacity,
-//! pointer, length`) at [`CacheRead::body_at`].
+//! pointer, length`) at [`CacheRead::body_at`]. The media loader writes a
+//! body it fetched with [`CacheRead::write`], which takes ten words and
+//! borrows the body as a `&[u8]` among them.
 //!
 //! The read and the write both load the magic. The read compares the
 //! file's start with it, `lea r8, magic; push 8; pop r9; call`; the write
-//! appends it, with the magic in `rdx`. The read fills its result last: a
+//! appends it, `lea rdx, magic`. The read fills its result last: a
 //! `movups [out + body_at], xmm` and `mov [out + body_at + 0x10], r`, then
 //! the tag, `setnz cl; mov [out], rcx`.
 
@@ -31,6 +33,7 @@ const SHEET: &[u8] = b"spritesheet-";
 pub struct CacheRead {
     pub read: u64,
     pub body_at: usize,
+    pub write: u64,
 }
 
 /// One of the picker's sprite sheets: its name, `spritesheet-<tone>-<size>`,
@@ -84,7 +87,7 @@ fn body_at(insns: &[Instruction]) -> Option<usize> {
 
 /// Find the HTTP cache's read in `image`.
 pub fn cache_read(image: &Image<'_>) -> Result<CacheRead> {
-    let mut found = Vec::new();
+    let (mut found, mut writes) = (Vec::new(), Vec::new());
     for (lea, _) in image.leas_into(&image.find(MAGIC)) {
         let Some((start, end)) = image.function(lea) else {
             continue;
@@ -95,17 +98,27 @@ pub fn cache_read(image: &Image<'_>) -> Result<CacheRead> {
         let Some(at) = insns.iter().position(|i| i.ip() == lea) else {
             continue;
         };
-        if insns[at].op0_register() != Register::R8 {
-            continue;
-        }
-        if let Some(body) = body_at(&insns) {
-            found.push((start, body));
+        match insns[at].op0_register() {
+            Register::R8 => {
+                if let Some(body) = body_at(&insns) {
+                    found.push((start, body));
+                }
+            }
+            Register::RDX => writes.push(start),
+            _ => {}
         }
     }
     found.sort_unstable();
     found.dedup();
+    writes.sort_unstable();
+    writes.dedup();
     let (read, body_at) = one_of("the HTTP cache's read", &found)?;
-    Ok(CacheRead { read, body_at })
+    let write = one_of("the HTTP cache's write", &writes)?;
+    Ok(CacheRead {
+        read,
+        body_at,
+        write,
+    })
 }
 
 /// The picker's sprite sheets: each `(name, url)` pair of the table whose
@@ -157,6 +170,7 @@ mod tests {
         let image = Image::parse(&bytes).unwrap();
         let r = cache_read(&image).unwrap();
         assert_eq!((r.read - image.base(), r.body_at), (0x79fc740, 0x10));
+        assert_eq!(r.write - image.base(), 0x79fd050);
         let s = sheets(&image).unwrap();
         let emoji = s.iter().find(|s| s.name == "spritesheet-emoji-40").unwrap();
         assert_eq!(
