@@ -283,6 +283,17 @@ pub struct Flow {
     pub cmps: Vec<Cmp>,
     /// Every image address the code formed, and where.
     pub addrs: Vec<(u64, u64)>,
+    /// The inline copies, `rep movsb` and `rep movsq`.
+    pub copies: Vec<Copy>,
+}
+
+/// An inline copy of `len` bytes from `src` to `dst`.
+#[derive(Clone, Copy, Debug)]
+pub struct Copy {
+    pub at: u64,
+    pub dst: Value,
+    pub src: Value,
+    pub len: Value,
 }
 
 impl Flow {
@@ -386,6 +397,7 @@ impl<'g> State<'g> {
                 returns: Vec::new(),
                 cmps: Vec::new(),
                 addrs: Vec::new(),
+                copies: Vec::new(),
             },
         }
     }
@@ -800,16 +812,17 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             }
             Mnemonic::Pop => {
                 if let Some(dst) = op_reg(0) {
-                    let sp = s.get(RSP);
-                    let top = s
+                    // The value the last store to the top of the stack left.
+                    let top = s.get(RSP);
+                    let v = s
                         .flow
                         .stores
-                        .last()
-                        .filter(|t| {
-                            t.base == sp && t.disp == 0 && t.width == 8 && sp != Value::Unknown
-                        })
-                        .map_or(Value::Unknown, |t| t.value);
-                    s.set(dst, top);
+                        .iter()
+                        .rev()
+                        .find(|st| st.base == top && st.disp == 0 && st.width == 8)
+                        .filter(|_| top != Value::Unknown)
+                        .map_or(Value::Unknown, |st| st.value);
+                    s.set(dst, v);
                 }
                 let sp = s.get(RSP).offset(8);
                 s.set(RSP, sp);
@@ -868,6 +881,27 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             }
             _ if insn.is_jcc_short_or_near() => {
                 s.branch(at, insn.near_branch_target());
+                true
+            }
+            Mnemonic::Movsb | Mnemonic::Movsq if insn.has_rep_prefix() => {
+                let unit = if insn.mnemonic() == Mnemonic::Movsq {
+                    8
+                } else {
+                    1
+                };
+                let len = match s.get(RCX) {
+                    Value::Imm(n) => Value::Imm(n.wrapping_mul(unit)),
+                    _ => Value::Unknown,
+                };
+                s.flow.copies.push(Copy {
+                    at,
+                    dst: s.get(RDI),
+                    src: s.get(RSI),
+                    len,
+                });
+                for r in [RCX, RSI, RDI] {
+                    s.set(r, Value::Unknown);
+                }
                 true
             }
             Mnemonic::Ret => {

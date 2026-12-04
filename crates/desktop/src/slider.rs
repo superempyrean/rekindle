@@ -16,8 +16,9 @@
 //!
 //! Build 2498 draws its sliders with mana-html's hosted slider instead.
 //! Its render loads `mana-html/src/hosted/slider.rs` panic locations and
-//! calls a function that calls the thumb's render, which loads `white`
-//! the same way, once.
+//! calls the thumb's render, which loads `white` the same way, once. The
+//! Windows and macOS builds call it through a function of its own; the
+//! Linux build inlines that one.
 
 use anyhow::{Context, Result};
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -74,11 +75,23 @@ pub fn thumb_colour(image: &Image<'_>, white: u32) -> Result<Vec<(u64, Vec<u8>)>
         .collect();
     renders.sort_unstable();
     renders.dedup();
-    if renders.is_empty() {
-        let hosted = locations(image, &[b"mana-html", b"src", b"hosted"]);
-        renders = callees(image, &callees(image, &functions_using(image, &hosted))?)?;
+    if !renders.is_empty() {
+        return loads_in(image, &renders, white);
     }
-    loads_in(image, &renders, white)
+    // The hosted slider's render calls the thumb's render, directly or
+    // through a function the compiler kept out of line: the first level
+    // of callees that loads `white` has it.
+    let hosted = locations(image, &[b"mana-html", b"src", b"hosted"]);
+    let mut level = functions_using(image, &hosted);
+    let mut last = None;
+    for _ in 0..2 {
+        level = callees(image, &level)?;
+        match loads_in(image, &level, white) {
+            Ok(found) => return Ok(found),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("the hosted slider calls nothing")))
 }
 
 /// The functions whose code takes the address of one of `locations`.
@@ -93,21 +106,17 @@ fn functions_using(image: &Image<'_>, locations: &[u64]) -> Vec<(u64, u64)> {
     out
 }
 
-/// The functions `functions` call directly.
+/// The functions `functions` call, directly or through an import slot.
 fn callees(image: &Image<'_>, functions: &[(u64, u64)]) -> Result<Vec<(u64, u64)>> {
     let mut out = Vec::new();
-    for &(start, end) in functions {
-        let code = image
-            .read(start, usize::try_from(end - start)?)
-            .context("a caller's code")?;
-        for insn in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
-            if insn.mnemonic() == Mnemonic::Call
-                && insn.op0_kind() == OpKind::NearBranch64
-                && let Some(f) = image.function(insn.near_branch64())
-            {
-                out.push(f);
-            }
-        }
+    for &(start, _) in functions {
+        let flow = image.flow(start).context("a caller's code")?;
+        out.extend(
+            flow.calls
+                .iter()
+                .filter_map(|c| c.target)
+                .filter_map(|t| image.function(t)),
+        );
     }
     out.sort_unstable();
     out.dedup();

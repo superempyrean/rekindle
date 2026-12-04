@@ -49,9 +49,9 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use crate::flow::Value;
 use crate::image::Image;
 
 /// The client's palette, by virtual address.
@@ -196,28 +196,18 @@ impl Layout {
 
 /// The token file: the one JSON document in the image with a `themes`
 /// array of themes that each have `colors`.
+///
+/// The bytes before the document can be printable too, where the linker
+/// packs string literals against it, so the document starts at the
+/// nearest `{` before `"themes"` that it parses from.
 fn token_file(image: &Image<'_>) -> Result<(u64, u32, TokenFile)> {
+    let printable = |b: u8| matches!(b, 0x20..0x7f | b'\n' | b'\r' | b'\t');
     let mut found = Vec::new();
     for hit in image.find(b"\"themes\": [") {
-        // Back to the start of the printable run the document is in.
-        let mut start = hit;
-        while start > hit.saturating_sub(0x10000)
-            && image
-                .read(start - 1, 1)
-                .is_some_and(|b| matches!(b[0], 0x20..0x7f | b'\n' | b'\r' | b'\t'))
-        {
-            start -= 1;
-        }
-        if image.read(start, 1) != Some(b"{") {
-            continue;
-        }
         // The document ends before the first byte that isn't printable.
         let mut len = 0usize;
-        while let Some(chunk) = image.read(start + len as u64, 0x1000) {
-            match chunk
-                .iter()
-                .position(|b| !matches!(b, 0x20..0x7f | b'\n' | b'\r' | b'\t'))
-            {
+        while let Some(chunk) = image.read(hit + len as u64, 0x1000) {
+            match chunk.iter().position(|&b| !printable(b)) {
                 Some(at) => {
                     len += at;
                     break;
@@ -225,14 +215,29 @@ fn token_file(image: &Image<'_>) -> Result<(u64, u32, TokenFile)> {
                 None => len += chunk.len(),
             }
         }
-        let Some(text) = image.read(start, len) else {
-            continue;
-        };
-        let Ok(file) = TokenFile::parse(text) else {
-            continue;
-        };
-        let size = document_len(text).unwrap_or(len);
-        found.push((start, u32::try_from(size)?, file));
+        let floor = hit.saturating_sub(0x10000);
+        let mut start = hit;
+        while start > floor {
+            start -= 1;
+            let Some(&[b]) = image.read(start, 1) else {
+                break;
+            };
+            if !printable(b) {
+                break;
+            }
+            if b != b'{' {
+                continue;
+            }
+            let size = usize::try_from(hit - start)? + len;
+            let Some(text) = image.read(start, size) else {
+                break;
+            };
+            if let Ok(file) = TokenFile::parse(text) {
+                let size = document_len(text).unwrap_or(size);
+                found.push((start, u32::try_from(size)?, file));
+                break;
+            }
+        }
     }
     match found.len() {
         1 => Ok(found.remove(0)),
@@ -248,100 +253,86 @@ fn document_len(text: &[u8]) -> Option<usize> {
     Some(stream.byte_offset())
 }
 
-/// Each `imul r64, r64, stride` directly followed by `lea r64, [rip +
-/// family]` with `family` in a writable data section, as `(site, stride,
-/// family)`.
+/// Each `imul r64, r64, stride` with a `lea r64, [rip + family]` in the
+/// 16 bytes after it, `family` in a writable data section, as `(site,
+/// stride, family)`. The compiler may put a move between the two.
 fn indexings(image: &Image<'_>) -> Vec<(u64, u32, u64)> {
     let mut out = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = image.read(start, (end - start) as usize) else {
             continue;
         };
-        let mut at = 0;
-        while at + 14 <= code.len() {
+        for at in 0..code.len().saturating_sub(7) {
             // REX.W, 0x69, mod 11: `imul r64, r/m64, imm32`.
-            if matches!(code[at], 0x48 | 0x49 | 0x4c | 0x4d)
+            if !(matches!(code[at], 0x48 | 0x49 | 0x4c | 0x4d)
                 && code[at + 1] == 0x69
-                && code[at + 2] >= 0xc0
-                && matches!(code[at + 7], 0x48 | 0x4c)
-                && code[at + 8] == 0x8d
-                && code[at + 9] & 0xc7 == 0x05
+                && code[at + 2] >= 0xc0)
             {
-                let stride = u32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap());
-                let disp = i32::from_le_bytes(code[at + 10..at + 14].try_into().unwrap());
-                let family = (start + at as u64 + 14).wrapping_add_signed(i64::from(disp));
-                if stride >= 0x100 && image.section(family) == Some(".data") {
-                    out.push((start + at as u64, stride, family));
+                continue;
+            }
+            let stride = u32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap());
+            if stride < 0x100 {
+                continue;
+            }
+            for lea in at + 7..(at + 23).min(code.len().saturating_sub(7)) {
+                if matches!(code[lea], 0x48 | 0x4c)
+                    && code[lea + 1] == 0x8d
+                    && code[lea + 2] & 0xc7 == 0x05
+                {
+                    let disp = i32::from_le_bytes(code[lea + 3..lea + 7].try_into().unwrap());
+                    let family = (start + lea as u64 + 7).wrapping_add_signed(i64::from(disp));
+                    if image.is_writable(family) {
+                        out.push((start + at as u64, stride, family));
+                        break;
+                    }
                 }
             }
-            at += 1;
         }
     }
     out
 }
 
-/// Whether the function around `site` loads the dword at `state` into a
-/// 32-bit register and tests it.
+/// The function around `site`, if it loads the word at `state` and
+/// compares it with a constant, as a `OnceLock`'s getter checks its state.
 fn reads_state(image: &Image<'_>, site: u64, state: u64) -> Option<u64> {
-    let (start, end) = image.function(site)?;
-    let code = image.read(start, usize::try_from(end - start).ok()?)?;
-    let insns: Vec<_> = Decoder::with_ip(64, code, start, DecoderOptions::NONE)
-        .into_iter()
-        .collect();
-    insns
-        .windows(2)
-        .any(|w| {
-            w[0].mnemonic() == Mnemonic::Mov
-                && w[0].op0_kind() == OpKind::Register
-                && w[0].op0_register().size() == 4
-                && w[0].op1_kind() == OpKind::Memory
-                && w[0].memory_base() == Register::RIP
-                && w[0].ip_rel_memory_address() == state
-                && w[1].mnemonic() == Mnemonic::Test
-                && w[1].op0_register() == w[0].op0_register()
+    let (start, _) = image.function(site)?;
+    let flow = image.flow(start)?;
+    flow.cmps
+        .iter()
+        .any(|c| {
+            flow.load(c.value)
+                .is_some_and(|l| l.address() == Some(state) && matches!(l.width, 4 | 8))
         })
         .then_some(start)
 }
 
-/// The instructions of the function that starts at or contains `va`.
-fn function_code(image: &Image<'_>, va: u64) -> Option<Vec<iced_x86::Instruction>> {
-    let (start, end) = image.function(va)?;
-    let code = image.read(start, usize::try_from(end - start).ok()?)?;
-    Some(
-        Decoder::with_ip(64, code, start, DecoderOptions::NONE)
-            .into_iter()
-            .collect(),
-    )
-}
-
-/// The size of the value the function at `f` boxes: a `memcpy` of `size`
-/// bytes (`mov r8d, size`) and `mov ecx, size; mov edx, 8; call`, with a
-/// 16-byte constant loaded from data (a `TypeId`).
+/// The size of the value the function at `f` boxes: `alloc(size, 8)`, a
+/// copy of `size` bytes (a `memcpy` or `rep movsb`), and a 16-byte constant
+/// (a `TypeId`), loaded from data or stored as two 64-bit immediates.
 fn boxes_value(image: &Image<'_>, f: u64) -> Option<u32> {
-    let insns = function_code(image, f)?;
-    let imm = |i: &iced_x86::Instruction, reg: Register| {
-        (i.mnemonic() == Mnemonic::Mov
-            && i.op0_kind() == OpKind::Register
-            && i.op0_register() == reg
-            && i.op1_kind() == OpKind::Immediate32)
-            .then(|| i.immediate32())
-    };
-    let type_id = insns.iter().any(|i| {
-        matches!(
-            i.mnemonic(),
-            Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu
-        ) && i.op1_kind() == OpKind::Memory
-            && i.memory_base() == Register::RIP
-            && image
-                .section(i.ip_rel_memory_address())
-                .is_some_and(|s| s != ".text")
+    let flow = image.flow(f)?;
+    let loaded = flow.loads.iter().any(|l| {
+        l.width == 16
+            && l.address()
+                .is_some_and(|a| image.read(a, 1).is_some() && !image.is_code(a))
     });
-    let size = insns.windows(3).find_map(|w| {
-        let size = imm(&w[0], Register::ECX)?;
-        (imm(&w[1], Register::EDX) == Some(8) && w[2].mnemonic() == Mnemonic::Call).then_some(size)
+    let wide = |v: Value| v.imm().is_some_and(|i| i > u64::from(u32::MAX));
+    let stored = flow.stores.iter().any(|lo| {
+        lo.width == 8
+            && wide(lo.value)
+            && flow
+                .stores
+                .iter()
+                .any(|hi| hi.base == lo.base && hi.disp == lo.disp + 8 && wide(hi.value))
+    });
+    let type_id = loaded || stored;
+    let size = flow.calls.iter().find_map(|c| {
+        let size = c.arg(0).imm()?;
+        (c.arg(1) == Value::Imm(8) && (0x20..0x1_0000).contains(&size)).then_some(size)
     })?;
-    let copies = insns.iter().any(|i| imm(i, Register::R8D) == Some(size));
-    (type_id && copies && size >= 0x20).then_some(size)
+    let copies = flow.calls.iter().any(|c| c.arg(2) == Value::Imm(size))
+        || flow.copies.iter().any(|c| c.len == Value::Imm(size));
+    (type_id && copies).then(|| u32::try_from(size).ok())?
 }
 
 /// `set_global` for the theme the client shows: of the functions the
@@ -355,13 +346,13 @@ fn set_shown(image: &Image<'_>, get: u64) -> Result<(u64, u32)> {
         .collect();
     let mut counts: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
     for &caller in &callers {
-        let Some(insns) = function_code(image, caller) else {
+        let Some(flow) = image.flow(caller) else {
             continue;
         };
-        let callees: BTreeSet<u64> = insns
+        let callees: BTreeSet<u64> = flow
+            .calls
             .iter()
-            .filter(|i| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-            .map(iced_x86::Instruction::near_branch64)
+            .filter_map(|c| c.target)
             .filter(|&t| t != get)
             .collect();
         for c in callees {
@@ -480,9 +471,10 @@ trailing bytes"##;
             0xc0, 0x75, 0x1a, 0x0f, 0xb6, 0xc3, 0x48, 0x69, 0xc8, 0x20, 0x0c, 0x00, 0x00, 0x48,
             0x8d, 0x05, 0x0e, 0x8f, 0xa3, 0x0c,
         ];
-        let insns: Vec<_> = Decoder::with_ip(64, &code, 0x14b448f00, DecoderOptions::NONE)
-            .into_iter()
-            .collect();
+        let insns: Vec<_> =
+            iced_x86::Decoder::with_ip(64, &code, 0x14b448f00, iced_x86::DecoderOptions::NONE)
+                .into_iter()
+                .collect();
         let lea = insns.last().unwrap();
         assert_eq!(lea.ip_rel_memory_address(), 0x157e81e30);
         let state = insns[3].ip_rel_memory_address();
