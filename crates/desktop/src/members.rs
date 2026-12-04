@@ -13,8 +13,9 @@
 //! jmp   by_density
 //! ```
 //!
+//! On macOS the loads sit inside `push rbp; mov rbp, rsp` and `pop rbp`.
 //! [`resolve`] finds it among the calls of the list's render, the function
-//! that names `member-list-aside`. The widths are constants other code
+//! that names `member-list-aside`, direct or through the GOT (Linux). The widths are constants other code
 //! loads too, so a host that gives the list a width writes [`fixed`] over
 //! the start of the function instead, and the bytes it held back to undo
 //! it. The client then lays out the list, its rows and the chat beside it
@@ -49,26 +50,37 @@ pub fn fixed(width: f32) -> [u8; FIXED_LEN] {
     [0xb8, w[0], w[1], w[2], w[3], 0x66, 0x0f, 0x6e, 0xc0, 0xc3]
 }
 
-/// The three widths of a function shaped as in the [module docs](self).
+/// The three widths of a function shaped as in the [module docs](self):
+/// constant loads into `xmm0`, `xmm1` and `xmm2`, in any order, then a
+/// `jmp`, with nothing else but a frame around them.
 fn widths_of(image: &Image<'_>, at: u64) -> Option<[f32; 3]> {
-    let code = image.read(at, 32)?;
-    let mut decoder = Decoder::with_ip(64, code, at, DecoderOptions::NONE);
-    let mut widths = [0.0; 3];
-    for (n, xmm) in [Register::XMM0, Register::XMM1, Register::XMM2]
-        .into_iter()
-        .enumerate()
-    {
-        let i = decoder.decode();
-        if i.code() != Code::Movss_xmm_xmmm32
-            || i.op0_register() != xmm
-            || !i.is_ip_rel_memory_operand()
-        {
-            return None;
+    let code = image.read(at, 48)?;
+    let mut widths: [Option<f32>; 3] = [None; 3];
+    for i in Decoder::with_ip(64, code, at, DecoderOptions::NONE) {
+        match i.code() {
+            Code::Push_r64 | Code::Pop_r64 if i.op0_register() == Register::RBP => {}
+            Code::Mov_r64_rm64 | Code::Mov_rm64_r64
+                if i.op0_register() == Register::RBP && i.op1_register() == Register::RSP => {}
+            Code::Endbr64 => {}
+            Code::Movss_xmm_xmmm32 if i.is_ip_rel_memory_operand() => {
+                let n = match i.op0_register() {
+                    Register::XMM0 => 0,
+                    Register::XMM1 => 1,
+                    Register::XMM2 => 2,
+                    _ => return None,
+                };
+                widths[n] = Some(f32::from_bits(image.dword(i.ip_rel_memory_address())?));
+            }
+            _ if i.mnemonic() == Mnemonic::Jmp && i.op0_kind() == OpKind::NearBranch64 => {
+                let [Some(a), Some(b), Some(c)] = widths else {
+                    return None;
+                };
+                return Some([a, b, c]);
+            }
+            _ => return None,
         }
-        widths[n] = f32::from_bits(image.dword(i.ip_rel_memory_address())?);
     }
-    let jmp = decoder.decode();
-    (jmp.mnemonic() == Mnemonic::Jmp && jmp.op0_kind() == OpKind::NearBranch64).then_some(widths)
+    None
 }
 
 /// Find the member list's width in `image`.
@@ -86,11 +98,10 @@ pub fn resolve(image: &Image<'_>) -> Result<MemberWidth> {
             .read(start, usize::try_from(end - start)?)
             .context("the list's render")?;
         for i in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
-            if i.mnemonic() == Mnemonic::Call
-                && i.op0_kind() == OpKind::NearBranch64
-                && widths_of(image, i.near_branch64()).is_some()
+            if let Some(target) = image.callee(&i).map(|t| image.through_thunks(t))
+                && widths_of(image, target).is_some()
             {
-                found.push(i.near_branch64());
+                found.push(target);
             }
         }
     }

@@ -191,6 +191,22 @@ impl<'a> Image<'a> {
         Some(self.base + u64::from(target))
     }
 
+    /// What the decoded x86-64 call `i` reaches: a direct call's target,
+    /// or the pointer in the GOT slot a `call [rip + slot]` goes through.
+    #[must_use]
+    pub fn callee(&self, i: &iced_x86::Instruction) -> Option<u64> {
+        if i.mnemonic() != iced_x86::Mnemonic::Call {
+            return None;
+        }
+        if i.op0_kind() == iced_x86::OpKind::NearBranch64 {
+            return Some(i.near_branch64());
+        }
+        if i.is_ip_rel_memory_operand() {
+            return self.got(i.ip_rel_memory_address());
+        }
+        None
+    }
+
     /// Where the thin wrapper at `va` jumps, followed through every
     /// wrapper it reaches, or `va` itself when it isn't one. A wrapper only
     /// sets up a frame and jumps: `jmp target`, `jmp [rip + slot]` through

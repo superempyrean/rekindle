@@ -14,7 +14,7 @@
 //!
 //! The width is the server list's and the channel list's together. The
 //! function that gives the channel list's takes the server list's off it:
-//! `call width; movaps; call rail; subss; addss [rip + border]`, where
+//! `call width`, then `call rail; subss; addss [rip + border]`, where
 //! `rail()` depends on the client's density and takes no arguments.
 
 use anyhow::{Context, Result};
@@ -69,8 +69,8 @@ fn functions(image: &Image<'_>, sites: Vec<(u64, u64)>) -> Vec<u64> {
 }
 
 /// The functions that pass `KEY` as a `&&str`, or copy the `&str` out of
-/// read-only data with a `movups xmm, [rip + slice]`, as the function that
-/// saves the width does in build 2498.
+/// read-only data with a `movups xmm, [rip + slice]` (build 2498) or
+/// a `mov r64, [rip + slice]` (macOS).
 fn key_users(image: &Image<'_>) -> Vec<u64> {
     let texts = image.find(KEY);
     let mut slices = Vec::new();
@@ -85,14 +85,14 @@ fn key_users(image: &Image<'_>) -> Vec<u64> {
     }
     let mut sites = image.leas_into(&slices);
     if image.machine() == Machine::X86_64 {
-        sites.extend(movups_into(image, &slices));
+        sites.extend(loads_into(image, &slices));
     }
     functions(image, sites)
 }
 
-/// Every `movups xmm, [rip + disp]` that loads one of `targets`, as
-/// `(site, target)`.
-fn movups_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
+/// Every `movups xmm, [rip + disp]` or `mov r64, [rip + disp]` that loads
+/// one of `targets`, as `(site, target)`.
+fn loads_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = usize::try_from(end - start)
@@ -102,7 +102,9 @@ fn movups_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
             continue;
         };
         for at in 0..code.len().saturating_sub(6) {
-            if code[at] == 0x0f && code[at + 1] == 0x10 && code[at + 2] & 0xc7 == 0x05 {
+            let movups = code[at] == 0x0f && code[at + 1] == 0x10;
+            let mov = code[at] & 0xfb == 0x48 && code[at + 1] == 0x8b;
+            if (movups || mov) && code[at + 2] & 0xc7 == 0x05 {
                 let disp =
                     i32::from_le_bytes([code[at + 3], code[at + 4], code[at + 5], code[at + 6]]);
                 let target = (start + at as u64 + 7).wrapping_add_signed(i64::from(disp));
@@ -143,22 +145,35 @@ fn read_of(insns: &[Instruction]) -> Option<(u64, usize)> {
     })
 }
 
-/// `call width; movaps xmm, xmm0; call rail; subss xmm, xmm0; addss xmm,
-/// [rip + border]`, for a `width` in `widths`.
+/// How many instructions after `call width` the rest of [`rail_of`]'s
+/// sequence may take.
+const RAIL_WINDOW: usize = 10;
+
+/// `call width`, then the next call, `rail`, then `subss xmm, xmm0` and
+/// `addss xmm, [rip + border]` on the same register, for a `width` in
+/// `widths`. The width is kept in a register (`movaps`) or spilled to the
+/// stack between the calls, and `rail` is called directly or through a
+/// GOT.
 fn rail_of(image: &Image<'_>, insns: &[Instruction], widths: &[u64]) -> Option<(u64, u32)> {
-    insns.windows(5).find_map(|w| {
-        (call_target(&w[0]).is_some_and(|t| widths.contains(&t))
-            && w[3].mnemonic() == Mnemonic::Subss
-            && w[3].op1_register() == Register::XMM0
-            && w[4].mnemonic() == Mnemonic::Addss
-            && w[4].op0_register() == w[3].op0_register()
-            && w[4].is_ip_rel_memory_operand())
-        .then(|| {
-            Some((
-                call_target(&w[2])?,
-                image.dword(w[4].ip_rel_memory_address())?,
-            ))
-        })?
+    insns.iter().enumerate().find_map(|(k, i)| {
+        if !call_target(i).is_some_and(|t| widths.contains(&t)) {
+            return None;
+        }
+        let window = &insns[k + 1..insns.len().min(k + 1 + RAIL_WINDOW)];
+        let at = window.iter().position(|i| i.mnemonic() == Mnemonic::Call)?;
+        let rail = image.callee(&window[at])?;
+        let rest = &window[at + 1..];
+        let sub = rest.iter().position(|i| {
+            i.mnemonic() == Mnemonic::Subss
+                && i.op1_kind() == OpKind::Register
+                && i.op1_register() == Register::XMM0
+        })?;
+        let add = rest[sub + 1..].iter().find(|i| {
+            i.mnemonic() == Mnemonic::Addss
+                && i.op0_register() == rest[sub].op0_register()
+                && i.is_ip_rel_memory_operand()
+        })?;
+        Some((rail, image.dword(add.ip_rel_memory_address())?))
     })
 }
 
@@ -182,7 +197,8 @@ pub fn resolve(image: &Image<'_>) -> Result<Sidebar> {
     for f in functions(image, image.calls_into(&widths)) {
         rails.extend(rail_of(image, &body(image, f)?, &widths));
     }
-    let (rail, border) = one_of("the channel list's width", &rails)?;
+    let (rail, border) = one_of("the channel list's width", &rails)
+        .with_context(|| format!("read {read:#x}, width functions {widths:x?}"))?;
     Ok(Sidebar {
         read,
         listener,

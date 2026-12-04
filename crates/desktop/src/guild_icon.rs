@@ -18,11 +18,12 @@
 //! `GuildIcon`, 0x80 bytes of props the callers build inline, and
 //! `render(out, props: &GuildIcon, window, cx)` returns an `AnyElement`: the one
 //! function with `discord-desktop-base`'s `features_ui/guild_icon.rs` panic
-//! locations that calls the other one, the initials' font size. The props
+//! locations that calls the other one, the initials' font size, directly or
+//! through the GOT (Linux). The props
 //! are in `rekindle-phoenix-native`'s `guild_icon`.
 
 use anyhow::{Context, Result};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind, Register};
 use serde::{Deserialize, Serialize};
 
 use crate::image::{Image, one_of};
@@ -52,11 +53,6 @@ fn decode(image: &Image<'_>, start: u64, end: u64) -> Result<Vec<Instruction>> {
     Ok(Decoder::with_ip(64, code, start, DecoderOptions::NONE)
         .into_iter()
         .collect())
-}
-
-fn call_target(i: &Instruction) -> Option<u64> {
-    (i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-        .then(|| i.near_branch_target())
 }
 
 /// The panic locations in `krate`'s `guild_icon.rs`: a `&str` of the
@@ -146,7 +142,7 @@ pub fn resolve(image: &Image<'_>) -> Result<GuildIcon> {
         };
         if decode(image, start, end)?
             .iter()
-            .filter_map(call_target)
+            .filter_map(|i| image.callee(i))
             .any(|t| converts.contains(&t))
         {
             found.push(start);
@@ -183,7 +179,7 @@ fn features_ui(image: &Image<'_>) -> Result<GuildIcon> {
         };
         if decode(image, start, end)?
             .iter()
-            .filter_map(call_target)
+            .filter_map(|i| image.callee(i))
             .any(|t| t != f && users.contains(&t))
         {
             found.push(f);
