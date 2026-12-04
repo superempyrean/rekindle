@@ -5,11 +5,28 @@
 //!
 //! Messages from the user and from bots are left out, and so are
 //! `@everyone` and role mentions.
+//!
+//! The `hide-os-notifications` setting, off by default, turns on the host's
+//! tweak of the same name, which keeps the client's own notifications from
+//! showing outside its window. The plugin resets it when it stops.
 
 use rekindle_sdk::prelude::*;
 
 /// How much of a message's text the banner shows.
 const PREVIEW: usize = 120;
+/// The setting and the host's tweak it turns on.
+const HIDE: &str = "hide-os-notifications";
+
+/// Set the tweak from the setting.
+fn hide_os_notifications() {
+    if !settings::bool(HIDE) {
+        tweaks::reset(HIDE);
+        return;
+    }
+    if let Err(e) = tweaks::set(HIDE, "true") {
+        warn!("the client's notifications can't be hidden on this client build: {e:?}");
+    }
+}
 
 struct InWindowNotifications;
 
@@ -50,7 +67,16 @@ fn banner(m: &Message, me: u64, open: Option<u64>) -> Option<String> {
 impl Plugin for InWindowNotifications {
     fn activate(_granted: &Granted) -> Result<Self, String> {
         events::subscribe(&[EventKind::Message]);
+        hide_os_notifications();
         Ok(InWindowNotifications)
+    }
+
+    fn deactivate(&mut self) {
+        tweaks::reset(HIDE);
+    }
+
+    fn on_settings_changed(&mut self, _key: &str) {
+        hide_os_notifications();
     }
 
     fn on_event(&mut self, event: Event) {

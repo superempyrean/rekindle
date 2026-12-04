@@ -12,7 +12,14 @@ crate-type = ["cdylib"]
 [package.metadata.rekindle]
 id = "dev.rekindle.in-window-notifications"
 name = "In-Window Notifications"
-capabilities = ["read-messages", "read-client", "ui"]
+capabilities = ["read-messages", "read-client", "ui", "tweaks"]
+
+[[package.metadata.rekindle.settings]]
+key = "hide-os-notifications"
+type = "toggle"
+label = "Hide the client's own notifications"
+description = "Only the banners inside the window are shown."
+default = false
 
 [dependencies]
 rekindle-sdk = { path = "../../../crates/sdk" }

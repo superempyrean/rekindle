@@ -12,6 +12,7 @@ mod copy_user_urls;
 mod dearrow;
 mod declutter;
 mod global_badges;
+mod in_window_notifications;
 mod kaomoji;
 mod keyword_highlight;
 mod message_logger;

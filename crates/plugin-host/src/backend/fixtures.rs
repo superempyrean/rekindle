@@ -599,6 +599,11 @@ pub(crate) fn sample_tweaks() -> Vec<Tweak> {
             "Stay in calls",
             "Don't leave calls when idle.",
         ),
+        toggle(
+            "hide-os-notifications",
+            "Hide OS notifications",
+            "Don't show the client's own notifications outside its window.",
+        ),
         Tweak {
             id: "gif-picker-size".into(),
             label: "GIF picker".into(),

@@ -20,6 +20,9 @@ pub const SILENT_TYPING: &str = "silent-typing";
 /// Keep the user in a call the client would leave for being idle.
 pub const DISABLE_CALL_IDLE: &str = "disable-call-idle";
 
+/// Don't show the client's own notifications outside its window.
+pub const HIDE_OS_NOTIFICATIONS: &str = "hide-os-notifications";
+
 /// The tweaks a host can implement: id, label, description. Each is a
 /// toggle.
 const KNOWN: &[(&str, &str, &str)] = &[
@@ -32,6 +35,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         DISABLE_CALL_IDLE,
         "Stay in calls",
         "Don't leave calls when idle.",
+    ),
+    (
+        HIDE_OS_NOTIFICATIONS,
+        "Hide OS notifications",
+        "Don't show the client's own notifications outside its window.",
     ),
 ];
 
