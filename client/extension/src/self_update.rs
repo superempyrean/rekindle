@@ -36,3 +36,22 @@ pub fn check() -> Result<Option<String>> {
         Checked::UpToDate => None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    /// What "Check for a newer rekindle" in rekindle's settings runs,
+    /// against the scratch install in `REKINDLE_INSTALL_ROOT`, the release
+    /// channel in `REKINDLE_CHANNEL` and the plugin home in `REKINDLE_HOME`.
+    #[test]
+    #[ignore = "updates the install in REKINDLE_INSTALL_ROOT from REKINDLE_CHANNEL"]
+    fn a_launcher_install_takes_the_channels_newer_version_live() {
+        for var in ["REKINDLE_INSTALL_ROOT", "REKINDLE_CHANNEL", "REKINDLE_HOME"] {
+            assert!(std::env::var_os(var).is_some(), "{var} is not set");
+        }
+        let got = super::check().unwrap();
+        eprintln!("check: {got:?}");
+        assert!(got.is_some(), "the channel has a newer version");
+        // Checked again, it is already pending.
+        assert_eq!(super::check().unwrap(), None);
+    }
+}

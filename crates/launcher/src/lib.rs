@@ -150,8 +150,13 @@ pub fn record_open(install: &Install, v: &str, verdict: Verdict) -> Option<Strin
 }
 
 /// The Start Menu shortcut that opens the client through rekindle, placed
-/// when rekindle loads by injection. `None` where there is no Start Menu.
+/// when rekindle loads by injection. `None` where there is no Start Menu,
+/// and for an install `REKINDLE_INSTALL_ROOT` moves, which leaves the
+/// usual install's shortcut alone.
 pub fn shortcut_path() -> Option<PathBuf> {
+    if std::env::var_os(rekindle_install::ROOT_ENV).is_some_and(|r| !r.is_empty()) {
+        return None;
+    }
     win::start_menu_programs().map(|p| p.join("rekindle.lnk"))
 }
 
@@ -283,6 +288,130 @@ mod tests {
             })
             .unwrap();
         install
+    }
+
+    /// A variable a live test needs, named in its `#[ignore]`.
+    fn var(name: &str) -> PathBuf {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| panic!("{name} is not set"))
+            .into()
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+
+    /// [`open_client`], then end the client it started. The host's report
+    /// names the client's pid.
+    fn open_and_end(install: &Install, client: &Path) -> Option<String> {
+        let why = open_client(install, client).unwrap();
+        let report = std::fs::read_to_string(install.report_path()).unwrap_or_default();
+        let pid = report
+            .split_whitespace()
+            .find_map(|t| t.strip_prefix("pid="))
+            .expect("the host's report names the client's pid");
+        let ended = std::process::Command::new("taskkill")
+            .args(["/PID", pid, "/F"])
+            .output()
+            .unwrap();
+        assert!(ended.status.success(), "ending pid {pid}");
+        why
+    }
+
+    /// The launch for the user, against the disposable test client
+    /// `REKINDLE_DESKTOP_EXE` with the host in the version folder
+    /// `REKINDLE_DESKTOP_VERSION`, whose hooks `REKINDLE_DESKTOP_FAIL_HOOKS`
+    /// fails. The client is ended as soon as the host has reported.
+    #[test]
+    #[ignore = "starts the test client named by REKINDLE_DESKTOP_EXE with the host in REKINDLE_DESKTOP_VERSION"]
+    fn a_host_whose_hooks_fail_is_shown_and_only_a_new_version_is_marked_bad_live() {
+        let client = var("REKINDLE_DESKTOP_EXE");
+        let version = var("REKINDLE_DESKTOP_VERSION");
+        // SAFETY: set before any client starts, and no other test reads it.
+        unsafe { std::env::set_var("REKINDLE_DESKTOP_FAIL_HOOKS", "no hooks (test)") };
+        let install = scratch("fail-hooks");
+        copy_dir(&version, &install.version_dir("0.2.0"));
+        let shown = "rekindle couldn't start inside the client: error=hooks:no hooks (test)";
+
+        // Never started: marked bad, and the window says why.
+        assert_eq!(open_and_end(&install, &client).as_deref(), Some(shown));
+        assert!(install.state().unwrap().bad.contains("0.2.0"));
+        let page = ui::Model::started_plain(shown.into());
+        assert_eq!(page.primary_label().as_deref(), Some("Check for updates"));
+
+        // Started on an earlier launch: kept.
+        let mut s = install.state().unwrap();
+        s.bad.clear();
+        s.started("0.2.0");
+        install.save(&s).unwrap();
+        assert_eq!(open_and_end(&install, &client).as_deref(), Some(shown));
+        let s = install.state().unwrap();
+        assert!(s.bad.is_empty() && s.current.as_deref() == Some("0.2.0"));
+
+        let log = std::fs::read_to_string(install.log_path()).unwrap();
+        eprintln!("{log}");
+        assert!(log.contains(&format!(
+            "0.2.0 didn't start in the client (marked bad): {shown}"
+        )));
+        assert!(log.contains(&format!("0.2.0 didn't start in the client: {shown}")));
+        let _ = std::fs::remove_dir_all(install.root());
+    }
+
+    /// Install the version folder `REKINDLE_DESKTOP_VERSION` as 0.1.0 with
+    /// the launcher's own install, for the client `REKINDLE_DESKTOP_EXE`,
+    /// into `REKINDLE_INSTALL_ROOT`, with the launcher `REKINDLE_LAUNCHER_EXE`
+    /// as its `rekindle.exe`. The install is left there for the client's
+    /// "Check for a newer rekindle" and the launcher's `--update` to run
+    /// against.
+    #[test]
+    #[ignore = "installs into REKINDLE_INSTALL_ROOT for a live update check"]
+    fn installs_a_scratch_copy_for_the_update_check_live() {
+        let root = var(rekindle_install::ROOT_ENV);
+        let client = var("REKINDLE_DESKTOP_EXE");
+        let version = var("REKINDLE_DESKTOP_VERSION");
+        let exe = std::fs::read(var("REKINDLE_LAUNCHER_EXE")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let mut files = Vec::new();
+        for e in std::fs::read_dir(&version).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                files.push((name, std::fs::read(e.path()).unwrap()));
+            }
+        }
+        let bundle = payload::Bundle {
+            version: "0.1.0".into(),
+            files,
+        };
+        let install = Install::new(&root);
+        let state = install::install(&install::Setup {
+            install: &install,
+            exe: &exe,
+            bundle: &bundle,
+            client: &client,
+            uninstall_key: win::uninstall_key(),
+        })
+        .unwrap();
+        assert_eq!(state.current.as_deref(), Some("0.1.0"));
+        assert_eq!(state.mode, LoadMode::Inject);
+        assert_eq!(
+            win::uninstall_key(),
+            None,
+            "a scratch install writes no entry"
+        );
+        assert_eq!(
+            shortcut_path(),
+            None,
+            "a scratch install places no shortcut"
+        );
+        assert!(install.is_installed() && install.exe().is_file());
     }
 
     #[test]
