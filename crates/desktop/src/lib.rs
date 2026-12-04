@@ -27,6 +27,7 @@ pub mod idle;
 pub mod image;
 pub mod keys;
 pub mod media;
+pub mod members;
 pub mod menu;
 pub mod moves;
 pub mod native;

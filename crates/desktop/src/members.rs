@@ -1,0 +1,140 @@
+//! The member list's width.
+//!
+//! The client asks one function for the width each time it renders the
+//! list: the list's own render, the render of the column around it, which
+//! makes the list's panel a pixel wider for its border, and a few others.
+//! The function takes no arguments and picks one of three widths by the
+//! client's density:
+//!
+//! ```text
+//! movss xmm0, [rip + compact]    ; 256.0 on builds 2208 and 2498
+//! movss xmm1, [rip + default]    ; 264.0
+//! movss xmm2, [rip + spacious]   ; 268.0
+//! jmp   by_density
+//! ```
+//!
+//! [`resolve`] finds it among the calls of the list's render, the function
+//! that names `member-list-aside`. The widths are constants other code
+//! loads too, so a host that gives the list a width writes [`fixed`] over
+//! the start of the function instead, and the bytes it held back to undo
+//! it. The client then lays out the list, its rows and the chat beside it
+//! itself.
+
+use anyhow::{Context, Result};
+use iced_x86::{Code, Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+use serde::{Deserialize, Serialize};
+
+use crate::image::{Image, one_of};
+
+const ROOT: &[u8] = b"member-list-aside";
+
+/// The function that gives the member list's width.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MemberWidth {
+    /// Its address.
+    pub width: u64,
+    /// Its widths for the compact, default and spacious densities.
+    pub widths: [f32; 3],
+    /// Its first [`FIXED_LEN`] bytes, which [`fixed`] replaces.
+    pub original: Vec<u8>,
+}
+
+/// The length of [`fixed`].
+pub const FIXED_LEN: usize = 10;
+
+/// `mov eax, width; movd xmm0, eax; ret`: the function returning `width`.
+#[must_use]
+pub fn fixed(width: f32) -> [u8; FIXED_LEN] {
+    let w = width.to_bits().to_le_bytes();
+    [0xb8, w[0], w[1], w[2], w[3], 0x66, 0x0f, 0x6e, 0xc0, 0xc3]
+}
+
+/// The three widths of a function shaped as in the [module docs](self).
+fn widths_of(image: &Image<'_>, at: u64) -> Option<[f32; 3]> {
+    let code = image.read(at, 32)?;
+    let mut decoder = Decoder::with_ip(64, code, at, DecoderOptions::NONE);
+    let mut widths = [0.0; 3];
+    for (n, xmm) in [Register::XMM0, Register::XMM1, Register::XMM2]
+        .into_iter()
+        .enumerate()
+    {
+        let i = decoder.decode();
+        if i.code() != Code::Movss_xmm_xmmm32
+            || i.op0_register() != xmm
+            || !i.is_ip_rel_memory_operand()
+        {
+            return None;
+        }
+        widths[n] = f32::from_bits(image.dword(i.ip_rel_memory_address())?);
+    }
+    let jmp = decoder.decode();
+    (jmp.mnemonic() == Mnemonic::Jmp && jmp.op0_kind() == OpKind::NearBranch64).then_some(widths)
+}
+
+/// Find the member list's width in `image`.
+pub fn resolve(image: &Image<'_>) -> Result<MemberWidth> {
+    let mut renders: Vec<(u64, u64)> = image
+        .leas_into(&image.find(ROOT))
+        .into_iter()
+        .filter_map(|(site, _)| image.function(site))
+        .collect();
+    renders.sort_unstable();
+    renders.dedup();
+    let mut found = Vec::new();
+    for &(start, end) in &renders {
+        let code = image
+            .read(start, usize::try_from(end - start)?)
+            .context("the list's render")?;
+        for i in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
+            if i.mnemonic() == Mnemonic::Call
+                && i.op0_kind() == OpKind::NearBranch64
+                && widths_of(image, i.near_branch64()).is_some()
+            {
+                found.push(i.near_branch64());
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    let width = one_of("the member list's width", &found)
+        .with_context(|| format!("{} functions name {ROOT:?}", renders.len()))?;
+    Ok(MemberWidth {
+        width,
+        widths: widths_of(image, width).context("the width's loads")?,
+        original: image
+            .read(width, FIXED_LEN)
+            .context("the width's bytes")?
+            .to_vec(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_returns_the_width() {
+        let code = fixed(200.0);
+        let insns: Vec<_> = Decoder::with_ip(64, &code, 0, DecoderOptions::NONE)
+            .into_iter()
+            .collect();
+        assert_eq!(insns.len(), 3);
+        assert_eq!(insns[0].code(), Code::Mov_r32_imm32);
+        assert_eq!(insns[0].immediate32(), 200.0f32.to_bits());
+        assert_eq!(insns[1].code(), Code::Movd_xmm_rm32);
+        assert_eq!(insns[2].mnemonic(), Mnemonic::Ret);
+    }
+
+    #[test]
+    fn finds_the_member_list_width_on_build_2208() {
+        let Ok(path) = std::env::var("REKINDLE_DESKTOP_EXE") else {
+            eprintln!("REKINDLE_DESKTOP_EXE not set; skipped");
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let image = Image::parse(&bytes).unwrap();
+        let m = resolve(&image).unwrap();
+        assert_eq!(m.width - image.base(), 0x509_1800);
+        assert_eq!(m.widths, [256.0, 264.0, 268.0]);
+    }
+}

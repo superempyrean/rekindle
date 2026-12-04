@@ -112,11 +112,9 @@ const MOVES: &[Move] = &[MEMBERS_LEFT, GUILDS_TOP];
 /// [`SIDEBAR`] for a child. The client then sizes the list, the column
 /// beside it and the user panels itself.
 ///
-/// The member list isn't here. The widths the client keeps are the sidebars',
-/// not the member list's, whose width is the style of its own root, `member-list-aside`, inside a view the client
-/// renders in place with an element that isn't a `Div`, so no child loop
-/// sees it before it lays out. The elements around it can be resized, but
-/// the list would be cut off, not narrowed.
+/// The member list's is the width one function of the client's gives
+/// every render that lays the list out ([`crate::members`]), so its
+/// relayout names [`MEMBER_LIST`] for a child.
 pub struct Width {
     pub surface: &'static str,
     pub relayout: &'static [(&'static str, &'static str, bool, LayoutStyle)],
@@ -125,6 +123,10 @@ pub struct Width {
 /// The child of a relayout whose width goes where the client keeps its
 /// sidebar's ([`crate::sidebar`]). No element has the id.
 pub const SIDEBAR: &str = "#sidebar";
+
+/// The child of a relayout whose width the client's member list width
+/// function returns ([`crate::members`]). No element has the id.
+pub const MEMBER_LIST: &str = "#member-list";
 
 /// A relayout that takes the theme's width and gives room.
 const ROOM: LayoutStyle = LayoutStyle {
@@ -136,6 +138,10 @@ const WIDTHS: &[Width] = &[
     Width {
         surface: "channel-list",
         relayout: &[("app-body", SIDEBAR, true, LayoutStyle::NONE)],
+    },
+    Width {
+        surface: "member-list",
+        relayout: &[("app-body", MEMBER_LIST, true, LayoutStyle::NONE)],
     },
     Width {
         surface: "guild-list",
