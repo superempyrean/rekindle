@@ -572,7 +572,9 @@ fn check_flow(install: &Install, args: &[String]) -> Result<()> {
                 );
                 Ok(())
             }
-            launch::Verdict::Refused(why) | launch::Verdict::NoReport(why) => bail!("{why}"),
+            launch::Verdict::Refused(why)
+            | launch::Verdict::NoReport(why)
+            | launch::Verdict::TimedOut(why) => bail!("{why}"),
         };
     }
     let mut state = install.state()?;

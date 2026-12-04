@@ -150,20 +150,39 @@ pub fn host_in(version_dir: &Path) -> std::path::PathBuf {
     }
 }
 
-/// How long [`open`] waits for the host's report. The first launch after a
-/// client update resolves cold, which took minutes on the test machine.
-pub const OPEN_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long a wait for the host's report lasts.
+#[derive(Debug, Clone, Copy)]
+pub struct Wait {
+    /// The whole wait. The first launch after a client update resolves cold,
+    /// which took 85 to 370 s on the test machine. A check that ends the
+    /// client before the resolve finishes leaves nothing cached, so the next
+    /// check would be cold again.
+    pub total: Duration,
+    /// The wait once the client shows a window. The injected host resolves
+    /// and installs its hooks in its loader callback, before the client's
+    /// code runs, so a window means only the logic library is left to load.
+    pub after_window: Duration,
+}
+
+/// How long [`open`] waits for the host's report, and [`check`] on Windows.
+pub const WAIT: Wait = Wait {
+    total: Duration::from_mins(10),
+    after_window: Duration::from_mins(1),
+};
 
 /// Wait for the host's one-line report in `report` while `running` says the
-/// client is up, for at most `timeout`, and read what it says.
+/// client is up, and read what it says. `window` says whether the client
+/// shows a window yet, which starts the shorter bound of `wait`.
 pub fn await_report(
     report: &Path,
     mut running: impl FnMut() -> bool,
-    timeout: Duration,
+    mut window: impl FnMut() -> bool,
+    wait: Wait,
 ) -> crate::launch::Verdict {
     use crate::launch::Verdict;
     let started = Instant::now();
     let secs = || started.elapsed().as_secs_f32();
+    let mut shown: Option<Instant> = None;
     loop {
         if let Ok(text) = std::fs::read_to_string(report)
             && !text.trim().is_empty()
@@ -180,8 +199,20 @@ pub fn await_report(
                 secs()
             ));
         }
-        if started.elapsed() >= timeout {
-            return Verdict::NoReport(format!("rekindle didn't report within {timeout:?}"));
+        if shown.is_none() && window() {
+            shown = Some(Instant::now());
+        }
+        if let Some(at) = shown
+            && at.elapsed() >= wait.after_window
+        {
+            return Verdict::TimedOut(format!(
+                "rekindle didn't report within {:?} of the client's window ({:.1} s)",
+                wait.after_window,
+                secs()
+            ));
+        }
+        if started.elapsed() >= wait.total {
+            return Verdict::TimedOut(format!("rekindle didn't report within {:?}", wait.total));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -283,18 +314,22 @@ mod report_tests {
         p
     }
 
+    const SHORT: Wait = Wait {
+        total: Duration::from_millis(200),
+        after_window: Duration::from_millis(200),
+    };
+
     #[test]
     fn the_hosts_report_is_read_while_the_client_runs() {
-        let ms = Duration::from_millis(200);
         let p = report("up", Some("rekindle-phoenix-host pid=1 ready=true\n"));
         assert!(
-            matches!(await_report(&p, || true, ms), Verdict::Up(r) if r.ends_with("ready=true"))
+            matches!(await_report(&p, || true, || false, SHORT), Verdict::Up(r) if r.ends_with("ready=true"))
         );
         let p = report(
             "refused",
             Some("rekindle-phoenix-host pid=1 error=hooks:no Window.layout_engine check\n"),
         );
-        match await_report(&p, || true, ms) {
+        match await_report(&p, || true, || false, SHORT) {
             Verdict::Refused(why) => assert!(
                 why.ends_with("error=hooks:no Window.layout_engine check"),
                 "{why}"
@@ -303,14 +338,37 @@ mod report_tests {
         }
         let p = report("ended", None);
         assert!(
-            matches!(await_report(&p, || false, ms), Verdict::NoReport(w) if w.contains("ended"))
+            matches!(await_report(&p, || false, || false, SHORT), Verdict::NoReport(w) if w.contains("ended"))
         );
         assert!(
-            matches!(await_report(&p, || true, ms), Verdict::NoReport(w) if w.contains("within"))
+            matches!(await_report(&p, || true, || false, SHORT), Verdict::TimedOut(w) if w.contains("within"))
         );
         for n in ["up", "refused"] {
             let _ = std::fs::remove_file(report(n, None));
         }
+    }
+
+    /// A host that loaded and never reported: the client's window ends the
+    /// wait after the shorter bound, long before the whole one.
+    #[test]
+    fn a_window_without_a_report_ends_the_wait_early() {
+        let p = report("silent", None);
+        let wait = Wait {
+            total: Duration::from_mins(10),
+            after_window: Duration::from_millis(200),
+        };
+        let started = Instant::now();
+        let mut polls = 0;
+        // The window shows on the third poll.
+        let window = || {
+            polls += 1;
+            polls >= 3
+        };
+        match await_report(&p, || true, window, wait) {
+            Verdict::TimedOut(why) => assert!(why.contains("of the client's window"), "{why}"),
+            v => panic!("{v:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
 
@@ -319,10 +377,9 @@ mod imp {
     use std::ffi::{OsStr, OsString, c_void};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
-    use rekindle_install::{env, healthy};
+    use rekindle_install::env;
     use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
     use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -344,14 +401,6 @@ mod imp {
     use crate::launch::Verdict;
 
     const STILL_ACTIVE: u32 = 259;
-
-    /// How long [`check`] waits for the host's report before calling it a
-    /// no-report. A cached resolve reports in about a second. The first launch
-    /// after a client update resolves cold, which took 85 to 370 s on the
-    /// test machine, depending on what else ran. A check that ends
-    /// the client before the resolve finishes leaves nothing cached, so the
-    /// next check would be cold again.
-    const CHECK_TIMEOUT: Duration = Duration::from_mins(10);
 
     /// Where the window opens.
     #[derive(Clone, Copy)]
@@ -569,26 +618,18 @@ mod imp {
             ("REKINDLE_DESKTOP_EARLY", OsStr::new("1")),
         ];
         let injected = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
+        let pid = injected.pid();
         Ok(super::await_report(
             report,
             || injected.running(),
-            super::OPEN_TIMEOUT,
+            || windows_of(pid, None),
+            super::WAIT,
         ))
     }
 
     /// Start `client` with the host of `version_dir` off the desktop, read the
     /// host's one-line report, and end the client. Nothing is left running.
     pub fn check(client: &Path, version_dir: &Path) -> Verdict {
-        match run_check(client, version_dir) {
-            Ok(report) => match healthy(&report) {
-                Ok(()) => Verdict::Up(report),
-                Err(e) => Verdict::Refused(format!("{e:#}")),
-            },
-            Err(e) => Verdict::NoReport(format!("{e:#}")),
-        }
-    }
-
-    fn run_check(client: &Path, version_dir: &Path) -> Result<String> {
         let handshake = crate::launch::temp_path("inject-handshake");
         let home = crate::launch::temp_path("inject-home");
         std::fs::create_dir_all(&home).ok();
@@ -599,81 +640,84 @@ mod imp {
             // An empty home, so the check loads none of the user's plugins.
             ("REKINDLE_HOME", home.as_os_str()),
         ];
-        let injected = start(client, &host_in(version_dir), &overrides, Show::NoActivate)?;
-
-        let start = Instant::now();
-        let out = loop {
-            // Keep the check window off every monitor while it is up.
-            move_offscreen(injected.pid());
-            if let Ok(text) = std::fs::read_to_string(&handshake)
-                && !text.trim().is_empty()
-            {
-                break Ok(text);
+        let verdict = match start(client, &host_in(version_dir), &overrides, Show::NoActivate) {
+            Ok(injected) => {
+                let pid = injected.pid();
+                // Keep the check window off every monitor while it is up.
+                let verdict = super::await_report(
+                    &handshake,
+                    || injected.running(),
+                    || windows_of(pid, Some(offscreen_x())),
+                    super::WAIT,
+                );
+                injected.end();
+                verdict
             }
-            if !injected.running() {
-                break Err(anyhow::anyhow!("the client ended before rekindle reported"));
-            }
-            if start.elapsed() >= CHECK_TIMEOUT {
-                break Err(anyhow::anyhow!(
-                    "rekindle didn't report within {CHECK_TIMEOUT:?}"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(50));
+            Err(e) => Verdict::NoReport(format!("{e:#}")),
         };
-        injected.end();
         let _ = std::fs::remove_file(&handshake);
         let _ = std::fs::remove_dir_all(&home);
-        out.map(|t| t.trim().to_string())
-            .map_err(|e| anyhow::anyhow!("{e} ({:.1} s)", start.elapsed().as_secs_f32()))
+        verdict
     }
 
-    /// Move every visible top-level window of `pid` off the left of the
-    /// virtual screen, without activating it. Idempotent: a window already off
-    /// screen is moved to the same place. Honors the rule that no test client
-    /// lights up the user's monitors.
-    fn move_offscreen(pid: u32) {
+    /// A left edge off the left of the virtual screen.
+    fn offscreen_x() -> i32 {
+        // SAFETY: the metric indices are valid; the call returns a coordinate.
+        let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        // SAFETY: as above.
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        left - width - 2000
+    }
+
+    /// Whether `pid` has a visible top-level window. With `move_to`, every
+    /// such window is moved to that left edge without activating it, which
+    /// keeps a test client off the user's monitors. Moving a window already
+    /// there changes nothing.
+    fn windows_of(pid: u32, move_to: Option<i32>) -> bool {
         struct Ctx {
             pid: u32,
-            x: i32,
+            move_to: Option<i32>,
+            found: bool,
         }
         unsafe extern "system" fn each(hwnd: *mut c_void, lparam: isize) -> i32 {
-            // SAFETY: `lparam` is the `&Ctx` the `EnumWindows` call below
+            // SAFETY: `lparam` is the `&mut Ctx` the `EnumWindows` call below
             // passed, valid for the duration of the enumeration.
-            let ctx = unsafe { &*(lparam as *const Ctx) };
+            let ctx = unsafe { &mut *(lparam as *mut Ctx) };
             let mut owner = 0u32;
             // SAFETY: `hwnd` is a window handle the enumeration gave; `owner`
             // is a local the call fills.
             unsafe { GetWindowThreadProcessId(hwnd, &raw mut owner) };
             // SAFETY: `hwnd` is a valid window handle.
             if owner == ctx.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-                // SAFETY: as above; the flags leave the size and Z-order alone
-                // and don't activate the window.
-                unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        ctx.x,
-                        0,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-                    );
+                ctx.found = true;
+                if let Some(x) = ctx.move_to {
+                    // SAFETY: as above; the flags leave the size and Z-order
+                    // alone and don't activate the window.
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            x,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                        );
+                    }
                 }
             }
             1 // keep enumerating
         }
-        // SAFETY: the metric indices are valid; the call returns a coordinate.
-        let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-        // SAFETY: as above.
-        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             pid,
-            x: left - width - 2000,
+            move_to,
+            found: false,
         };
-        let ctx_ptr: *const Ctx = &raw const ctx;
-        // SAFETY: `each` reads `lparam` back as `&Ctx`, and `ctx` outlives the
-        // synchronous enumeration.
+        let ctx_ptr: *mut Ctx = &raw mut ctx;
+        // SAFETY: `each` reads `lparam` back as `&mut Ctx`, and `ctx` outlives
+        // the synchronous enumeration.
         unsafe { EnumWindows(Some(each), ctx_ptr as isize) };
+        ctx.found
     }
 
     fn last_error() -> anyhow::Error {
@@ -697,10 +741,10 @@ mod preload {
     use std::ffi::OsStr;
     use std::path::Path;
     use std::process::{Child, Command};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use anyhow::{Context, Result, bail};
-    use rekindle_install::{env, healthy};
+    use rekindle_install::env;
 
     use super::host_in;
     use crate::launch::Verdict;
@@ -710,9 +754,6 @@ mod preload {
     pub const PRELOAD: &str = "DYLD_INSERT_LIBRARIES";
     #[cfg(not(target_os = "macos"))]
     pub const PRELOAD: &str = "LD_PRELOAD";
-
-    /// How long [`check`] waits for the host's report.
-    const CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 
     /// The preload list with `host` first, keeping what the user had. Both
     /// loaders separate entries with `:`.
@@ -759,23 +800,22 @@ mod preload {
         Ok(super::await_report(
             report,
             || child.try_wait().ok().flatten().is_none(),
-            super::OPEN_TIMEOUT,
+            || false,
+            super::WAIT,
         ))
     }
+
+    /// How long [`check`] waits for the host's report. A window doesn't
+    /// shorten it, since the preloaded host may resolve after the client's
+    /// window opens.
+    const CHECK_WAIT: super::Wait = super::Wait {
+        total: Duration::from_secs(90),
+        after_window: Duration::from_secs(90),
+    };
 
     /// Start `client` with the host of `version_dir`, read the host's
     /// one-line report, and end the client.
     pub fn check(client: &Path, version_dir: &Path) -> Verdict {
-        match run_check(client, version_dir) {
-            Ok(report) => match healthy(&report) {
-                Ok(()) => Verdict::Up(report),
-                Err(e) => Verdict::Refused(format!("{e:#}")),
-            },
-            Err(e) => Verdict::NoReport(format!("{e:#}")),
-        }
-    }
-
-    fn run_check(client: &Path, version_dir: &Path) -> Result<String> {
         let handshake = crate::launch::temp_path("inject-handshake");
         let home = crate::launch::temp_path("inject-home");
         std::fs::create_dir_all(&home).ok();
@@ -785,30 +825,23 @@ mod preload {
             // An empty home, so the check loads none of the user's plugins.
             ("REKINDLE_HOME", home.as_os_str()),
         ];
-        let mut child = start(client, &host_in(version_dir), &overrides)?;
-        let started = Instant::now();
-        let out = loop {
-            if let Ok(text) = std::fs::read_to_string(&handshake)
-                && !text.trim().is_empty()
-            {
-                break Ok(text);
+        let verdict = match start(client, &host_in(version_dir), &overrides) {
+            Ok(mut child) => {
+                let verdict = super::await_report(
+                    &handshake,
+                    || child.try_wait().ok().flatten().is_none(),
+                    || false,
+                    CHECK_WAIT,
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+                verdict
             }
-            if child.try_wait().ok().flatten().is_some() {
-                break Err(anyhow::anyhow!("the client ended before rekindle reported"));
-            }
-            if started.elapsed() >= CHECK_TIMEOUT {
-                break Err(anyhow::anyhow!(
-                    "rekindle didn't report within {CHECK_TIMEOUT:?}"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(50));
+            Err(e) => Verdict::NoReport(format!("{e:#}")),
         };
-        let _ = child.kill();
-        let _ = child.wait();
         let _ = std::fs::remove_file(&handshake);
         let _ = std::fs::remove_dir_all(&home);
-        out.map(|t| t.trim().to_string())
-            .map_err(|e| anyhow::anyhow!("{e} ({:.1} s)", started.elapsed().as_secs_f32()))
+        verdict
     }
 
     #[cfg(test)]

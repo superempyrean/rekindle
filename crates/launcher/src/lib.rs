@@ -138,7 +138,7 @@ pub fn record_open(install: &Install, v: &str, verdict: Verdict) -> Option<Strin
             ));
             Some(why)
         }
-        Verdict::NoReport(why) => {
+        Verdict::NoReport(why) | Verdict::TimedOut(why) => {
             install.log(&format!("{v}: {why}"));
             return None;
         }
@@ -207,7 +207,7 @@ pub struct Placed {
 /// Place the best version that comes up beside `client`, best first
 /// ([`State::candidates`]), checking each off the desktop through the shim and
 /// keeping the first whose host reports clean. A check that ends with no
-/// report runs once more before it counts. Records each result in `state`
+/// report runs once more before it counts, unless it waited out its bound. Records each result in `state`
 /// (the caller saves it). If none comes up, the shim is removed so the client
 /// runs stock.
 pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed {
@@ -228,11 +228,9 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
             },
             LoadMode::Inject => inject::check(client, &version_dir),
         };
-        let mut verdict = check();
-        if let Verdict::NoReport(why) = &verdict {
+        let verdict = check_twice(check, |why| {
             install.log(&format!("{v}: no report ({why}); checking again"));
-            verdict = check();
-        }
+        });
         let (why, marked_bad) = match verdict {
             Verdict::Up(report) => {
                 state.started(&v);
@@ -244,7 +242,7 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
                 let bad = state.failed(&v);
                 (why, bad)
             }
-            Verdict::NoReport(why) => {
+            Verdict::NoReport(why) | Verdict::TimedOut(why) => {
                 let bad = state.unreported(&v);
                 (why, bad)
             }
@@ -266,6 +264,18 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
         let _ = launch::unplace(client);
     }
     out
+}
+
+/// Run `check`, and once more if it ended with no report before its wait
+/// was up. `again` hears why the first one ended. A check that waited out its
+/// whole bound runs once.
+fn check_twice(mut check: impl FnMut() -> Verdict, again: impl FnOnce(&str)) -> Verdict {
+    let verdict = check();
+    if let Verdict::NoReport(why) = &verdict {
+        again(why);
+        return check();
+    }
+    verdict
 }
 
 /// Make the Add/Remove Programs entry at `key` show the install's current
@@ -494,6 +504,37 @@ mod tests {
             "{log}"
         );
         let _ = std::fs::remove_dir_all(install.root());
+    }
+
+    #[test]
+    fn a_check_that_timed_out_runs_once() {
+        let mut runs = 0;
+        let v = check_twice(
+            || {
+                runs += 1;
+                Verdict::TimedOut("rekindle didn't report within 600s".into())
+            },
+            |_| {},
+        );
+        assert!(matches!(v, Verdict::TimedOut(_)));
+        assert_eq!(runs, 1);
+
+        let mut runs = 0;
+        let mut heard = String::new();
+        let v = check_twice(
+            || {
+                runs += 1;
+                if runs == 1 {
+                    Verdict::NoReport("the client ended before rekindle reported".into())
+                } else {
+                    Verdict::Up("host ready=true".into())
+                }
+            },
+            |why| heard = why.to_owned(),
+        );
+        assert!(matches!(v, Verdict::Up(_)));
+        assert_eq!(runs, 2);
+        assert!(heard.contains("ended"), "{heard}");
     }
 
     #[test]

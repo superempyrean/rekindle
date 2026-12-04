@@ -116,6 +116,9 @@ pub enum Verdict {
     /// out. That can be the client or the machine at that moment as much as
     /// the version.
     NoReport(String),
+    /// No report within the whole wait, while the client ran. A second wait
+    /// would most likely end the same way, so it isn't run again.
+    TimedOut(String),
 }
 
 /// Run the client off the desktop through the shim, with the host and
