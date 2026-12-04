@@ -420,55 +420,45 @@ fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64
 }
 
 /// `TextBlock::new`: of `calls`, the action row's before its second
-/// `div()`, the one the row passes its two texts to right after copying
-/// them. `body` is the action row.
+/// `div()`, the first that takes two copies the row has just made of what
+/// its arguments point to: the title and the subtitle, each copied into a
+/// stack slot (two `movups` on Windows and Linux, three `mov`s on macOS)
+/// and passed as the call's second and third arguments. `body` is the
+/// action row.
 fn text_block(image: &Image<'_>, body: &[Instruction], calls: &[(u64, u64)]) -> Result<u64> {
-    let third = image
-        .arg_register(2)
-        .context("no third argument register")?;
-    let win64 = image.abi() == crate::flow::Abi::Win64;
-    let mut found = Vec::new();
-    for &(site, target) in calls {
-        let Some(at) = body.iter().position(|i| i.ip() == site) else {
-            continue;
+    use crate::flow::Value;
+    let start = body.first().context("ActionRow has no code")?.ip();
+    let flow = image
+        .flow_leaf(start, 0x800)
+        .context("ActionRow can't be read")?;
+    // Whether `slot` is a stack copy of 16 bytes or more, stored from
+    // loads of memory outside the stack.
+    let copied = |slot: Value| -> bool {
+        let Value::Stack(at) = slot else {
+            return false;
         };
-        let before = &body[at.saturating_sub(16)..at];
-        // The copies come out of the arguments ActionRow keeps: two
-        // `movups xmm0, [r]` loads, of the title and the subtitle. Windows
-        // loads both through `rcx`, Linux through the registers it keeps
-        // the arguments in.
-        let loads = before
+        let bytes: u32 = flow
+            .stores
             .iter()
-            .filter(|i| {
-                i.mnemonic() == Mnemonic::Movups
-                    && i.op1_kind() == OpKind::Memory
-                    && if win64 {
-                        i.memory_base() == Register::RCX
-                    } else {
-                        !matches!(
-                            i.memory_base(),
-                            Register::RSP | Register::RBP | Register::RIP
-                        )
-                    }
-                    && i.memory_index() == Register::None
-                    && i.memory_displacement64() == 0
+            .filter(|st| {
+                matches!(st.base.offset(st.disp), Value::Stack(b) if (at..at + 0x18).contains(&b))
+                    && flow
+                        .load(st.value)
+                        .is_some_and(|l| !matches!(l.base, Value::Stack(_) | Value::Addr(_)))
             })
-            .count();
-        // The subtitle's copy goes in the third argument.
-        let passed = before.iter().any(|i| {
-            (i.mnemonic() == Mnemonic::Lea || !win64 && i.mnemonic() == Mnemonic::Mov)
-                && i.op0_kind() == OpKind::Register
-                && i.op0_register() == third
-        });
-        if loads == 2 && passed {
-            found.push(target);
-        }
-    }
-    // The calls after it see the same copies before them, so the first
-    // is the text block.
-    found
-        .first()
-        .copied()
+            .map(|st| u32::from(st.width))
+            .sum();
+        bytes >= 16
+    };
+    calls
+        .iter()
+        .find(|&&(site, _)| {
+            flow.calls
+                .iter()
+                .find(|c| c.at == site)
+                .is_some_and(|c| copied(c.arg(1)) && copied(c.arg(2)))
+        })
+        .map(|&(_, target)| target)
         .context("TextBlock::new: no call after the copies of ActionRow's texts")
 }
 

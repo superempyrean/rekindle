@@ -123,8 +123,8 @@ impl Abi {
 
     fn callee_saved(self, r: Reg) -> bool {
         match self {
-            // rbx, rsp, rbp, rsi, rdi, r12 to r15
-            Self::Win64 => matches!(r.0, 3..=7 | 12..=15),
+            // rbx, rsp, rbp, rsi, rdi, r12 to r15, xmm6 to xmm15
+            Self::Win64 => matches!(r.0, 3..=7 | 12..=15 | 22..=31),
             // rbx, rsp, rbp, r12 to r15
             Self::SysV => matches!(r.0, 3..=5 | 12..=15),
             // x19 to x29, sp
@@ -132,10 +132,11 @@ impl Abi {
         }
     }
 
+    /// How many registers the pass tracks: on x86-64 the 16 general
+    /// registers and then `xmm0` to `xmm15`, which carry 16-byte copies.
     fn registers(self) -> u8 {
         match self {
-            Self::Win64 | Self::SysV => 16,
-            Self::Aapcs64 => 32,
+            Self::Win64 | Self::SysV | Self::Aapcs64 => 32,
         }
     }
 }
@@ -357,6 +358,8 @@ impl<'g> State<'g> {
             .map(|r| {
                 if Reg(r) == abi.sp() {
                     Value::Stack(0)
+                } else if abi != Abi::Aapcs64 && r >= 16 {
+                    Value::Unknown
                 } else {
                     Value::Entry(Reg(r), 0)
                 }
@@ -547,6 +550,14 @@ pub fn read_with(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<
     }
 }
 
+/// `xmm0` to `xmm15`, as registers 16 to 31 of the pass.
+fn xmm_reg(r: Register) -> Option<Reg> {
+    let n = r as u32;
+    (Register::XMM0 as u32..=Register::XMM15 as u32)
+        .contains(&n)
+        .then(|| Reg((16 + n - Register::XMM0 as u32) as u8))
+}
+
 fn x64_reg(r: Register) -> Option<Reg> {
     let full = r.full_register();
     if full.is_gpr64() {
@@ -565,9 +576,6 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
     let mut s = State::new(abi, got);
     let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
     let mut info = InstructionInfoFactory::new();
-    // The xmm registers known to hold zero, for the `xorps` and `movups`
-    // pairs that clear a struct.
-    let mut zero_xmm = 0u32;
     for insn in &mut decoder {
         let at = insn.ip();
         s.arrive(at);
@@ -658,32 +666,55 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                 },
                 _ => false,
             },
-            // `movups [m], xmm` after `xorps xmm, xmm`: a 16-byte clear.
+            // A 16-byte copy through an xmm register: `movups xmm, [m]`,
+            // then `movups [m], xmm`. After `xorps xmm, xmm` the store is a
+            // clear.
             Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa
                 if insn.op0_kind() == OpKind::Memory =>
             {
                 if let Some((reg, base, disp)) = mem(&s) {
-                    let x = insn.op1_register();
-                    let zero = x.is_xmm()
-                        && zero_xmm & (1 << ((x as u32 - Register::XMM0 as u32) & 31)) != 0;
-                    s.store(
-                        at,
-                        reg,
-                        base,
-                        disp,
-                        if zero { Value::Imm(0) } else { Value::Unknown },
-                        width,
-                    );
+                    let v = xmm_reg(insn.op1_register()).map_or(Value::Unknown, |x| s.get(x));
+                    s.store(at, reg, base, disp, v, width);
                 }
+                true
+            }
+            Mnemonic::Movups
+            | Mnemonic::Movaps
+            | Mnemonic::Movdqu
+            | Mnemonic::Movdqa
+            | Mnemonic::Movsd
+            | Mnemonic::Movss
+            | Mnemonic::Movq
+            | Mnemonic::Movd
+                if insn.op0_kind() == OpKind::Register
+                    && xmm_reg(insn.op0_register()).is_some() =>
+            {
+                let x = xmm_reg(insn.op0_register()).unwrap_or(Reg(16));
+                let v = match insn.op1_kind() {
+                    OpKind::Memory => match mem(&s) {
+                        Some((_, base, disp)) => s.load(at, base, disp, width),
+                        None => Value::Unknown,
+                    },
+                    OpKind::Register => {
+                        let r = insn.op1_register();
+                        xmm_reg(r)
+                            .or_else(|| x64_reg(r))
+                            .map_or(Value::Unknown, |r| s.get(r))
+                    }
+                    _ => Value::Unknown,
+                };
+                s.set(x, v);
                 true
             }
             Mnemonic::Xorps | Mnemonic::Pxor | Mnemonic::Xorpd
                 if insn.op0_kind() == OpKind::Register
                     && insn.op1_kind() == OpKind::Register
                     && insn.op0_register() == insn.op1_register()
-                    && insn.op0_register().is_xmm() =>
+                    && xmm_reg(insn.op0_register()).is_some() =>
             {
-                zero_xmm |= 1 << ((insn.op0_register() as u32 - Register::XMM0 as u32) & 31);
+                if let Some(x) = xmm_reg(insn.op0_register()) {
+                    s.set(x, Value::Imm(0));
+                }
                 true
             }
             // `test r, r` compares `r` with zero.
@@ -829,12 +860,9 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                     | OpAccess::CondWrite
                     | OpAccess::ReadWrite
                     | OpAccess::ReadCondWrite
-            ) {
-                if let Some(g) = x64_reg(r.register()) {
-                    s.set(g, Value::Unknown);
-                } else if r.register().is_xmm() {
-                    zero_xmm &= !(1 << ((r.register() as u32 - Register::XMM0 as u32) & 31));
-                }
+            ) && let Some(g) = x64_reg(r.register()).or_else(|| xmm_reg(r.register()))
+            {
+                s.set(g, Value::Unknown);
             }
         }
         if insn.op0_kind() == OpKind::Memory
@@ -848,7 +876,8 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             )
             && let Some((reg, base, disp)) = mem(&s)
         {
-            s.store(at, reg, base, disp, Value::Unknown, width);
+            let v = xmm_reg(insn.op1_register()).map_or(Value::Unknown, |x| s.get(x));
+            s.store(at, reg, base, disp, v, width);
         }
     }
     s.flow
