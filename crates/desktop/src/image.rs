@@ -191,6 +191,56 @@ impl<'a> Image<'a> {
         Some(self.base + u64::from(target))
     }
 
+    /// Where the thin wrapper at `va` jumps, followed through every
+    /// wrapper it reaches, or `va` itself when it isn't one. A wrapper only
+    /// sets up a frame and jumps: `jmp target`, `jmp [rip + slot]` through
+    /// a GOT, or macOS's `push rbp; mov rbp, rsp; pop rbp; jmp target`
+    /// around it. On AArch64 it is a lone `b target`.
+    #[must_use]
+    pub fn through_thunks(&self, va: u64) -> u64 {
+        let mut at = va;
+        for _ in 0..4 {
+            match self.thunk_target(at) {
+                Some(next) if next != at => at = next,
+                _ => break,
+            }
+        }
+        at
+    }
+
+    fn thunk_target(&self, va: u64) -> Option<u64> {
+        use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
+        let code = self.read(va, 24)?;
+        if self.pe.machine == Machine::Aarch64 {
+            let w = u32::from_le_bytes(code.get(..4)?.try_into().ok()?);
+            if w & 0xfc00_0000 == 0x1400_0000 {
+                let imm = i64::from(((w & 0x03ff_ffff) << 6).cast_signed() >> 6) * 4;
+                return Some(va.wrapping_add_signed(imm));
+            }
+            return None;
+        }
+        for insn in Decoder::with_ip(64, code, va, DecoderOptions::NONE) {
+            match insn.mnemonic() {
+                Mnemonic::Endbr64 | Mnemonic::Nop => {}
+                Mnemonic::Push | Mnemonic::Pop if insn.op0_register() == Register::RBP => {}
+                Mnemonic::Mov
+                    if insn.op0_register() == Register::RBP
+                        && insn.op1_register() == Register::RSP => {}
+                Mnemonic::Jmp => {
+                    return match insn.op0_kind() {
+                        OpKind::NearBranch64 => Some(insn.near_branch64()),
+                        OpKind::Memory if insn.is_ip_rel_memory_operand() => {
+                            self.got(insn.ip_rel_memory_address())
+                        }
+                        _ => None,
+                    };
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// [`Image::flow`] for a function the table may not list, such as a
     /// Windows leaf function, which needs no unwind data: the function's
     /// extent if it has one, else the `len` bytes at `start`.

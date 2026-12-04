@@ -265,21 +265,10 @@ fn id_vtable(image: &Image<'_>) -> Result<u64> {
 /// `Div`'s passes no id, so a `Div` built through it never reaches the
 /// window's id stack, and only `Stateful<Div>`'s vtable reads one.
 fn pushes_id(image: &Image<'_>, vtable: u64) -> bool {
-    let Some(mut entry) = image.qword(vtable + 0x20) else {
+    let Some(entry) = image.qword(vtable + 0x20) else {
         return false;
     };
-    if let Ok(thunk) = decode(image, entry, entry + 6)
-        && let Some(jmp) = thunk.first()
-        && jmp.mnemonic() == Mnemonic::Jmp
-        && (jmp.op0_kind() == OpKind::NearBranch64 || jmp.is_ip_rel_memory_operand())
-    {
-        if jmp.op0_kind() == OpKind::NearBranch64 {
-            entry = jmp.near_branch64();
-        } else if let Some(target) = image.got(jmp.ip_rel_memory_address()) {
-            // `jmp [rip + slot]` through an ELF's GOT.
-            entry = target;
-        }
-    }
+    let entry = image.through_thunks(entry);
     let Some((start, end)) = image.function(entry) else {
         return false;
     };
@@ -300,8 +289,8 @@ fn paint_entry(image: &Image<'_>, vtable: u64) -> Result<u64> {
     let entry = image
         .qword(vtable + 0x30)
         .context("the Drawable<Div> vtable has no +0x30 paint entry")?;
-    if image.section(entry) != Some(".text") {
-        bail!("paint entry {entry:#x} is not in .text");
+    if !image.is_code(entry) {
+        bail!("paint entry {entry:#x} is not in code");
     }
     Ok(entry)
 }

@@ -135,6 +135,9 @@ mod tests {
         let image = Image::parse(&bytes).unwrap();
         let m = resolve(&image).unwrap();
         assert_eq!(m.width - image.base(), 0x509_1800);
-        assert_eq!(m.widths, [256.0, 264.0, 268.0]);
+        assert_eq!(
+            m.widths.map(f32::to_bits),
+            [256.0f32, 264.0, 268.0].map(f32::to_bits)
+        );
     }
 }

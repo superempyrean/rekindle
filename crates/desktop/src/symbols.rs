@@ -190,26 +190,22 @@ pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
         let Some(bytes) = image.read(start, len) else {
             continue;
         };
-        for (i, chunk) in bytes.chunks_exact(8).enumerate() {
+        let words: Vec<u64> = bytes
+            .chunks_exact(8)
+            .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        for (i, w) in words.windows(3).enumerate() {
+            // The size and alignment are plain words. The drop pointer is
+            // read as loaded: an ELF's relocation or a Mach-O's chained
+            // fixup fills it, and the file holds zero or a fixup there.
+            if w[1] != DRAWABLE_SIZE || w[2] != 8 {
+                continue;
+            }
             let at = start + i as u64 * 8;
-            // A slot an ELF relocates holds zero in the file.
-            let raw = u64::from_le_bytes(chunk.try_into().unwrap());
-            let Some(drop) = (if raw == 0 { image.qword(at) } else { Some(raw) }) else {
+            let Some(drop) = image.qword(at) else {
                 continue;
             };
-            if drop < image.base() {
-                continue;
-            }
-            let Some(size) = image.qword(at + 8) else {
-                continue;
-            };
-            let Some(align) = image.qword(at + 16) else {
-                continue;
-            };
-            if size != DRAWABLE_SIZE || align != 8 {
-                continue;
-            }
-            if image.section(drop) != Some(".text") {
+            if !image.is_code(drop) {
                 continue;
             }
             if drops_div(image, drop) {

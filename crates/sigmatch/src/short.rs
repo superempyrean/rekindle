@@ -112,6 +112,46 @@ pub fn macho_slices(bytes: &[u8]) -> Result<Vec<(Machine, &[u8])>> {
         .collect())
 }
 
+/// The function starts the compact unwind table `__unwind_info` lists, as
+/// RVAs from the `__TEXT` segment: each second-level page's entries, regular
+/// (an offset and an encoding each) or compressed (24 bits of offset from
+/// the page's first function, 8 of encoding). Adjacent functions with the
+/// same encoding can share an entry, so the list misses some.
+fn unwind_starts(data: &[u8]) -> Option<Vec<u32>> {
+    let u16_at = |o: usize| Some(u16::from_le_bytes(data.get(o..o + 2)?.try_into().ok()?));
+    if u32_at(data, 0)? != 1 {
+        return None;
+    }
+    let (index, count) = (u32_at(data, 20)? as usize, u32_at(data, 24)? as usize);
+    let mut out = Vec::new();
+    for k in 0..count {
+        let entry = index.checked_add(12 * k)?;
+        let (first, page) = (u32_at(data, entry)?, u32_at(data, entry + 4)? as usize);
+        if page == 0 {
+            continue;
+        }
+        let (entries, n) = (
+            usize::from(u16_at(page + 4)?),
+            usize::from(u16_at(page + 6)?),
+        );
+        match u32_at(data, page)? {
+            2 => {
+                for j in 0..n {
+                    out.push(u32_at(data, page + entries + 8 * j)?);
+                }
+            }
+            3 => {
+                for j in 0..n {
+                    let w = u32_at(data, page + entries + 4 * j)?;
+                    out.push(first.checked_add(w & 0x00ff_ffff)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 /// The function starts `LC_FUNCTION_STARTS` lists, as RVAs from the
 /// `__TEXT` segment: ULEB128 deltas, the first from the segment's start.
 fn function_starts(bytes: &[u8]) -> Option<Vec<u32>> {
@@ -336,7 +376,21 @@ impl<'a> PeImage<'a> {
                 writable: s.segment_name().ok().flatten() == Some("__DATA"),
             });
         }
-        let starts = function_starts(bytes).unwrap_or_default();
+        let mut starts = function_starts(bytes).unwrap_or_default();
+        // `LC_FUNCTION_STARTS` leaves out functions with no symbol of
+        // their own, such as a closure's shim. The compact unwind table
+        // names most of them.
+        if let Some(unwind) = obj
+            .section_by_name("__unwind_info")
+            .and_then(|s| s.file_range())
+            .and_then(|(off, len)| {
+                bytes.get(usize::try_from(off).ok()?..usize::try_from(off + len).ok()?)
+            })
+        {
+            starts.extend(unwind_starts(unwind).unwrap_or_default());
+            starts.sort_unstable();
+            starts.dedup();
+        }
         let mut functions = Vec::with_capacity(starts.len());
         for (i, &start) in starts.iter().enumerate() {
             let Some(section) = sections

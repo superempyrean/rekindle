@@ -161,7 +161,9 @@ pub enum Value {
 }
 
 impl Value {
-    fn offset(self, by: i64) -> Self {
+    /// The value plus `by`: the address of a field of what it points to.
+    #[must_use]
+    pub fn offset(self, by: i64) -> Self {
         match self {
             Self::Imm(v) => Self::Imm(v.wrapping_add_signed(by)),
             Self::Addr(a) => Self::Addr(a.wrapping_add_signed(by)),
