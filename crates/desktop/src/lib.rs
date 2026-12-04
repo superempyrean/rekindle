@@ -11,6 +11,7 @@
 //! runs it on a build and fails loudly when a shape changed.
 
 pub mod a64;
+pub mod access;
 pub mod activity;
 pub mod assets;
 pub mod components;
