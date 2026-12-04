@@ -609,10 +609,7 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
             Support::Approximate,
             "`:selected` is drawn on channel.name, the open channel's name, and on no other surface.",
         ),
-        (Some(Desktop), State::Focused) => (
-            Support::Approximate,
-            "`:focused` is drawn while the keyboard focus is in the surface. A focused part with more than two children, such as a list, isn't seen.",
-        ),
+        (Some(Desktop), State::Focused) => (Support::Full, ""),
         _ => none,
     }
 }
@@ -1128,14 +1125,13 @@ mod tests {
             })
         );
         let (desktop, notes) = for_platform(Some(Platform::Desktop), &r);
-        // Every rule is kept: hover, selected and focus are approximate,
-        // and so is the opacity transition.
+        // Every rule is kept: hover and selected are approximate, and so
+        // is the opacity transition.
         assert_eq!(desktop.len(), 5);
         assert_eq!(desktop[3].select.state, Some(State::Focused));
         assert_eq!(desktop[0].transition.as_ref().unwrap().properties.len(), 5);
-        // Opacity's transition, hover, selected, focus and the HTML text's
-        // colour.
-        assert_eq!(notes.len(), 5, "{notes:?}");
+        // Opacity's transition, hover, selected and the HTML text's colour.
+        assert_eq!(notes.len(), 4, "{notes:?}");
         // The phones draw selected but no hover or focus, and ease a fill,
         // a border's colour, a radius, opacity and a text's colour.
         let (android, notes) = for_platform(Some(Platform::Android), &r);
