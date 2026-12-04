@@ -58,6 +58,14 @@ const TABLE: &[(&str, &str, bool)] = &[
         false,
     ),
     ("channel.header", "app-body > channel-header", true),
+    // The panels over the account row: the voice connection's while the
+    // user is in a call, and the activity's while a game runs.
+    ("voice-panel", "user-panels > rtc-panel", true),
+    (
+        "activity-panel",
+        "user-panels > discord_desktop_voice::features_ui::activity_panel::ActivityPanelCard > activity-panel",
+        true,
+    ),
     (
         "chat.gift-button",
         "composer-area > discord_desktop_features_ui::features_ui::premium_marketing::gift_icon::GiftIcon > {}-{}[*]",
