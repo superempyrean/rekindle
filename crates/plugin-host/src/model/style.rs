@@ -585,7 +585,9 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
     match (platform, state) {
         // The phones draw the client's own selection, and its pressed look
         // on the buttons and rows in the surface.
-        (Some(Preview), _) | (Some(Android | Ios), State::Selected) => (Support::Full, ""),
+        (Some(Preview), _)
+        | (Some(Android | Ios), State::Selected)
+        | (Some(Desktop), State::Focused) => (Support::Full, ""),
         (Some(Android | Ios), State::Pressed) => (
             Support::Approximate,
             "A pressed style is drawn on the surface's buttons and rows, without its text colour.",
@@ -609,7 +611,6 @@ pub fn state_support(platform: Option<Platform>, state: State) -> (Support, &'st
             Support::Approximate,
             "`:selected` is drawn on channel.name, the open channel's name, and on no other surface.",
         ),
-        (Some(Desktop), State::Focused) => (Support::Full, ""),
         _ => none,
     }
 }
