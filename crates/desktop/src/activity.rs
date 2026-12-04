@@ -12,9 +12,9 @@
 //!
 //! [`resolve`] finds:
 //!
-//! - `set`, `set_toggle`: the function that loads the names table and
-//!   calls the analytics builder with the kind and the value, `mov edx,
-//!   r32; mov r8d, r32; call`.
+//! - `set`, `set_toggle`: the function that loads the names table at the
+//!   kind's index and whose first call, `upgrade`, takes the weak handle,
+//!   its third and fourth arguments, as its own first two.
 //! - `kind`, the "Share my activity" switch's kind: the index of
 //!   `activity_privacy_setting` in the table.
 //! - `get`, the reader the page's rows call for their switch's state,
@@ -22,16 +22,18 @@
 //!   at `+0x20`: the first call of the row builder that the page calls
 //!   after loading the `ap-share` row's id.
 //! - `downgrade`, the row builder's call that makes the weak handle from
-//!   the view: `mov rax, [rcx + 0x28]; lea rdx, [rcx + 0x20]; mov rcx,
-//!   rax; jmp`.
-//! - `lock`, the read of the settings entity the reader takes, `lock(out,
-//!   &Entity, location)`: `mov rax, [rdx]; mov rdx, [rax + disp32]; add
-//!   rdx, 0x10; jmp`. The page calls it, and so do many renders, so a host
-//!   that hooks its entry soon has the entity's two words.
+//!   the view: it passes the view plus `0x20`, and a word it loads from the
+//!   view, to the function it jumps to.
+//! - `lock`, the read of the settings entity the reader calls, `lock(out,
+//!   &Entity, location)`. It loads the entity's state from the `Entity`
+//!   and passes that state plus `0x10` on. Most builds keep the load in a
+//!   small function that jumps to the rest. Linux inlines it into the
+//!   rest. The page calls it, and so do many renders, so a host that hooks
+//!   its entry soon has the entity's two words.
 
-use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use anyhow::{Result, bail};
 
+use crate::flow::{Flow, Value};
 use crate::image::{Image, one_of};
 
 const NAME: &[u8] = b"activity_privacy_setting";
@@ -54,38 +56,12 @@ pub struct Activity {
     pub kind: u8,
 }
 
-fn decode(image: &Image<'_>, (start, end): (u64, u64)) -> Result<Vec<Instruction>> {
-    let code = image
-        .read(start, usize::try_from(end - start)?)
-        .context("function not mapped")?;
-    Ok(Decoder::with_ip(64, code, start, DecoderOptions::NONE)
-        .into_iter()
-        .collect())
-}
-
-/// Every qword slot in a data section that points at one of `targets`.
-fn slots_to(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 8 <= end {
-            if let Some(v) = image.qword(at)
-                && targets.contains(&v)
-            {
-                out.push((at, v));
-            }
-            at += 8;
-        }
-    }
-    out
-}
-
 /// The names table's slot for [`NAME`]: one whose next slot points at
 /// [`NEXT`].
 fn name_slot(image: &Image<'_>) -> Result<u64> {
-    let names = image.find(NAME);
     let next = image.find(NEXT);
-    let slots: Vec<u64> = slots_to(image, &names)
+    let slots: Vec<u64> = image
+        .pointers_into(&image.find(NAME))
         .into_iter()
         .filter(|&(slot, _)| image.qword(slot + 8).is_some_and(|v| next.contains(&v)))
         .map(|(slot, _)| slot)
@@ -93,50 +69,49 @@ fn name_slot(image: &Image<'_>) -> Result<u64> {
     one_of("the activity_privacy_setting name's slot", &slots)
 }
 
-fn reg32(insn: &Instruction, op: u32) -> bool {
-    insn.op_kind(op) == OpKind::Register && insn.op_register(op).is_gpr32()
-}
-
-/// The setter's call in `f`: `mov edx, r32; mov r8d, r32; call rel32`.
-fn setter_call(f: &[Instruction]) -> Option<u64> {
-    f.windows(3).find_map(|w| {
-        let ok = w[0].mnemonic() == Mnemonic::Mov
-            && w[0].op0_register() == Register::EDX
-            && reg32(&w[0], 1)
-            && w[1].mnemonic() == Mnemonic::Mov
-            && w[1].op0_register() == Register::R8D
-            && reg32(&w[1], 1)
-            && w[2].mnemonic() == Mnemonic::Call
-            && w[2].op0_kind() == OpKind::NearBranch64;
-        ok.then(|| w[2].near_branch_target())
+/// Whether `v` is the entity's state plus `0x10`, as the lock reads it:
+/// `[[arg 1] + d] + 0x10`.
+fn entity_state(flow: &Flow, v: Value) -> bool {
+    let Value::Load(_, 0x10) = v else {
+        return false;
+    };
+    flow.load(v).is_some_and(|state| {
+        state.disp > 0 && state.width == 8 && flow.arg_offset(state.base, 1) == Some(0)
     })
 }
 
-/// The lock's shape: `mov rax, [rdx]; mov rdx, [rax + disp32]; add rdx,
-/// 0x10; jmp`. It is a leaf with no unwind entry, so the function table
-/// doesn't list it.
+/// Whether the function at `va` reads the settings entity as the lock
+/// does: it passes the entity's state plus `0x10` to a call.
+#[must_use]
 pub fn is_lock(image: &Image<'_>, va: u64) -> bool {
-    image.read(va, 15).is_some_and(|b| {
-        b.starts_with(&[0x48, 0x8b, 0x02, 0x48, 0x8b, 0x90])
-            && b[10..14] == [0x48, 0x83, 0xc2, 0x10]
-            && b[14] == 0xe9
-    })
+    image
+        .flow_at(va, 0x40)
+        .is_some_and(|f| f.calls.iter().any(|c| entity_state(&f, c.arg(1))))
 }
 
-fn calls(f: &[Instruction]) -> impl Iterator<Item = (u64, u64)> + '_ {
-    f.iter()
-        .filter(|i| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-        .map(|i| (i.ip(), i.near_branch_target()))
-}
-
-/// The downgrade's shape: `mov rax, [rcx + disp8]; lea rdx, [rcx + 0x20];
-/// mov rcx, rax; jmp`. A leaf too. The entity handle sits at view offset
-/// `0x28` on build 2208 and `0x30` on build 2498, so the first load's
-/// displacement is read loosely; the weak-source `lea` stays at `0x20`.
+/// Whether the function at `va` is the downgrade: a call or jump that
+/// passes a word loaded from the view and the view plus `0x20`. The word
+/// sits at view offset `0x28` on build 2208 and `0x30` on build 2498, so
+/// its offset is read loosely.
+#[must_use]
 pub fn is_downgrade(image: &Image<'_>, va: u64) -> bool {
-    image.read(va, 12).is_some_and(|b| {
-        b[..3] == [0x48, 0x8b, 0x41] && b[4..] == [0x48, 0x8d, 0x51, 0x20, 0x48, 0x89, 0xc1, 0xe9]
+    let Some(f) = image.flow_at(va, 0x20) else {
+        return false;
+    };
+    let (Some(view), Some(arg)) = (f.entry_arg(0), f.abi.arg(0)) else {
+        return false;
+    };
+    f.calls.first().is_some_and(|c| {
+        c.arg(1) == Value::Entry(arg, 0x20)
+            && matches!(c.arg(0), Value::Load(_, 0))
+            && f.load(c.arg(0))
+                .is_some_and(|l| l.base == view && (0x20..0x40).contains(&l.disp) && l.width == 8)
     })
+}
+
+/// The calls' targets in `f`, in code order.
+fn targets(f: &Flow) -> impl Iterator<Item = u64> + '_ {
+    f.calls.iter().filter_map(|c| c.target)
 }
 
 /// The page builder's lock, and the reader and downgrade its rows call.
@@ -146,23 +121,28 @@ fn page(image: &Image<'_>) -> Result<(u64, u64, u64)> {
     let ids = image.find(ROW_ID);
     let mut found = Vec::new();
     for (lea, _) in image.leas_into(&ids) {
-        let Some(range) = image.function(lea) else {
+        let Some(page) = image.function(lea).and_then(|(start, _)| image.flow(start)) else {
             continue;
         };
-        let f = decode(image, range)?;
-        let lock = calls(&f).map(|(_, t)| t).find(|&t| is_lock(image, t));
         // The row builder is the first call after the id's lea; its first
         // call reads the switch's state.
-        let row = calls(&f).find(|&(at, _)| at > lea).map(|(_, t)| t);
-        let row = row
-            .and_then(|r| image.function(r))
-            .and_then(|r| decode(image, r).ok())
-            .unwrap_or_default();
-        let get = calls(&row).next().map(|(_, t)| t);
-        let downgrade = calls(&row)
-            .map(|(_, t)| t)
-            .find(|&t| is_downgrade(image, t));
-        if let (Some(lock), Some(get), Some(downgrade)) = (lock, get, downgrade) {
+        let Some(row) = page
+            .calls
+            .iter()
+            .filter(|c| c.at > lea)
+            .find_map(|c| c.target)
+            .and_then(|r| image.flow_at(r, 0x400))
+        else {
+            continue;
+        };
+        let Some(get) = targets(&row).next() else {
+            continue;
+        };
+        let lock = image
+            .flow_at(get, 0x100)
+            .and_then(|g| targets(&g).find(|&t| is_lock(image, t)));
+        let downgrade = targets(&row).find(|&t| is_downgrade(image, t));
+        if let (Some(lock), Some(downgrade)) = (lock, downgrade) {
             found.push((lock, get, downgrade));
         }
     }
@@ -174,35 +154,37 @@ fn page(image: &Image<'_>) -> Result<(u64, u64, u64)> {
     )
 }
 
+/// `set_toggle`, its upgrade and the kind, from a lea of the names table
+/// at `lea`.
+fn setter(image: &Image<'_>, slot: u64, lea: u64) -> Option<(u64, u64, u8)> {
+    let (start, _) = image.function(lea)?;
+    let f = image.flow(start)?;
+    let &(_, table) = f.addrs.iter().find(|&&(at, _)| at == lea)?;
+    if table > slot || !(slot - table).is_multiple_of(8) {
+        return None;
+    }
+    // A table of names holds pointers: a table of lengths beside it
+    // doesn't.
+    image.qword(table).and_then(|p| image.read(p, 1))?;
+    let upgrade = f.calls.first()?;
+    let weak = (f.entry_arg(2)?, f.entry_arg(3)?);
+    if (upgrade.arg(0), upgrade.arg(1)) != weak {
+        return None;
+    }
+    Some((
+        start,
+        upgrade.target?,
+        u8::try_from((slot - table) / 8).ok()?,
+    ))
+}
+
 pub fn resolve(image: &Image<'_>) -> Result<Activity> {
     let slot = name_slot(image)?;
-    let mut found = Vec::new();
-    for lea in image.leas_to(slot - 8 * (KINDS - 1), slot + 1) {
-        let Some(insn) = Decoder::with_ip(
-            64,
-            image.read(lea, 7).context("lea not mapped")?,
-            lea,
-            DecoderOptions::NONE,
-        )
+    let mut found: Vec<(u64, u64, u8)> = image
+        .leas_to(slot - 8 * (KINDS - 1), slot + 1)
         .into_iter()
-        .next() else {
-            continue;
-        };
-        let table = insn.ip_rel_memory_address();
-        if (slot - table) % 8 != 0 {
-            continue;
-        }
-        let Some(range) = image.function(lea) else {
-            continue;
-        };
-        let f = decode(image, range)?;
-        let after: Vec<Instruction> = f.into_iter().filter(|i| i.ip() > lea).collect();
-        if setter_call(&after).is_some()
-            && let Some((_, upgrade)) = calls(&decode(image, range)?).next()
-        {
-            found.push((range.0, upgrade, u8::try_from((slot - table) / 8)?));
-        }
-    }
+        .filter_map(|lea| setter(image, slot, lea))
+        .collect();
     found.sort_unstable();
     found.dedup();
     let (set, upgrade, kind) = one_of("set_toggle", &found)?;
