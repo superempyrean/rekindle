@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! call eq              ; (&tab, &selected) -> bool, a small leaf
-//! mov r12b, al
+//! mov r12b, al         ; or mov r12d, eax
 //! mov [rbp + d], al
 //! lea rax, [expression-picker-tab]
 //! ```
@@ -41,22 +41,43 @@ fn decode(image: &Image<'_>, start: u64, end: u64) -> Option<Vec<Instruction>> {
     )
 }
 
-/// Whether `f` opens as an enum's `eq`: `mov r8, [rcx]; cmp r8, [rdx]`.
+/// Whether `f` opens as an enum's `eq`, past a frame pointer's setup:
+/// `mov r, [a]; cmp r, [b]`, with `a` and `b` its first two arguments.
 fn is_eq(image: &Image<'_>, f: u64) -> bool {
-    let Some(insns) = decode(image, f, f + 8) else {
+    let (Some(a), Some(b)) = (image.arg_register(0), image.arg_register(1)) else {
         return false;
     };
+    let Some(insns) = decode(image, f, f + 16) else {
+        return false;
+    };
+    let body: Vec<&Instruction> = insns
+        .iter()
+        .skip_while(|i| {
+            (i.mnemonic() == Mnemonic::Push && i.op0_register() == Register::RBP)
+                || (i.code() == Code::Mov_r64_rm64 || i.code() == Code::Mov_rm64_r64)
+                    && i.op0_register() == Register::RBP
+                    && i.op1_register() == Register::RSP
+        })
+        .collect();
     matches!(
-        &insns[..],
+        &body[..],
         [load, cmp, ..]
             if load.code() == Code::Mov_r64_rm64
-                && load.memory_base() == Register::RCX
+                && load.memory_base() == a
                 && load.memory_displacement64() == 0
                 && cmp.mnemonic() == Mnemonic::Cmp
                 && cmp.op0_register() == load.op0_register()
-                && cmp.memory_base() == Register::RDX
+                && cmp.memory_base() == b
                 && cmp.memory_displacement64() == 0
     )
+}
+
+/// Whether `i` keeps the answer a call left in `al`: `mov r8, al`,
+/// `mov r32, eax` or a store of `al`.
+fn keeps_answer(i: &Instruction) -> bool {
+    i.mnemonic() == Mnemonic::Mov
+        && i.op1_kind() == OpKind::Register
+        && matches!(i.op1_register(), Register::AL | Register::EAX)
 }
 
 /// Find the tab's selection call in `image`.
@@ -74,18 +95,13 @@ pub fn resolve(image: &Image<'_>) -> Result<Selected> {
             continue;
         };
         // The call within the four instructions before the name, whose
-        // answer is kept with `mov r8, al`.
+        // answer is kept right after it.
         for j in k.saturating_sub(4)..k {
             let (call, keep) = (&insns[j], insns.get(j + 1));
-            let kept = keep.is_some_and(|m| {
-                m.code() == Code::Mov_rm8_r8
-                    && m.op0_kind() == OpKind::Register
-                    && m.op1_register() == Register::AL
-            });
             if call.mnemonic() == Mnemonic::Call
                 && call.op0_kind() == OpKind::NearBranch64
                 && call.len() == 5
-                && kept
+                && keep.is_some_and(keeps_answer)
                 && is_eq(image, call.near_branch_target())
             {
                 found.push(call.ip());
