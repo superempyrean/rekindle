@@ -655,3 +655,38 @@ fn server_bar_demo_moves_the_server_list_on_desktop_only() {
         assert!(notes.iter().any(|n| n.contains("side drawer")), "{notes:?}");
     }
 }
+
+/// Retrowave: a picture under the messages, and the states desktop draws
+/// with a transition into each.
+#[test]
+fn retrowave_has_a_picture_states_and_a_text_shader() {
+    use rekindle_plugin_host::model::assets::Under;
+    use rekindle_plugin_host::model::effects::Effect;
+    use rekindle_plugin_host::model::style::{Platform, State, for_platform};
+    let bytes = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/themes/retrowave.theme.json"),
+    )
+    .unwrap();
+    let t = theme::parse(&bytes).unwrap();
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let layer = t.resolved(None);
+    let background = layer.theme_assets().background.unwrap();
+    assert!(background.image.is_some());
+    assert_eq!(background.under, Under::Chat);
+    for state in [State::Hover, State::Selected, State::Focused] {
+        assert!(
+            layer.styles.iter().any(|r| r.select.state == Some(state)),
+            "{state:?}"
+        );
+    }
+    let (desktop, notes) = for_platform(Some(Platform::Desktop), &layer.styles);
+    assert_eq!(desktop.len(), layer.styles.len(), "{notes:?}");
+    assert!(layer.effects.as_ref().unwrap().iter().any(|e| matches!(
+        e,
+        Effect::Shader {
+            target: Some(_),
+            ..
+        }
+    )));
+    assert!(bytes.len() < 300 * 1024, "{} bytes", bytes.len());
+}
