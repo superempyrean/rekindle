@@ -13,10 +13,9 @@
 //! The table holding [`ANCHOR`] is found by the record that points at it,
 //! the descriptor by the pointer to its first record, and the loader as the
 //! function loading the static whose word is the descriptor's address that
-//! tests the path's length (`test r9, r9`) first.
+//! checks the path's length for zero before it calls anything.
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
 
 use crate::image::{Image, one_of};
 
@@ -70,27 +69,19 @@ fn loads_of(image: &Image<'_>, target: u64) -> Vec<u64> {
     out
 }
 
-/// Whether the function at `start` tests `r9`, the path's length, among
-/// its first instructions.
+/// Whether the function at `start` checks its fourth argument, the path's
+/// length, for zero before its first call.
 fn tests_length_first(image: &Image<'_>, start: u64) -> bool {
-    let Some(code) = image.read(start, 0x40) else {
+    let Some(flow) = image.flow(start) else {
         return false;
     };
-    let mut d = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    for _ in 0..16 {
-        let i = d.decode();
-        if i.mnemonic() == Mnemonic::Test
-            && i.op0_kind() == OpKind::Register
-            && i.op0_register() == Register::R9
-            && i.op1_register() == Register::R9
-        {
-            return true;
-        }
-        if i.mnemonic() == Mnemonic::Call {
-            return false;
-        }
-    }
-    false
+    let Some(len) = flow.entry_arg(3) else {
+        return false;
+    };
+    let first = flow.calls.first().map_or(u64::MAX, |c| c.at);
+    flow.cmps
+        .iter()
+        .any(|c| c.at < first && c.value == len && c.imm == 0)
 }
 
 /// Find the loader.
@@ -98,7 +89,8 @@ pub fn resolve(image: &Image<'_>) -> Result<Loader> {
     let mut slots: Vec<u64> = image
         .find(ANCHOR)
         .into_iter()
-        .flat_map(|s| image.find(&s.to_le_bytes()))
+        .flat_map(|s| image.pointers_into(&[s]))
+        .map(|(slot, _)| slot)
         .filter(|&slot| {
             record(image, slot).is_some() && image.qword(slot + 8) == Some(ANCHOR.len() as u64)
         })
@@ -123,12 +115,17 @@ pub fn resolve(image: &Image<'_>) -> Result<Loader> {
         .collect();
     let (start, count) = one_of("the bundled record of icons/Settings.svg", &runs)?;
     let descriptors: Vec<u64> = image
-        .find(&start.to_le_bytes())
+        .pointers_into(&[start])
         .into_iter()
+        .map(|(slot, _)| slot)
         .filter(|&d| image.qword(d + 8) == Some(count))
         .collect();
     let descriptor = one_of("the icon table's descriptor", &descriptors)?;
-    let statics = image.find(&descriptor.to_le_bytes());
+    let statics: Vec<u64> = image
+        .pointers_into(&[descriptor])
+        .into_iter()
+        .map(|(slot, _)| slot)
+        .collect();
     let mut loads: Vec<u64> = statics
         .iter()
         .chain(std::iter::once(&descriptor))

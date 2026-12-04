@@ -522,7 +522,8 @@ pub fn floating(image: &Image<'_>) -> Result<Floating> {
 
 /// `(t, on_dismiss, content)` if `t` is `Floating::new` for an element of
 /// `size` bytes: it stores a `SharedString`'s static tag (0x18) and four
-/// `None`s 0x10 apart, inside the element.
+/// `None`s 0x10 apart, inside the element, each a zero pointer word with
+/// its vtable word left unwritten.
 fn floating_new(image: &Image<'_>, t: u64, size: usize) -> Option<(u64, usize, usize)> {
     let body = image.flow(t)?;
     let named = body
@@ -539,8 +540,15 @@ fn floating_new(image: &Image<'_>, t: u64, size: usize) -> Option<(u64, usize, u
         .map(|s| (s.base, s.disp))
         .collect();
     let has = |base: Value, d: i64| nones.contains(&(base, d));
+    // A `None` writes only the pointer word of its `Rc<dyn Fn>`.
+    let vtable_set = |base: Value, d: i64| {
+        body.stores
+            .iter()
+            .any(|s| s.base == base && s.disp <= d + 8 && d + 8 < s.disp + i64::from(s.width))
+    };
     let (_, d) = nones.iter().copied().find(|&(base, d)| {
         (1..4).all(|k| has(base, d + 0x10 * k))
+            && (0..4).all(|k| !vtable_set(base, d + 0x10 * k))
             && usize::try_from(d + 0x30).is_ok_and(|end| end < size)
     })?;
     let d = usize::try_from(d).ok()?;

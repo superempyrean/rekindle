@@ -5,14 +5,15 @@
 //! only function that loads `a host file body needs the host's transport`.
 //! It takes the request by pointer and owns it: the headers (an
 //! `http::HeaderMap`, `0x60` bytes) at its start, then the body, the URL and
-//! the method. `send` copies the method and the URL `String`s into `r8` and
-//! `r9` for the call that starts the `reqwest` request, then moves the
-//! headers out whole, so both offsets are read off those copies. The body
-//! is the enum `send` dispatches on through a jump table, a tag and then,
-//! for tag 1, a `bytes::Bytes` `{vtable, ptr, len, data}`.
+//! the method. `send` copies the method `String` into a local and passes
+//! its address as the third argument of the call that starts the `reqwest`
+//! request. The URL is the other `String` it reads off the request
+//! pointer. The body is the enum `send` dispatches on through a jump
+//! table, a tag and then, for tag 1, a `bytes::Bytes` `{vtable, ptr, len,
+//! data}`.
 //!
-//! `send` boxes its future in a small function that allocates it and loads
-//! its vtable with `lea rdx`. The vtable's `poll(out, future, cx)` returns
+//! `send` boxes its future in a small function that allocates it and forms
+//! its vtable's address. The vtable's `poll(out, future, cx)` returns
 //! a `Poll<Result<Response, Error>>` through `out`. A build whose `poll`
 //! copies `0x80` bytes into `out` keeps the response's body in a `Vec<u8>`
 //! after its `0x60`-byte headers, and its status, a `u16`, after that.
@@ -23,10 +24,10 @@
 //! its body boxed, `{data, vtable}`, the vtable loaded with `lea` just
 //! before the store. A second future reads that body into a `Vec<u8>`: its
 //! `poll` starts by copying the whole response off the start of the future
-//! (`mov ecx, size; mov rsi, rdx; rep movsb`), and its result has the
-//! `0x80`-byte layout above. Its state is the byte its `poll` dispatches
-//! on, and 0 is unresumed, with the response still at the future's start.
-//! The body box's data pointer, the same in both, ties the two futures.
+//! (`mov ecx, size; rep movsb`), and its result has the `0x80`-byte layout
+//! above. Its state is the byte its `poll` dispatches on, and 0 is
+//! unresumed, with the response still at the future's start. The body
+//! box's data pointer, the same in both, ties the two futures.
 //!
 //! The box's allocation goes through the client's `__rust_alloc(size,
 //! align)`, and `__rust_dealloc(ptr, size, align)` hands the same allocator
@@ -54,6 +55,7 @@ use anyhow::{Context, Result, bail};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use crate::flow::{Flow, Load, Value};
 use crate::image::{Image, one_of};
 
 const TRANSPORT_ANCHOR: &[u8] = b"a host file body needs the host's transport";
@@ -187,14 +189,6 @@ fn rip_leas(insns: &[Instruction]) -> impl Iterator<Item = (Register, u64)> + '_
         .map(|i| (i.op0_register(), i.ip_rel_memory_address()))
 }
 
-fn direct_calls(insns: &[Instruction]) -> impl Iterator<Item = (usize, u64)> + '_ {
-    insns
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-        .map(|(k, i)| (k, i.near_branch64()))
-}
-
 /// The immediate operand `n` of `i`, sign-extended, if it is one.
 fn imm(i: &Instruction, n: u32) -> Option<u64> {
     matches!(
@@ -216,33 +210,76 @@ fn disp(i: &Instruction) -> Option<usize> {
     usize::try_from(i.memory_displacement64() as i64).ok()
 }
 
-/// The fields `send` copies into `r8` and `r9` before a call: each
-/// `movups xmm, [base + d]` stored with `movaps [r8|r9], xmm`.
-fn argument_copies(insns: &[Instruction]) -> Vec<(usize, Register, usize)> {
-    let mut out = Vec::new();
-    for (k, pair) in insns.windows(2).enumerate() {
-        let [load, store] = pair else { continue };
-        if load.mnemonic() == Mnemonic::Movups
-            && load.op1_kind() == OpKind::Memory
-            && load.memory_base() != Register::RIP
-            && load.memory_base() != Register::RBP
-            && load.memory_base() != Register::RSP
-            && matches!(store.mnemonic(), Mnemonic::Movaps | Mnemonic::Movups)
-            && store.op0_kind() == OpKind::Memory
-            && store.memory_displacement64() == 0
-            && store.op1_register() == load.op0_register()
-            && matches!(store.memory_base(), Register::R8 | Register::R9)
-            && let Some(d) = disp(load)
-        {
-            out.push((k, store.memory_base(), d));
+/// Whether load `b` reads `k` bytes past what load `a` reads, off the same
+/// pointer.
+fn past(a: &Load, b: &Load, k: i64) -> bool {
+    if a.base == b.base {
+        return b.disp == a.disp + k;
+    }
+    match (a.base.offset(a.disp), b.base.offset(b.disp)) {
+        (Value::Unknown, _) | (_, Value::Unknown) => false,
+        (x, y) => x.offset(k) == y,
+    }
+}
+
+/// The `String`s `send` copies into a local whose address it passes as a
+/// call's third argument, with no call or copy taking the local between the
+/// copy and the call. The local's first 16 bytes are the last 16-byte
+/// store into it, of the 16-byte load just before that, or two 8-byte
+/// stores of two loads 8 bytes apart. Its third word is an 8-byte store of
+/// the word 16 bytes past the first, and its fourth not the word after
+/// that. As the first loads.
+fn argument_copies(flow: &Flow) -> Vec<&Load> {
+    let mut out: Vec<&Load> = Vec::new();
+    for c in &flow.calls {
+        let slot @ Value::Stack(_) = c.arg(2) else {
+            continue;
+        };
+        let into = |at: Value| {
+            flow.stores
+                .iter()
+                .rev()
+                .find(|st| st.at < c.at && st.base.offset(st.disp) == at)
+        };
+        let word = |at: Value| {
+            into(at)
+                .filter(|st| st.width == 8)
+                .and_then(|st| flow.load(st.value))
+                .filter(|l| l.width == 8)
+        };
+        let Some(st) = into(slot) else { continue };
+        let head = match st.width {
+            16 => flow
+                .loads
+                .iter()
+                .rev()
+                .find(|l| l.at < st.at && l.width == 16),
+            8 => word(slot).filter(|&h| word(slot.offset(8)).is_some_and(|l| past(h, l, 8))),
+            _ => None,
+        };
+        let Some(head) = head else { continue };
+        let first = st.at.min(into(slot.offset(0x10)).map_or(st.at, |w| w.at));
+        let reused = flow
+            .calls
+            .iter()
+            .any(|o| (first..c.at).contains(&o.at) && o.args.contains(&slot))
+            || flow
+                .copies
+                .iter()
+                .any(|o| (first..c.at).contains(&o.at) && o.dst == slot);
+        // Three words, not the first three of a `Bytes`' four.
+        let len = word(slot.offset(0x10)).is_some_and(|l| past(head, l, 0x10))
+            && !word(slot.offset(0x18)).is_some_and(|l| past(head, l, 0x18));
+        if len && !reused && !out.iter().any(|o| o.at == head.at) {
+            out.push(head);
         }
     }
     out
 }
 
 /// A `String` field read straight off the request pointer: a `movups xmm,
-/// [req+d]` for the pointer and capacity, with a `mov r, [req+d+0x10]` for
-/// the length. Returns the base register and `d` of each.
+/// [req+d]` or two words for the pointer and capacity, with a `mov r,
+/// [req+d+0x10]` for the length. Returns the base register and `d` of each.
 fn string_reads(insns: &[Instruction]) -> Vec<(Register, usize)> {
     let is_base = |r: Register| {
         !matches!(
@@ -260,45 +297,49 @@ fn string_reads(insns: &[Instruction]) -> Vec<(Register, usize)> {
         {
             if insn.mnemonic() == Mnemonic::Movups && insn.op0_kind() == OpKind::Register {
                 heads.push((insn.memory_base(), d));
-            } else if insn.mnemonic() == Mnemonic::Mov && insn.op0_kind() == OpKind::Register {
+            } else if insn.mnemonic() == Mnemonic::Mov
+                && insn.op0_kind() == OpKind::Register
+                && insn.memory_size().size() == 8
+            {
                 lens.insert((insn.memory_base(), d));
             }
         }
     }
+    // A build may read the pointer and the capacity as two words.
+    let pairs: Vec<(Register, usize)> = lens
+        .iter()
+        .filter(|&&(b, d)| lens.contains(&(b, d + 8)))
+        .copied()
+        .collect();
     heads
         .into_iter()
+        .chain(pairs)
         .filter(|&(b, d)| lens.contains(&(b, d + 0x10)))
         .collect()
 }
 
 /// The method's and the URL's offsets. The method is the `String` copied
-/// into `r8` for the reqwest call. The URL is the other `String` read off
-/// the request pointer: the method and the URL are the request's last two
-/// fields, so the URL is the highest `String` read that is not the method
-/// (the body's `Bytes`, which reads the same way, sits below both).
-///
-/// build 2208 copies the URL straight into `r9`; build 2498 stages it
-/// through a local first, so reading it off the request pointer is more
-/// durable than following the `r9` copy.
-fn method_and_url(insns: &[Instruction]) -> Result<(usize, usize)> {
-    let mut methods: Vec<usize> = argument_copies(insns)
-        .into_iter()
-        .filter(|&(_, reg, _)| reg == Register::R8)
-        .map(|(_, _, d)| d)
+/// into a local for a call's third argument. The URL is the other `String`
+/// read off the same register: the method and the URL are the request's
+/// last two fields, so the URL is the highest `String` read that is not
+/// the method (the body's `Bytes`, which reads the same way, sits below
+/// both).
+fn method_and_url(flow: &Flow, insns: &[Instruction]) -> Result<(usize, usize)> {
+    let copies = argument_copies(flow);
+    let mut methods: Vec<(Register, usize)> = copies
+        .iter()
+        .filter_map(|l| {
+            let i = insns.iter().find(|i| i.ip() == l.at)?;
+            Some((i.memory_base(), disp(i)?))
+        })
         .collect();
     methods.sort_unstable();
     methods.dedup();
-    let method = one_of("the request method copied into r8", &methods)?;
-    let reads = string_reads(insns);
-    let base = reads
-        .iter()
-        .find(|&&(_, d)| d == method)
-        .map(|&(b, _)| b)
-        .context("the request method is not read off the request pointer")?;
-    let url = reads
-        .iter()
-        .filter(|&&(b, d)| b == base && d != method)
-        .map(|&(_, d)| d)
+    let (base, method) = one_of("the request method copied for a call", &methods)?;
+    let url = string_reads(insns)
+        .into_iter()
+        .filter(|&(b, d)| b == base && d != method)
+        .map(|(_, d)| d)
         .max()
         .context("send copies no method and URL off the request pointer")?;
     Ok((method, url))
@@ -374,8 +415,8 @@ fn body_tag(insns: &[Instruction]) -> Result<usize> {
     one_of("the request body's tag", &found)
 }
 
-fn request_layout(insns: &[Instruction]) -> Result<RequestLayout> {
-    let (method, url) = method_and_url(insns)?;
+fn request_layout(flow: &Flow, insns: &[Instruction]) -> Result<RequestLayout> {
+    let (method, url) = method_and_url(flow, insns)?;
     let body = body_tag(insns)?;
     let mut fields = [
         (0, HEADER_MAP),
@@ -390,25 +431,25 @@ fn request_layout(insns: &[Instruction]) -> Result<RequestLayout> {
     Ok(RequestLayout { body, url, method })
 }
 
-/// `(boxer, poll vtable)`: the small callee of `send` that loads a future's
-/// vtable with `lea rdx`.
-fn future_vtable(image: &Image<'_>, send: &[Instruction]) -> Result<(u64, u64)> {
+/// `(boxer, poll vtable)`: the small callee of `send` that forms the
+/// address of a future's vtable, a drop, a size, an alignment of 8 and a
+/// `poll`.
+fn future_vtable(image: &Image<'_>, send: &Flow) -> Result<(u64, u64)> {
     let mut found = BTreeSet::new();
-    for (_, callee) in direct_calls(send) {
+    for callee in send.calls.iter().filter_map(|c| c.target) {
         let Some((start, _)) = image
             .function(callee)
             .filter(|&(s, e)| s == callee && e - s <= 0x80)
         else {
             continue;
         };
-        let Ok((_, _, insns)) = function_code(image, "a callee of send", start) else {
+        let Some(flow) = image.flow(start) else {
             continue;
         };
-        for (reg, vtable) in rip_leas(&insns) {
+        for &(_, vtable) in &flow.addrs {
             let words: Option<Vec<u64>> = (0..4).map(|k| image.qword(vtable + 8 * k)).collect();
-            if reg == Register::RDX
-                && let Some([drop, size, align, poll]) =
-                    words.as_deref().map(|w| [w[0], w[1], w[2], w[3]])
+            if let Some([drop, size, align, poll]) =
+                words.as_deref().map(|w| [w[0], w[1], w[2], w[3]])
                 && is_start(image, drop)
                 && is_start(image, poll)
                 && (0x100..=0x4000).contains(&size)
@@ -422,55 +463,120 @@ fn future_vtable(image: &Image<'_>, send: &[Instruction]) -> Result<(u64, u64)> 
     one_of("the future send boxes", &found)
 }
 
-/// The register a `poll(out, future, cx)` keeps `out` in.
-fn result_register(insns: &[Instruction]) -> Option<Register> {
-    insns
-        .iter()
-        .take(24)
-        .find(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op_count() == 2
-                && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::RCX
-                && i.op0_kind() == OpKind::Register
-        })
-        .map(Instruction::op0_register)
+/// Where a `poll(out, future, cx)` keeps `out`: the registers it copies
+/// the first argument's register into, and the stack slots it spills
+/// either to, among its first instructions.
+struct Out {
+    regs: Vec<Register>,
+    slots: Vec<(Register, u64)>,
 }
 
-/// Whether `insns` store `PENDING` to `[result]`.
-fn stores_pending(insns: &[Instruction], result: Register) -> bool {
-    insns.iter().any(|i| {
-        i.op0_kind() == OpKind::Memory
-            && i.memory_base() == result
-            && i.memory_displacement64() == 0
-            && imm(i, 1) == Some(PENDING)
+impl Out {
+    fn of(image: &Image<'_>, insns: &[Instruction]) -> Option<Self> {
+        let arg = image.arg_register(0)?;
+        let mut out = Self {
+            regs: Vec::new(),
+            slots: Vec::new(),
+        };
+        for i in insns.iter().take(24) {
+            if i.mnemonic() != Mnemonic::Mov || i.op1_kind() != OpKind::Register {
+                continue;
+            }
+            let from = i.op1_register();
+            if from != arg && !out.regs.contains(&from) {
+                continue;
+            }
+            match i.op0_kind() {
+                OpKind::Register => out.regs.push(i.op0_register()),
+                OpKind::Memory
+                    if matches!(i.memory_base(), Register::RSP | Register::RBP)
+                        && i.memory_index() == Register::None =>
+                {
+                    out.slots.push((i.memory_base(), i.memory_displacement64()));
+                }
+                _ => {}
+            }
+        }
+        (!out.regs.is_empty() || !out.slots.is_empty()).then_some(out)
+    }
+
+    /// Whether `reg` holds `out` at instruction `k`: a register `out` was
+    /// copied into, or one loaded from `out`'s copy, or from a slot it was
+    /// spilled to, by the last instruction of the 64 before `k` that
+    /// writes it, with no call in between.
+    fn holds(&self, insns: &[Instruction], k: usize, reg: Register) -> bool {
+        if self.regs.contains(&reg) {
+            return true;
+        }
+        let last = insns[k.saturating_sub(64)..k].iter().rev().find(|i| {
+            i.mnemonic() == Mnemonic::Call
+                || (i.op0_kind() == OpKind::Register && i.op0_register().full_register() == reg)
+        });
+        last.is_some_and(|i| {
+            i.mnemonic() == Mnemonic::Mov
+                && match i.op1_kind() {
+                    OpKind::Register => self.regs.contains(&i.op1_register()),
+                    OpKind::Memory => self
+                        .slots
+                        .contains(&(i.memory_base(), i.memory_displacement64())),
+                    _ => false,
+                }
+        })
+    }
+
+    /// Whether the memory operand of instruction `k` is `[out + d]`.
+    fn base_of(&self, insns: &[Instruction], k: usize) -> bool {
+        let i = &insns[k];
+        i.memory_index() == Register::None && self.holds(insns, k, i.memory_base())
+    }
+}
+
+/// Whether `insns` store `PENDING` to `[out]`, as an immediate or from a
+/// register just loaded with it (`push -2; pop r`).
+fn stores_pending(insns: &[Instruction], out: &Out) -> bool {
+    insns.iter().enumerate().any(|(k, i)| {
+        if i.op0_kind() != OpKind::Memory
+            || i.memory_displacement64() != 0
+            || !out.base_of(insns, k)
+        {
+            return false;
+        }
+        if imm(i, 1) == Some(PENDING) {
+            return true;
+        }
+        let r = i.op1_register().full_register();
+        let before = &insns[k.saturating_sub(3)..k];
+        i.op1_kind() == OpKind::Register
+            && before
+                .iter()
+                .any(|p| p.mnemonic() == Mnemonic::Push && imm(p, 0) == Some(PENDING))
+            && before
+                .iter()
+                .any(|p| p.mnemonic() == Mnemonic::Pop && p.op0_register() == r)
     })
 }
 
 /// The response's layout, from the size `poll` copies into its result.
-fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
-    let result = result_register(insns).context("poll keeps no copy of its result pointer")?;
+fn response_layout(image: &Image<'_>, insns: &[Instruction]) -> Result<ResponseLayout> {
+    let out = Out::of(image, insns).context("poll keeps no copy of its result pointer")?;
+    // `mov ecx, size` and `rep movsb` with `rdi` holding `out`.
     let copies: Vec<u64> = insns
-        .windows(4)
-        .filter_map(|w| {
-            let size = w.iter().find_map(|i| {
+        .iter()
+        .enumerate()
+        .filter(|(k, i)| {
+            i.code() == Code::Movsb_m8_m8
+                && i.has_rep_prefix()
+                && out.holds(insns, *k, Register::RDI)
+        })
+        .filter_map(|(k, _)| {
+            insns[k.saturating_sub(4)..k].iter().rev().find_map(|i| {
                 (i.mnemonic() == Mnemonic::Mov && i.op0_register() == Register::ECX)
                     .then(|| imm(i, 1))
                     .flatten()
-            })?;
-            let into = w.iter().any(|i| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op0_register() == Register::RDI
-                    && i.op1_kind() == OpKind::Register
-                    && i.op1_register() == result
-            });
-            let rep = w
-                .iter()
-                .any(|i| i.code() == Code::Movsb_m8_m8 && i.has_rep_prefix());
-            (into && rep).then_some(size)
+            })
         })
         .collect();
-    let pending = stores_pending(insns, result);
+    let pending = stores_pending(insns, &out);
     match copies.as_slice() {
         [size, ..]
             if *size == BUFFERED_RESULT as u64 && copies.iter().all(|s| s == size) && pending =>
@@ -492,7 +598,7 @@ fn response_layout(insns: &[Instruction]) -> Result<ResponseLayout> {
 /// size is the end of the stores into the result around it, rounded up to
 /// 8.
 fn unbuffered_response(image: &Image<'_>, insns: &[Instruction]) -> Result<(usize, usize)> {
-    let result = result_register(insns).context("poll keeps no copy of its result pointer")?;
+    let out = Out::of(image, insns).context("poll keeps no copy of its result pointer")?;
     let mut found = BTreeSet::new();
     for (k, lea) in insns.iter().enumerate() {
         if lea.mnemonic() != Mnemonic::Lea || lea.memory_base() != Register::RIP {
@@ -511,22 +617,22 @@ fn unbuffered_response(image: &Image<'_>, insns: &[Instruction]) -> Result<(usiz
         {
             continue;
         }
-        let Some(store) = insns[k + 1..].iter().take(3).find(|i| {
+        let Some(store) = (k + 1..(k + 4).min(insns.len())).find(|&j| {
+            let i = &insns[j];
             i.mnemonic() == Mnemonic::Mov
                 && i.op0_kind() == OpKind::Memory
-                && i.memory_base() == result
+                && out.base_of(insns, j)
                 && i.op1_kind() == OpKind::Register
                 && i.op1_register() == lea.op0_register()
         }) else {
             continue;
         };
-        let Some(at) = disp(store).filter(|&d| d >= 8) else {
+        let Some(at) = disp(&insns[store]).filter(|&d| d >= 8) else {
             continue;
         };
-        let end = insns[k.saturating_sub(48)..(k + 16).min(insns.len())]
-            .iter()
-            .filter(|i| i.op0_kind() == OpKind::Memory && i.memory_base() == result)
-            .filter_map(|i| Some(disp(i)? + i.memory_size().size()))
+        let end = (k.saturating_sub(48)..(k + 16).min(insns.len()))
+            .filter(|&j| insns[j].op0_kind() == OpKind::Memory && out.base_of(insns, j))
+            .filter_map(|j| Some(disp(&insns[j])? + insns[j].memory_size().size()))
             .max()
             .unwrap_or(0);
         found.insert((end.next_multiple_of(8), at - 8));
@@ -536,20 +642,18 @@ fn unbuffered_response(image: &Image<'_>, insns: &[Instruction]) -> Result<(usiz
 }
 
 /// The future that reads a `size`-byte response's body: the one `poll`
-/// that copies `size` bytes off its future's start and returns the
-/// buffered layout.
+/// that first copies `size` bytes off its future's start (`mov ecx, size`
+/// and `rep movsb` with `rsi` the future, the second argument), dispatches
+/// on a byte of the future past them, and returns the buffered layout.
 fn read_future(image: &Image<'_>, size: usize, body_box: usize) -> Result<ReadFuture> {
-    let n = u32::try_from(size)?.to_le_bytes();
-    let mut first = vec![0xb9];
-    first.extend_from_slice(&n);
-    first.extend_from_slice(&[0x48, 0x89, 0xd6, 0xf3, 0xa4]);
-    let mut second = vec![0x48, 0x89, 0xd6, 0xb9];
-    second.extend_from_slice(&n);
-    second.extend_from_slice(&[0xf3, 0xa4]);
+    let future = image
+        .arg_register(1)
+        .context("no register for the second argument")?;
+    let mut mov = vec![0xb9];
+    mov.extend_from_slice(&u32::try_from(size)?.to_le_bytes());
     let mut starts: Vec<u64> = image
-        .find(&first)
+        .find(&mov)
         .into_iter()
-        .chain(image.find(&second))
         .filter(|&at| image.is_code(at))
         .filter_map(|at| image.function(at).map(|f| f.0))
         .collect();
@@ -560,28 +664,66 @@ fn read_future(image: &Image<'_>, size: usize, body_box: usize) -> Result<ReadFu
         let Ok((_, _, insns)) = function_code(image, "a response reader", start) else {
             continue;
         };
-        let Some(result) = result_register(&insns) else {
+        let Some(out) = Out::of(image, &insns) else {
             continue;
         };
+        // The copy comes first: `rsi` still the future, or moved from its
+        // register or a copy of it.
+        let mut futures = vec![future];
+        for i in insns.iter().take(24) {
+            if i.mnemonic() == Mnemonic::Mov
+                && i.op0_kind() == OpKind::Register
+                && i.op1_kind() == OpKind::Register
+                && i.op1_register() == future
+            {
+                futures.push(i.op0_register());
+            }
+        }
+        let copies = insns.iter().take(32).enumerate().any(|(k, i)| {
+            let before = &insns[..k];
+            let rsi = before.iter().rev().find(|p| {
+                p.op0_kind() == OpKind::Register
+                    && p.op0_register().full_register() == Register::RSI
+            });
+            let from_future = match rsi {
+                Some(p) => {
+                    p.mnemonic() == Mnemonic::Mov
+                        && p.op1_kind() == OpKind::Register
+                        && futures.contains(&p.op1_register())
+                }
+                None => future == Register::RSI,
+            };
+            i.code() == Code::Movsb_m8_m8
+                && i.has_rep_prefix()
+                && from_future
+                && before.iter().rev().take(4).any(|p| {
+                    p.mnemonic() == Mnemonic::Mov
+                        && p.op0_register() == Register::ECX
+                        && imm(p, 1) == Some(size as u64)
+                })
+        });
+        if !copies {
+            continue;
+        }
         let state = insns.iter().take(24).find_map(|i| {
             (i.mnemonic() == Mnemonic::Movzx
                 && i.op1_kind() == OpKind::Memory
-                && i.memory_base() == Register::RDX
+                && i.memory_base() == future
                 && i.memory_size().size() == 1)
                 .then(|| disp(i))
                 .flatten()
         });
-        let status = insns.iter().any(|i| {
+        let status = insns.iter().enumerate().any(|(k, i)| {
             i.mnemonic() == Mnemonic::Mov
                 && i.op0_kind() == OpKind::Memory
-                && i.memory_base() == result
                 && disp(i) == Some(HEADER_MAP + STRING)
                 && i.memory_size().size() == 2
+                && out.base_of(&insns, k)
         });
         if let Some(state) = state
             && state >= size
             && status
-            && stores_pending(&insns, result)
+            && stores_pending(&insns, &out)
         {
             found.push(ReadFuture {
                 poll: start,
@@ -593,32 +735,28 @@ fn read_future(image: &Image<'_>, size: usize, body_box: usize) -> Result<ReadFu
     one_of("the future that reads the response's body", &found)
 }
 
-/// `__rust_alloc`: the call in the box helper preceded by `mov edx, 8` or
-/// by a register moved into `rdx`, whose first call is followed by `test
-/// al, al`.
+/// `__rust_alloc(size, align)`: a call under the box helper, one or two
+/// levels down, whose alignment is 8 or its caller's argument, and whose
+/// first call is followed by `test al, al`.
 fn allocator(image: &Image<'_>, boxer: u64) -> Result<u64> {
-    let (_, _, insns) = function_code(image, "the future's box", boxer)?;
-    let mut frontier: Vec<u64> = direct_calls(&insns).map(|(_, t)| t).collect();
+    let flow = image.flow(boxer).context("the future's box")?;
+    let mut frontier: Vec<u64> = flow.calls.iter().filter_map(|c| c.target).collect();
     for _ in 0..2 {
         let mut found = BTreeSet::new();
         let mut next = Vec::new();
         for f in frontier {
-            let Ok((_, end, code)) = function_code(image, "a callee", f) else {
+            let Some((start, end)) = image.function(f) else {
                 continue;
             };
-            if end - f > 0x100 {
+            if start != f || end - f > 0x100 {
                 continue;
             }
-            for (k, t) in direct_calls(&code) {
-                // Build 2208 passes the alignment as `mov edx, 8`; build
-                // 2498's helper takes it from its caller and moves it into
-                // `rdx` from a register.
-                let aligned = code[k.saturating_sub(3)..k].iter().any(|i| {
-                    (i.op0_register() == Register::EDX && imm(i, 1) == Some(8))
-                        || (i.mnemonic() == Mnemonic::Mov
-                            && i.op0_register() == Register::RDX
-                            && i.op1_kind() == OpKind::Register)
-                });
+            let Some(body) = image.flow(f) else { continue };
+            for c in &body.calls {
+                let Some(t) = c.target else { continue };
+                // Build 2208 passes the alignment as 8; build 2498's helper
+                // takes it from its caller.
+                let aligned = matches!(c.arg(1), Value::Imm(8) | Value::Entry(_, 0));
                 if aligned && checks_allocator(image, t) {
                     found.insert(t);
                 }
@@ -634,8 +772,13 @@ fn allocator(image: &Image<'_>, boxer: u64) -> Result<u64> {
     bail!("no __rust_alloc under the future's box")
 }
 
+/// Whether the first call of the function at `f`, within its first 32
+/// bytes, is followed by `test al, al`.
 fn checks_allocator(image: &Image<'_>, f: u64) -> bool {
-    let Some(code) = image.read(f, 0x20) else {
+    let len = image
+        .function(f)
+        .map_or(0x20, |(s, e)| if s == f { (e - f).min(0x20) } else { 0x20 });
+    let Some(code) = image.read(f, usize::try_from(len).unwrap_or(0)) else {
         return false;
     };
     let insns = decode(code, f);
@@ -650,30 +793,22 @@ fn checks_allocator(image: &Image<'_>, f: u64) -> bool {
         })
 }
 
-/// The allocator static a shim hands its implementation in `rcx`.
+/// The allocator static a shim hands its implementation as the first
+/// argument.
 fn allocator_static(image: &Image<'_>, shim: u64) -> Option<u64> {
-    let insns = decode(image.read(shim, 0x40)?, shim);
-    rip_leas(&insns)
-        .find(|(r, _)| *r == Register::RCX)
-        .map(|(_, t)| t)
+    let flow = image.flow_leaf(shim, 0x40)?;
+    flow.calls.iter().find_map(|c| c.arg(0).addr())
 }
 
-/// `__rust_dealloc`: the other shim that loads `alloc`'s static and counts
-/// down with `lock sub`.
+/// `__rust_dealloc`: the other shim within 64 KiB of `alloc` that hands `alloc`'s
+/// static to its implementation and counts down with `lock sub`.
 fn deallocator(image: &Image<'_>, alloc: u64) -> Result<u64> {
     let global = allocator_static(image, alloc).context("__rust_alloc loads no allocator")?;
-    // The shims are next to each other.
     let mut found = BTreeSet::new();
-    let (lo, hi) = (alloc.saturating_sub(0x1000), alloc + 0x1000);
-    let Some(code) = image.read(lo, usize::try_from(hi - lo)?) else {
-        bail!("the code around __rust_alloc is unmapped");
-    };
-    for (k, _) in code
-        .windows(3)
-        .enumerate()
-        .filter(|(_, w)| w[0] == 0x48 && w[1] == 0x8d && w[2] == 0x0d)
-    {
-        let at = lo + k as u64;
+    for (at, _) in image.leas_into(&[global]) {
+        if at.abs_diff(alloc) > 0x10000 {
+            continue;
+        }
         let Some((start, end)) = image.function(at) else {
             continue;
         };
@@ -748,8 +883,9 @@ pub fn transport(image: &Image<'_>) -> Result<Transport> {
     sends.dedup();
     let send = one_of("ReqwestTransport::send", &sends)?;
     let (_, _, insns) = function_code(image, "send", send)?;
-    let request = request_layout(&insns)?;
-    let (boxer, vtable) = future_vtable(image, &insns)?;
+    let flow = image.flow(send).context("send's code")?;
+    let request = request_layout(&flow, &insns)?;
+    let (boxer, vtable) = future_vtable(image, &flow)?;
     let poll = image
         .qword(vtable + 24)
         .context("the future's vtable is unmapped")?;
@@ -758,7 +894,7 @@ pub fn transport(image: &Image<'_>) -> Result<Transport> {
         body: HEADER_MAP,
         status: HEADER_MAP + STRING,
     };
-    let (response, read) = match response_layout(&poll_insns) {
+    let (response, read) = match response_layout(image, &poll_insns) {
         Ok(r) => (r, None),
         Err(e) => {
             let read = unbuffered_response(image, &poll_insns)
@@ -796,24 +932,29 @@ pub fn transport(image: &Image<'_>) -> Result<Transport> {
 }
 
 /// `bytes`' `STATIC_VTABLE`: five methods whose `is_unique` is `xor eax,
-/// eax; ret`, whose `drop` is a bare `ret`, and whose `clone`, a leaf
+/// eax; ret`, whose `drop` is a bare `ret`, each maybe in a frame (see
+/// [`body`]), and whose `clone`, a leaf
 /// without unwind data, writes a vtable with the same five methods into
 /// the `Bytes` it returns. The vtable is a `const`, so the image holds
-/// several copies; the one `clone` writes is returned.
+/// several copies; the one `clone` writes is returned, the lowest if there
+/// is more than one such `clone`.
 fn static_bytes(image: &Image<'_>) -> Result<u64> {
-    let code_is = |va: u64, want: &[u8]| image.read(va, want.len()) == Some(want);
     let methods =
         |at: u64| -> Option<Vec<u64>> { (0..5).map(|k| image.qword(at + 8 * k)).collect() };
+    let starts = |va: u64, first: &[u8]| {
+        image.is_code(va) && image.read(va, 1).is_some_and(|b| first.contains(&b[0]))
+    };
     let mut found = BTreeSet::new();
     for (start, end) in image.data() {
         let mut at = start;
         while at + 40 <= end {
             if let Some(w) = methods(at)
-                && code_is(w[3], &[0x31, 0xc0, 0xc3])
-                && code_is(w[4], &[0xc3])
-                && let Some(code) = image.read(w[0], 0x20)
+                && starts(w[3], &[0x31, 0x55])
+                && starts(w[4], &[0xc3, 0x55])
+                && returns_zero(image, w[3])
+                && body(image, w[4], 4).len() == 1
             {
-                for (_, t) in rip_leas(&decode(code, w[0])) {
+                for (_, t) in rip_leas(&straight(image, w[0], 24)) {
                     if methods(t).as_ref() == Some(&w) {
                         found.insert(t);
                     }
@@ -822,8 +963,12 @@ fn static_bytes(image: &Image<'_>) -> Result<u64> {
             at += 8;
         }
     }
-    let found: Vec<u64> = found.into_iter().collect();
-    one_of("bytes' STATIC_VTABLE", &found)
+    // A build that copies the methods into more than one codegen unit
+    // (macOS) has a working table for each copy.
+    found
+        .first()
+        .copied()
+        .context("bytes' STATIC_VTABLE: nothing found")
 }
 
 /// Five code pointers at `at`, as a `bytes` vtable holds.
@@ -855,15 +1000,58 @@ fn straight(image: &Image<'_>, va: u64, max: usize) -> Vec<Instruction> {
     out
 }
 
+/// Whether a frame push or pop: `push rbp`, `mov rbp, rsp`, `pop rbp`,
+/// which a macOS build puts around even a leaf.
+fn is_frame(i: &Instruction) -> bool {
+    match i.mnemonic() {
+        Mnemonic::Push | Mnemonic::Pop => i.op0_register() == Register::RBP,
+        Mnemonic::Mov => {
+            i.op0_kind() == OpKind::Register
+                && i.op1_kind() == OpKind::Register
+                && i.op0_register() == Register::RBP
+                && i.op1_register() == Register::RSP
+        }
+        _ => false,
+    }
+}
+
+/// [`straight`] without the frame.
+fn body(image: &Image<'_>, va: u64, max: usize) -> Vec<Instruction> {
+    let mut code = straight(image, va, max + 3);
+    code.retain(|i| !is_frame(i));
+    code
+}
+
+/// Whether the code at `va` is `xor eax, eax; ret`, maybe in a frame.
+fn returns_zero(image: &Image<'_>, va: u64) -> bool {
+    let code = body(image, va, 4);
+    matches!(code.as_slice(), [x, r] if x.mnemonic() == Mnemonic::Xor
+        && x.op0_register() == Register::EAX
+        && x.op1_register() == Register::EAX
+        && r.mnemonic() == Mnemonic::Ret)
+}
+
+/// The target of a direct branch, or of one through a GOT slot.
+fn branch_target(image: &Image<'_>, i: &Instruction) -> Option<u64> {
+    match i.op0_kind() {
+        OpKind::NearBranch64 => Some(i.near_branch64()),
+        OpKind::Memory if i.is_ip_rel_memory_operand() => image.got(i.ip_rel_memory_address()),
+        _ => None,
+    }
+}
+
 /// `promotable_is_unique(data: &AtomicPtr)`: it loads the data word, gives
 /// true when its bit 0 is set (`KIND_VEC`), and otherwise compares the
 /// `Shared`'s reference count with 1.
 fn is_promotable_is_unique(image: &Image<'_>, va: u64) -> bool {
-    let code = straight(image, va, 12);
+    let Some(data) = image.arg_register(0) else {
+        return false;
+    };
+    let code = body(image, va, 12);
     let loads_data = code.first().is_some_and(|i| {
         i.mnemonic() == Mnemonic::Mov
             && i.op1_kind() == OpKind::Memory
-            && i.memory_base() == Register::RCX
+            && i.memory_base() == data
             && i.memory_displacement64() == 0
     });
     let tests_bit_0 = code.iter().any(|i| {
@@ -876,8 +1064,11 @@ fn is_promotable_is_unique(image: &Image<'_>, va: u64) -> bool {
 }
 
 /// Whether some branch of the drop at `drop` reaches `free_boxed_slice`, a
-/// function that passes alignment 1 (`mov r8d, 1`) to `dealloc`.
+/// function that passes alignment 1, the third argument, to `dealloc`.
 fn frees_with(image: &Image<'_>, drop: u64, dealloc: u64) -> bool {
+    let Some(align) = image.arg_register(2) else {
+        return false;
+    };
     let mut code = Vec::new();
     for i in decode(image.read(drop, 0x40).unwrap_or(&[]), drop) {
         if i.mnemonic() == Mnemonic::Int3 {
@@ -888,15 +1079,21 @@ fn frees_with(image: &Image<'_>, drop: u64, dealloc: u64) -> bool {
     code.iter()
         .filter(|i| i.op0_kind() == OpKind::NearBranch64)
         .any(|b| {
-            let free = straight(image, b.near_branch64(), 12);
-            let align_1 = free
-                .iter()
-                .any(|i| imm(i, 1) == Some(1) && i.op0_register() == Register::R8D);
+            let free = body(image, b.near_branch64(), 12);
+            let align_1 = free.iter().any(|i| {
+                i.op0_kind() == OpKind::Register
+                    && i.op0_register().full_register() == align
+                    && (imm(i, 1) == Some(1) || imm(i, 0) == Some(1))
+            }) || free.windows(2).any(|w| {
+                w[0].mnemonic() == Mnemonic::Push
+                    && imm(&w[0], 0) == Some(1)
+                    && w[1].mnemonic() == Mnemonic::Pop
+                    && w[1].op0_register().full_register() == align
+            });
             align_1
                 && free.iter().any(|i| {
                     matches!(i.mnemonic(), Mnemonic::Jmp | Mnemonic::Call)
-                        && i.op0_kind() == OpKind::NearBranch64
-                        && i.near_branch64() == dealloc
+                        && branch_target(image, i) == Some(dealloc)
                 })
         })
 }
@@ -914,7 +1111,7 @@ fn frees_with(image: &Image<'_>, drop: u64, dealloc: u64) -> bool {
 /// The even one's `drop` clears bit 0 (`and r, -2`) before it frees. In
 /// this build each `drop` takes the data word itself, not a reference to
 /// it. Each vtable is a `const`, so the image may hold copies; the lowest
-/// one the code loads with `lea` is returned.
+/// one the code loads with `lea`, or through a GOT slot, is returned.
 fn promotable_bytes(image: &Image<'_>, dealloc: u64) -> Result<(u64, u64)> {
     let text = image.text();
     let mut unique: BTreeMap<u64, bool> = BTreeMap::new();
@@ -955,12 +1152,47 @@ fn promotable_bytes(image: &Image<'_>, dealloc: u64) -> Result<(u64, u64)> {
     let loaded = |w: &[u64; 5]| -> Result<u64> {
         let at = &copies[w];
         let mut used: Vec<u64> = image.leas_into(at).into_iter().map(|(_, t)| t).collect();
+        if used.is_empty() {
+            used = got_loads(image, at);
+        }
         used.sort_unstable();
         used.first()
             .copied()
             .with_context(|| format!("no code loads the vtable at {:#x}", at[0]))
     };
     Ok((loaded(&even)?, loaded(&odd)?))
+}
+
+/// The addresses among `targets` the code loads from a GOT slot, `mov r64,
+/// [rip + slot]`, as a Linux build reaches a `const` in another crate.
+fn got_loads(image: &Image<'_>, targets: &[u64]) -> Vec<u64> {
+    let slots: BTreeMap<u64, u64> = image
+        .pointers_into(targets)
+        .into_iter()
+        .filter(|&(slot, _)| image.got(slot).is_some())
+        .collect();
+    let mut out = Vec::new();
+    if slots.is_empty() {
+        return out;
+    }
+    for (start, end) in image.text() {
+        let Some(code) = image.read(start, usize::try_from(end - start).unwrap_or(0)) else {
+            continue;
+        };
+        for at in 0..code.len().saturating_sub(7) {
+            if matches!(code[at], 0x48 | 0x4c)
+                && code[at + 1] == 0x8b
+                && code[at + 2] & 0xc7 == 0x05
+            {
+                let disp = i32::from_le_bytes(code[at + 3..at + 7].try_into().unwrap_or_default());
+                let slot = (start + at as u64 + 7).wrapping_add_signed(i64::from(disp));
+                if let Some(&t) = slots.get(&slot) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A registry entry at `slot`: an upper-case name of 1 to 64 bytes and a
@@ -1239,8 +1471,11 @@ mod tests {
 
     #[test]
     fn the_layout_reads_off_the_copies_before_the_headers_move() {
-        // `send` on build 2208, from the copies to the headers' move.
+        // `send` on build 2208, from the copies to the headers' move, after
+        // a frame.
         let code = [
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
             0x48, 0x8b, 0x4d, 0x30, // mov rcx, [rbp+0x30]
             0x48, 0x8b, 0x81, 0xd0, 0x00, 0x00, 0x00, // mov rax, [rcx+0xd0]
             0x4c, 0x8d, 0x45, 0x00, // lea r8, [rbp]
@@ -1262,8 +1497,9 @@ mod tests {
             0x48, 0x63, 0x04, 0x81, // movsxd rax, [rcx+rax*4]
         ];
         let insns = decode(&code, 0x1000);
+        let flow = crate::flow::read(crate::flow::Abi::Win64, &code, 0x1000);
         assert_eq!(
-            request_layout(&insns).unwrap(),
+            request_layout(&flow, &insns).unwrap(),
             RequestLayout {
                 body: 0x60,
                 url: 0x98,

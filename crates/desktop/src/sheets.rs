@@ -14,15 +14,22 @@
 //! borrows the body as a `&[u8]` among them.
 //!
 //! The read and the write both load the magic. The read compares the
-//! file's start with it, `lea r8, magic; push 8; pop r9; call`; the write
-//! appends it, `lea rdx, magic`. The read fills its result last: a
-//! `movups [out + body_at], xmm` and `mov [out + body_at + 0x10], r`, then
-//! the tag, `setnz cl; mov [out], rcx`.
+//! file's start with it, the magic and its length after the file's slice;
+//! the write appends it to the file, the magic and its length after the
+//! file. The read stores its result's tag at `out`, 2 for none, and copies
+//! the body's three words into `out + body_at` from one place.
 
 use anyhow::{Context, Result};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use iced_x86::{
+    Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+    Register,
+};
+
+use crate::flow::Value;
 use crate::image::{Image, one_of};
 
 const MAGIC: &[u8] = b"LDHTTP1\n";
@@ -51,61 +58,134 @@ impl Sheet {
     }
 }
 
-fn decode(image: &Image<'_>, start: u64, end: u64) -> Option<Vec<Instruction>> {
-    let code = image.read(start, usize::try_from(end - start).ok()?)?;
-    Some(
-        Decoder::with_ip(64, code, start, DecoderOptions::NONE)
-            .into_iter()
-            .collect(),
-    )
-}
-
-/// Where the read writes the body: the last `movups [r + a], xmm` followed
-/// by `mov [r + a + 0x10], reg` before the tag's `setnz cl`.
-fn body_at(insns: &[Instruction]) -> Option<usize> {
-    let tag = insns
-        .iter()
-        .position(|i| i.mnemonic() == Mnemonic::Setne && i.op0_register() == Register::CL)?;
-    let stores: Vec<&Instruction> = insns[..tag]
+/// Where the read writes the body into its result: three words at `out +
+/// a`, stored as one 16-byte store and an 8-byte one or as three 8-byte
+/// ones, from 24 consecutive bytes loaded off one base. `out` is any
+/// register the read stores the `None` tag (2) at `[out]` through, as the
+/// read keeps it in more than one register on its way.
+fn body_at(image: &Image<'_>, start: u64) -> Vec<usize> {
+    let Some((_, end)) = image.function(start) else {
+        return Vec::new();
+    };
+    let Some(code) = image.read(start, usize::try_from(end - start).unwrap_or(0)) else {
+        return Vec::new();
+    };
+    let insns: Vec<Instruction> = Decoder::with_ip(64, code, start, DecoderOptions::NONE)
+        .into_iter()
+        .collect();
+    let outs: BTreeSet<Register> = insns
         .iter()
         .filter(|i| {
-            i.op0_kind() == OpKind::Memory
-                && i.memory_index() == Register::None
-                && matches!(i.mnemonic(), Mnemonic::Movups | Mnemonic::Mov)
+            i.code() == Code::Mov_rm64_imm32
+                && i.memory_displacement64() == 0
+                && i.immediate32() == 2
         })
+        .map(Instruction::memory_base)
         .collect();
-    stores.windows(2).rev().find_map(|w| {
-        let (wide, word) = (w[0], w[1]);
-        (wide.mnemonic() == Mnemonic::Movups
-            && word.mnemonic() == Mnemonic::Mov
-            && word.memory_base() == wide.memory_base()
-            && word.memory_displacement64() == wide.memory_displacement64() + 0x10
-            && (0x8..0x40).contains(&wide.memory_displacement64()))
-        .then(|| wide.memory_displacement64() as usize)
-    })
+    // Each register's last load, `(base, disp)`, and each store into
+    // `out` with the load it stores, keyed by `(out, disp, width)`.
+    let mut loaded: BTreeMap<Register, (Register, u64)> = BTreeMap::new();
+    let mut stores: BTreeMap<(Register, u64, usize), Vec<(Register, u64)>> = BTreeMap::new();
+    let mut info = InstructionInfoFactory::new();
+    for i in &insns {
+        let moves = matches!(
+            i.mnemonic(),
+            Mnemonic::Mov
+                | Mnemonic::Movups
+                | Mnemonic::Movaps
+                | Mnemonic::Movdqu
+                | Mnemonic::Movdqa
+        );
+        if moves && i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Memory {
+            let r = i.op0_register().full_register();
+            if i.memory_index() == Register::None {
+                loaded.insert(r, (i.memory_base(), i.memory_displacement64()));
+            } else {
+                loaded.remove(&r);
+            }
+            continue;
+        }
+        if moves
+            && i.op0_kind() == OpKind::Memory
+            && i.op1_kind() == OpKind::Register
+            && i.memory_index() == Register::None
+            && outs.contains(&i.memory_base())
+        {
+            if let Some(&from) = loaded.get(&i.op1_register().full_register()) {
+                stores
+                    .entry((
+                        i.memory_base(),
+                        i.memory_displacement64(),
+                        i.memory_size().size(),
+                    ))
+                    .or_default()
+                    .push(from);
+            }
+            continue;
+        }
+        for u in info.info(i).used_registers() {
+            if matches!(
+                u.access(),
+                OpAccess::Write
+                    | OpAccess::CondWrite
+                    | OpAccess::ReadWrite
+                    | OpAccess::ReadCondWrite
+            ) {
+                loaded.remove(&u.register().full_register());
+            }
+        }
+    }
+    let at =
+        |out: Register, d: u64, width: usize| stores.get(&(out, d, width)).into_iter().flatten();
+    let mut found = BTreeSet::new();
+    for (&(out, a, width), froms) in &stores {
+        if !(0x8..0x40).contains(&a) {
+            continue;
+        }
+        for &(base, s) in froms {
+            let next = |k: u64, width: usize| at(out, a + k, width).any(|&f| f == (base, s + k));
+            let whole = match width {
+                16 => next(0x10, 8),
+                8 => next(8, 8) && next(0x10, 8),
+                _ => false,
+            };
+            if whole {
+                found.extend(usize::try_from(a));
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// Find the HTTP cache's read in `image`.
+///
+/// The read compares the file's first eight bytes with the magic, passing
+/// it as a slice after the file's: `(_, _, magic, 8)`. The write appends
+/// it to the file it builds: `(_, magic, 8)`.
 pub fn cache_read(image: &Image<'_>) -> Result<CacheRead> {
+    let magics = image.find(MAGIC);
+    let is_magic = |v: Value| v.addr().is_some_and(|a| magics.contains(&a));
+    let mut users: Vec<u64> = image
+        .leas_into(&magics)
+        .into_iter()
+        .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
+        .collect();
+    users.sort_unstable();
+    users.dedup();
     let (mut found, mut writes) = (Vec::new(), Vec::new());
-    for (lea, _) in image.leas_into(&image.find(MAGIC)) {
-        let Some((start, end)) = image.function(lea) else {
+    for start in users {
+        let Some(flow) = image.flow(start) else {
             continue;
         };
-        let Some(insns) = decode(image, start, end) else {
-            continue;
+        let passes = |n: usize| {
+            flow.calls
+                .iter()
+                .any(|c| is_magic(c.arg(n)) && c.arg(n + 1) == Value::Imm(MAGIC.len() as u64))
         };
-        let Some(at) = insns.iter().position(|i| i.ip() == lea) else {
-            continue;
-        };
-        match insns[at].op0_register() {
-            Register::R8 => {
-                if let Some(body) = body_at(&insns) {
-                    found.push((start, body));
-                }
-            }
-            Register::RDX => writes.push(start),
-            _ => {}
+        if passes(2) {
+            found.extend(body_at(image, start).into_iter().map(|b| (start, b)));
+        } else if passes(1) {
+            writes.push(start);
         }
     }
     found.sort_unstable();
