@@ -292,6 +292,56 @@ impl<'a> Image<'a> {
         self.extents(|s| s.executable)
     }
 
+    /// What the code from `va` on does with its registers, to the end of
+    /// the function holding it, or over `len` bytes outside the function
+    /// table. A function the table doesn't start at `va` (a Mach-O's
+    /// `LC_FUNCTION_STARTS` leaves some out) is read from `va`, not from
+    /// the start of the one around it.
+    #[must_use]
+    pub fn flow_at(&self, va: u64, len: usize) -> Option<Flow> {
+        let end = match self.function(va) {
+            Some((start, _)) if start == va => return self.flow(va),
+            Some((_, end)) => end,
+            None => va + len as u64,
+        };
+        let code = self.read(va, usize::try_from(end - va).ok()?)?;
+        Some(flow::read_with(self.abi(), code, va, &|slot| {
+            self.got(slot)
+        }))
+    }
+
+    /// The function a call to `f` ends up in: `f`, or while `f` is a thin
+    /// wrapper, the one function it calls or jumps to. A wrapper here is
+    /// a call or a tail jump within `f`'s first 0x30 bytes with nothing
+    /// else called before it returns. Builds differ in whether such a
+    /// wrapper is inlined, kept, or compiled as a jump through the GOT.
+    #[must_use]
+    pub fn through_wrappers(&self, mut f: u64) -> u64 {
+        for _ in 0..4 {
+            let Some(flow) = self.flow_leaf(f, 0x40) else {
+                break;
+            };
+            let Some(end) = flow
+                .returns
+                .iter()
+                .map(|r| r.0)
+                .chain(flow.calls.iter().filter(|c| c.tail).map(|c| c.at))
+                .min()
+            else {
+                break;
+            };
+            let calls: Vec<_> = flow.calls.iter().filter(|c| c.at <= end).collect();
+            match calls[..] {
+                [c] if end - f <= 0x30 => match c.target {
+                    Some(t) if t != f => f = t,
+                    _ => break,
+                },
+                _ => break,
+            }
+        }
+        f
+    }
+
     /// The non-executable, initialized data sections.
     #[must_use]
     pub fn data(&self) -> Vec<(u64, u64)> {

@@ -51,6 +51,10 @@ const RAX: Reg = Reg(0);
 const RCX: Reg = Reg(1);
 const RDX: Reg = Reg(2);
 const RSP: Reg = Reg(4);
+
+/// How far below the entry's stack pointer the pass places a frame whose
+/// size it doesn't know.
+const UNSIZED_FRAME: i64 = 0x1000_0000;
 const RSI: Reg = Reg(6);
 const RDI: Reg = Reg(7);
 const R8: Reg = Reg(8);
@@ -739,6 +743,19 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                 }
                 true
             }
+            // `sub rsp, rax` after a stack probe (`__chkstk`) makes a frame
+            // of a size the pass doesn't know. The addresses in it keep
+            // their places relative to each other.
+            Mnemonic::Sub
+                if op_reg(0) == Some(RSP) && wide(0) && insn.op1_kind() == OpKind::Register =>
+            {
+                let next = match s.get(RSP) {
+                    Value::Stack(o) => Value::Stack(o - UNSIZED_FRAME),
+                    _ => Value::Unknown,
+                };
+                s.set(RSP, next);
+                true
+            }
             Mnemonic::Add | Mnemonic::Sub => match (op_reg(0), imm()) {
                 (Some(dst), Some(v)) if insn.op0_kind() == OpKind::Register => {
                     let by = v as i64;
@@ -759,7 +776,16 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             },
             Mnemonic::Push => {
                 let sp = s.get(RSP).offset(-8);
-                let v = op_reg(0).map_or(Value::Unknown, |r| s.get(r));
+                // `push imm` and `pop r` load a small constant in three bytes.
+                let v = match op_reg(0) {
+                    Some(r) => s.get(r),
+                    None => match insn.op0_kind() {
+                        OpKind::Immediate8to64 | OpKind::Immediate32to64 => {
+                            Value::Imm(insn.immediate(0))
+                        }
+                        _ => Value::Unknown,
+                    },
+                };
                 s.set(RSP, sp);
                 s.flow.stores.push(Store {
                     at,
@@ -772,7 +798,16 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             }
             Mnemonic::Pop => {
                 if let Some(dst) = op_reg(0) {
-                    s.set(dst, Value::Unknown);
+                    let sp = s.get(RSP);
+                    let top = s
+                        .flow
+                        .stores
+                        .last()
+                        .filter(|t| {
+                            t.base == sp && t.disp == 0 && t.width == 8 && sp != Value::Unknown
+                        })
+                        .map_or(Value::Unknown, |t| t.value);
+                    s.set(dst, top);
                 }
                 let sp = s.get(RSP).offset(8);
                 s.set(RSP, sp);
@@ -1097,6 +1132,15 @@ mod tests {
         assert_eq!(c.arg(1), Value::Addr(0x1000 + 17 + 0x100));
         assert_eq!(c.arg(2), Value::Imm(10));
         assert_eq!(c.arg(3), Value::Entry(RDI, 0x150));
+    }
+
+    #[test]
+    fn push_and_pop_carry_a_constant() {
+        // push 7; pop rcx; push 2; pop rdx; call +0
+        let code = [0x6a, 7, 0x59, 0x6a, 2, 0x5a, 0xe8, 0, 0, 0, 0];
+        let f = read(Abi::SysV, &code, 0x1000);
+        assert_eq!(f.calls[0].arg(2), Value::Imm(2));
+        assert_eq!(f.calls[0].arg(3), Value::Imm(7));
     }
 
     #[test]

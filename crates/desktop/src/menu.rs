@@ -6,25 +6,29 @@
 //! label is a `SharedString` at `props + label`, whose static form is
 //! `(tag 0x8018, pointer, length)`.
 //!
-//! Everything is recovered by shape:
-//! - `build_fn` from the `MessageContextMenu` string and its `lea`;
-//! - `vec_push` from the call after the `Copy Message ID` label block;
+//! Everything is recovered by shape, read with [`Image::flow`] so that the
+//! platform's registers and calls through the GOT read the same:
+//! - `build_fn`, the one function forming the addresses of
+//!   `MessageContextMenu`, `Copy Message ID` and `Delete Message`;
+//! - a row's builder calls from the item they pass along: the constructor
+//!   writes the item, `with_id` writes a second one from it, `with_icon`
+//!   (an icon constant in its third argument) writes the first again, and
+//!   `Vec::push` takes it;
 //! - `item_size` from `Vec::push`'s `imul reg, reg, imm32` stride;
-//! - `props` from the `rep movsb` in `MenuItem`'s core constructor;
-//! - `label` from `MenuItemProps::new`'s two stores of the label
-//!   (`movups [rax+disp], xmm0` and `mov [rax+disp+0x10], rdx`).
+//! - `props` from the `rep movsb` in `MenuItem`'s core constructor, reached
+//!   through the constructor's thin wrappers;
+//! - `label` from `MenuItemProps::new`'s 16-byte store of the label.
 
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use crate::flow::{Call, Flow, Value};
 use crate::image::Image;
 
 const MENU_STRING: &[u8] = b"MessageContextMenu";
 const COPY_ID: &[u8] = b"Copy Message ID";
-const ROW_PROLOGUE: &[u8] = &[
-    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
-];
+const DELETE: &[u8] = b"Delete Message";
 
 /// A recovered `MenuItem` layout.
 #[derive(Clone, Debug, Serialize)]
@@ -72,19 +76,18 @@ impl Menu {
     /// Resolve the menu for `image`.
     pub fn resolve(image: &Image<'_>) -> Result<Self> {
         let build_fn = build_fn(image)?;
-        let (start, end) = image
-            .function_named("MessageContextMenu", build_fn)
+        let flow = image
+            .flow(build_fn)
             .context("MessageContextMenu has no extent")?;
-        let copy_lea = lea_in_function(image, start, end, COPY_ID)
-            .context("Copy Message ID lea not found in MessageContextMenu")?;
-        let calls = calls_after(image, copy_lea, 0x200);
-        if calls.len() < 5 {
-            bail!("Copy Message ID block has only {} calls", calls.len());
+        let copy = Row::find(image, &flow, COPY_ID).context("the Copy Message ID row")?;
+        let delete = Row::find(image, &flow, DELETE).context("the Delete Message row")?;
+        let vec_push = copy.push;
+        if delete.push != vec_push {
+            bail!("the rows push with {vec_push:#x} and {:#x}", delete.push);
         }
-        let vec_push = calls[4];
-        let with_id = calls[2];
-        let with_icon = calls[3];
-        let core = core_ctor(image, calls[1])?;
+        let core = image.through_wrappers(
+            last_call(image, copy.ctor).context("MenuItem's constructor has no inner call")?,
+        );
         let (props, props_size, props_new) = props_layout(image, core)?;
         let (label_tag, label_ptr, label_len) = label_layout(image, props_new)?;
         let item_size = push_stride(image, vec_push)?;
@@ -108,21 +111,15 @@ impl Menu {
         let action_tag = action_tag(image, core)?;
         let (on_click_tag, on_click) = handler(image, core)?;
         let (message_id, channel_id) = ids(image, build_fn)?;
-        let with_color = with_color(image, copy_lea)?;
-        let id_icon = immediate_before(image, copy_lea, 3, Register::R8W)
-            .context("Copy Message ID's icon")?;
-        let delete_lea = lea_in_function(image, start, end, b"Delete Message")
-            .context("Delete Message lea not found in MessageContextMenu")?;
-        let trash_icon = immediate_before(image, delete_lea, 3, Register::R8W)
-            .context("Delete Message's icon")?;
-        let danger = immediate_before(image, delete_lea, 4, Register::R8L)
-            .context("Delete Message's colour")?;
+        let (with_color, danger) = delete
+            .with_color
+            .context("Delete Message passes no colour")?;
         Ok(Self {
             build_fn,
             vec_push,
             props_new,
-            with_id,
-            with_icon,
+            with_id: copy.with_id,
+            with_icon: copy.with_icon,
             with_color,
             item_size,
             props,
@@ -135,132 +132,134 @@ impl Menu {
             message_id,
             channel_id,
             danger: u8::try_from(danger).context("a colour over 255")?,
-            id_icon: u16::try_from(id_icon).context("an icon over 0xffff")?,
-            trash_icon: u16::try_from(trash_icon).context("an icon over 0xffff")?,
+            id_icon: u16::try_from(copy.icon).context("an icon over 0xffff")?,
+            trash_icon: u16::try_from(delete.icon).context("an icon over 0xffff")?,
         })
     }
 }
 
-/// The immediate the last `mov reg, imm` puts in `reg` before the `nth`
-/// call (from 0) after `from`.
-fn immediate_before(image: &Image<'_>, from: u64, nth: usize, reg: Register) -> Option<u64> {
-    let code = image.read(from, 0x200)?;
-    let mut value = None;
-    let mut calls = 0;
-    for insn in Decoder::with_ip(64, code, from, DecoderOptions::NONE) {
-        if insn.mnemonic() == Mnemonic::Call {
-            if calls == nth {
-                return value;
-            }
-            calls += 1;
-            value = None;
-        }
-        if insn.mnemonic() == Mnemonic::Mov
-            && insn.op0_kind() == OpKind::Register
-            && insn.op0_register() == reg
-        {
-            value = match insn.op1_kind() {
-                OpKind::Immediate8 => Some(u64::from(insn.immediate8())),
-                OpKind::Immediate16 => Some(u64::from(insn.immediate16())),
-                OpKind::Immediate32 => Some(u64::from(insn.immediate32())),
-                _ => None,
-            };
-        }
-    }
-    None
+/// One row's builder calls, after the code forms its label.
+struct Row {
+    ctor: u64,
+    with_id: u64,
+    with_icon: u64,
+    icon: u64,
+    /// `with_color` and the colour, for a row that sets one.
+    with_color: Option<(u64, u64)>,
+    push: u64,
 }
 
+impl Row {
+    /// The row whose label is `label`, in `flow`. The calls are told apart
+    /// by the item each takes and writes, not by their order or the
+    /// registers they arrive in.
+    fn find(image: &Image<'_>, flow: &Flow, label: &[u8]) -> Result<Self> {
+        let places = image.find(label);
+        let site = flow
+            .addrs
+            .iter()
+            .find(|(_, a)| places.binary_search(a).is_ok())
+            .map(|&(at, _)| at)
+            .context("the label isn't formed")?;
+        let calls: Vec<&Call> = flow
+            .calls
+            .iter()
+            .filter(|c| c.at > site && c.target.is_some())
+            .take(12)
+            .collect();
+        let stack = |v: Value| matches!(v, Value::Stack(_));
+        let at = calls
+            .iter()
+            .position(|c| {
+                stack(c.arg(0))
+                    && stack(c.arg(1))
+                    && c.arg(0) != c.arg(1)
+                    && c.arg(2).imm().is_some_and(|i| i < 0x1_0000)
+            })
+            .context("no with_icon: a call from one item to another with an icon")?;
+        let icon = calls[at];
+        let id_at = (0..at)
+            .rev()
+            .find(|&k| calls[k].arg(0) == icon.arg(1))
+            .context("no with_id writing the item with_icon takes")?;
+        let ctor_at = (0..id_at)
+            .rev()
+            .find(|&k| calls[k].arg(0) == calls[id_at].arg(1))
+            .context("no constructor writing the item with_id takes")?;
+        let mut item = icon.arg(0);
+        let mut with_color = None;
+        let mut push = None;
+        for c in &calls[at + 1..] {
+            if c.arg(1) != item {
+                continue;
+            }
+            match c.arg(2).imm() {
+                Some(colour) if with_color.is_none() => {
+                    with_color = c.target.map(|t| (t, colour));
+                    item = c.arg(0);
+                }
+                _ => {
+                    push = c.target;
+                    break;
+                }
+            }
+        }
+        let target = |c: &Call| c.target.unwrap_or_default();
+        Ok(Self {
+            ctor: target(calls[ctor_at]),
+            with_id: target(calls[id_at]),
+            with_icon: target(icon),
+            icon: icon.arg(2).imm().unwrap_or_default(),
+            with_color,
+            push: push.context("no push of the finished item")?,
+        })
+    }
+}
+
+/// The function that builds `MessageContextMenu`'s rows.
 fn build_fn(image: &Image<'_>) -> Result<u64> {
-    let strings = image
-        .find(MENU_STRING)
-        .into_iter()
-        .filter(|&va| {
-            let before = image.read(va.wrapping_sub(1), 1).map_or(0, |b| b[0]);
-            before == 0 || !before.is_ascii_alphanumeric()
-        })
-        .collect::<Vec<_>>();
-    if strings.is_empty() {
-        bail!("no MessageContextMenu string");
-    }
-    let mut found = Vec::new();
-    for string in strings {
-        for lea in image.leas_to(string, string + 1) {
-            if let Some((start, _)) = image.function(lea)
-                && image
-                    .read(start, ROW_PROLOGUE.len())
-                    .is_some_and(|p| p == ROW_PROLOGUE)
-            {
-                found.push(start);
-            }
-        }
-    }
-    found.sort_unstable();
-    found.dedup();
-    match found.as_slice() {
-        [one] => Ok(*one),
-        [] => bail!("no eight-push function loads MessageContextMenu"),
-        many => bail!(
+    match functions_forming(image, &[MENU_STRING, COPY_ID, DELETE])[..] {
+        [one] => Ok(one),
+        [] => bail!("no function forms MessageContextMenu, Copy Message ID and Delete Message"),
+        ref many => bail!(
             "{} candidate MessageContextMenu functions: {many:x?}",
             many.len()
         ),
     }
 }
 
-fn lea_in_function(image: &Image<'_>, start: u64, end: u64, needle: &[u8]) -> Option<u64> {
-    let targets = image.find(needle);
-    if targets.is_empty() {
-        return None;
-    }
-    let len = usize::try_from(end - start).ok()?;
-    let code = image.read(start, len)?;
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut insn = Instruction::default();
-    while decoder.can_decode() {
-        decoder.decode_out(&mut insn);
-        if insn.mnemonic() == Mnemonic::Lea
-            && insn.op1_kind() == OpKind::Memory
-            && insn.memory_base() == Register::RIP
-            && targets.contains(&insn.ip_rel_memory_address())
-        {
-            return Some(insn.ip());
+/// The functions that form the address of every one of `strings`.
+fn functions_forming(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
+    let mut string_of = std::collections::BTreeMap::new();
+    for (i, s) in strings.iter().enumerate() {
+        for at in image.find(s) {
+            string_of.insert(at, i);
         }
     }
-    None
-}
-
-fn calls_after(image: &Image<'_>, start: u64, len: usize) -> Vec<u64> {
-    let Some(code) = image.read(start, len) else {
-        return Vec::new();
-    };
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut insn = Instruction::default();
-    let mut out = Vec::new();
-    while decoder.can_decode() {
-        decoder.decode_out(&mut insn);
-        if insn.mnemonic() == Mnemonic::Call
-            && let Some(target) = branch_target(&insn)
-        {
-            out.push(target);
+    let targets: Vec<u64> = string_of.keys().copied().collect();
+    let mut sets = vec![std::collections::BTreeSet::new(); strings.len()];
+    for (lea, to) in image.leas_into(&targets) {
+        if let Some((start, _)) = image.function(lea) {
+            sets[string_of[&to]].insert(start);
         }
     }
-    out
-}
-
-fn branch_target(insn: &Instruction) -> Option<u64> {
-    match insn.op0_kind() {
-        OpKind::NearBranch64 | OpKind::NearBranch32 => Some(insn.near_branch64()),
-        _ => None,
+    let mut found = sets.pop().unwrap_or_default();
+    for s in &sets {
+        found.retain(|f| s.contains(f));
     }
+    found.into_iter().collect()
 }
 
-fn last_call(image: &Image<'_>, start: u64, len: usize) -> Option<u64> {
-    calls_after(image, start, len).last().copied()
-}
-
-fn core_ctor(image: &Image<'_>, copy_ctor: u64) -> Result<u64> {
-    let wrapper =
-        last_call(image, copy_ctor, 0x80).context("MenuItem copy constructor has no inner call")?;
-    last_call(image, wrapper, 0x100).context("MenuItem wrapper has no core call")
+/// The last call the function at `start` makes before it returns. Code
+/// after the return, such as an ELF's landing pads, doesn't count.
+fn last_call(image: &Image<'_>, start: u64) -> Option<u64> {
+    let flow = image.flow_leaf(start, 0x100)?;
+    let ret = flow.returns.first().map_or(u64::MAX, |r| r.0);
+    flow.calls
+        .iter()
+        .filter(|c| c.at < ret)
+        .filter_map(|c| c.target)
+        .next_back()
 }
 
 fn props_layout(image: &Image<'_>, core: u64) -> Result<(usize, usize, u64)> {
@@ -275,6 +274,9 @@ fn props_layout(image: &Image<'_>, core: u64) -> Result<(usize, usize, u64)> {
     let mut props_size = None;
     while decoder.can_decode() {
         decoder.decode_out(&mut insn);
+        if insn.mnemonic() == Mnemonic::Ret {
+            break;
+        }
         if insn.mnemonic() == Mnemonic::Lea
             && insn.op0_kind() == OpKind::Register
             && insn.op1_kind() == OpKind::Memory
@@ -285,15 +287,18 @@ fn props_layout(image: &Image<'_>, core: u64) -> Result<(usize, usize, u64)> {
         }
         if insn.mnemonic() == Mnemonic::Mov
             && insn.op0_kind() == OpKind::Register
-            && insn.op0_register() == Register::ECX
-            && insn.op1_kind() == OpKind::Immediate32
+            && insn.op0_register().full_register() == Register::RCX
+            && matches!(
+                insn.op1_kind(),
+                OpKind::Immediate32 | OpKind::Immediate32to64
+            )
         {
-            props_size = Some(insn.immediate32() as usize);
+            props_size = Some(insn.immediate(1) as usize);
         }
     }
-    let props_new = calls_after(image, core, 0x80)
-        .first()
-        .copied()
+    let props_new = image
+        .flow(core)
+        .and_then(|f| f.calls.iter().find_map(|c| c.target))
         .context("MenuItem core ctor has no props_new call")?;
     match (props, props_size) {
         (Some(props), Some(size)) if size > 0 => Ok((props, size, props_new)),
@@ -301,42 +306,28 @@ fn props_layout(image: &Image<'_>, core: u64) -> Result<(usize, usize, u64)> {
     }
 }
 
+/// The label's place in `MenuItemProps`: the first of the stores that
+/// copy the label `MenuItemProps::new` takes, as one 16-byte store or as
+/// words loaded from it.
 fn label_layout(image: &Image<'_>, props_new: u64) -> Result<(usize, usize, usize)> {
-    let (start, end) = image
-        .function(props_new)
-        .unwrap_or((props_new, props_new + 0x200));
-    let len = usize::try_from(end - start)?;
-    let code = image
-        .read(start, len)
+    let flow = image
+        .flow_at(props_new, 0x200)
         .context("MenuItemProps::new is unmapped")?;
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut insn = Instruction::default();
-    let mut tag = None;
-    while decoder.can_decode() {
-        decoder.decode_out(&mut insn);
-        if insn.mnemonic() == Mnemonic::Movups
-            && insn.op0_kind() == OpKind::Memory
-            && insn.op1_kind() == OpKind::Register
-            && insn.op1_register() == Register::XMM0
-        {
-            let disp = insn.memory_displacement64() as usize;
-            if (0x80..0x100).contains(&disp) {
-                tag = Some(disp);
-            }
-        }
-    }
-    let tag = tag.context("MenuItemProps label store not found")?;
+    let label = flow.entry_arg(1);
+    let tag = flow
+        .stores
+        .iter()
+        .filter(|s| (0x80..0x100).contains(&s.disp))
+        .find(|s| {
+            s.width == 16
+                || matches!(s.value, Value::Load(_, 0))
+                    && flow
+                        .load(s.value)
+                        .is_some_and(|l| Some(l.base) == label && l.disp == 0 && l.width == 8)
+        })
+        .map(|s| s.disp as usize)
+        .context("MenuItemProps label store not found")?;
     Ok((tag, tag + 8, tag + 16))
-}
-
-fn with_color(image: &Image<'_>, copy_lea: u64) -> Result<u64> {
-    let (start, end) = image.function_named("MessageContextMenu", copy_lea)?;
-    let delete_lea = lea_in_function(image, start, end, b"Delete Message")
-        .context("Delete Message lea not found in MessageContextMenu")?;
-    calls_after(image, delete_lea, 0x150)
-        .get(4)
-        .copied()
-        .context("Delete Message block has no with_color call")
 }
 
 fn push_stride(image: &Image<'_>, vec_push: u64) -> Result<usize> {
@@ -419,31 +410,35 @@ fn handler(image: &Image<'_>, core: u64) -> Result<(usize, usize)> {
 }
 
 /// The message's id and its channel's in the builder's input: the first
-/// two loads from the input, `mov r, [input + at]`, once the builder has
-/// kept it in `rax`. The copy-id row passes the first to its action.
+/// two loads side by side from one pointer, `mov r, [p + at]`, in the
+/// builder's head. The copy-id row passes the first to its action.
 fn ids(image: &Image<'_>, build_fn: u64) -> Result<(usize, usize)> {
     let code = image
         .read(build_fn, 0x100)
         .context("MessageContextMenu's head is unmapped")?;
-    let loads: Vec<usize> = Decoder::with_ip(64, code, build_fn, DecoderOptions::NONE)
+    let loads: Vec<(Register, usize)> = Decoder::with_ip(64, code, build_fn, DecoderOptions::NONE)
         .into_iter()
         .filter(|i| {
-            // build 2208 keeps the channel id in `rdi`, build 2498 writes it
-            // into `rax`; either way the load is from `[rax+disp]` at an
-            // in-range displacement (the bare `mov rax,[rax]` pointer-walk is
-            // at disp 0, already excluded).
             i.mnemonic() == Mnemonic::Mov
                 && i.op0_kind() == OpKind::Register
+                && i.op0_register().size() == 8
                 && i.op1_kind() == OpKind::Memory
-                && i.memory_base() == Register::RAX
+                && i.memory_index() == Register::None
+                && !matches!(
+                    i.memory_base(),
+                    Register::RSP | Register::RBP | Register::RIP
+                )
                 && (0x20..0x200).contains(&i.memory_displacement64())
         })
-        .map(|i| i.memory_displacement64() as usize)
+        .map(|i| (i.memory_base(), i.memory_displacement64() as usize))
         .collect();
-    match loads[..] {
-        [id, channel, ..] if id.abs_diff(channel) == 8 => Ok((id, channel)),
-        _ => bail!("MessageContextMenu's input loads {loads:x?}, not two ids side by side"),
-    }
+    loads
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && w[0].1.abs_diff(w[1].1) == 8)
+        .map(|w| (w[0].1, w[1].1))
+        .with_context(|| {
+            format!("MessageContextMenu's input loads {loads:x?}, not two ids side by side")
+        })
 }
 
 /// What a context menu is opened on.
@@ -483,42 +478,34 @@ impl Builder {
     /// The builder for `target` in `image`, whose `MenuItem` is `item_size`
     /// bytes, as [`Menu::resolve`] found it.
     ///
-    /// It is the one function with eight pushes in its prologue that loads
-    /// each of [`Target::strings`]. It keeps its second argument from its
-    /// first instructions (`mov reg, rdx`), and its pushes copy items of
-    /// `item_size` bytes.
+    /// It is the one function that loads each of [`Target::strings`],
+    /// keeps its second argument from its first instructions, and pushes
+    /// items of `item_size` bytes.
     pub fn resolve(image: &Image<'_>, target: Target, item_size: usize) -> Result<Self> {
-        let wanted = target.strings();
-        let mut string_of = std::collections::BTreeMap::new();
-        for (i, s) in wanted.iter().enumerate() {
-            for at in image.find(s) {
-                string_of.insert(at, i);
-            }
-        }
-        let targets: Vec<u64> = string_of.keys().copied().collect();
-        let mut sets = vec![std::collections::BTreeSet::new(); wanted.len()];
-        for (lea, to) in image.leas_into(&targets) {
-            if let Some((start, _)) = image.function(lea)
-                && image
-                    .read(start, ROW_PROLOGUE.len())
-                    .is_some_and(|p| p == ROW_PROLOGUE)
-            {
-                sets[string_of[&to]].insert(start);
-            }
-        }
-        let mut found = sets.pop().unwrap_or_default();
-        for s in &sets {
-            found.retain(|f| s.contains(f));
-        }
-        let build_fn = match found.iter().copied().collect::<Vec<_>>()[..] {
+        let found: Vec<(u64, Result<u64>)> = functions_forming(image, target.strings())
+            .into_iter()
+            .map(|f| {
+                let push = if keeps_arg(image, f, 1) {
+                    most_called_push(image, f, item_size)
+                } else {
+                    Err(anyhow::anyhow!("{f:#x} doesn't keep its second argument"))
+                };
+                (f, push)
+            })
+            .collect();
+        let builders: Vec<(u64, u64)> = found
+            .iter()
+            .filter_map(|(f, p)| Some((*f, *p.as_ref().ok()?)))
+            .collect();
+        let (build_fn, vec_push) = match builders[..] {
             [one] => one,
-            [] => bail!("no {target:?} menu builder loads {:?}", strings(target)),
+            [] => match &found[..] {
+                [] => bail!("no {target:?} menu builder loads {:?}", strings(target)),
+                [(_, Err(e)), ..] => bail!("no {target:?} menu builder: {e:#}"),
+                _ => bail!("no {target:?} menu builder"),
+            },
             ref many => bail!("{} {target:?} menu builders: {many:x?}", many.len()),
         };
-        if !keeps_rdx(image, build_fn) {
-            bail!("the {target:?} menu builder {build_fn:#x} doesn't keep its second argument");
-        }
-        let vec_push = most_called_push(image, build_fn, item_size)?;
         Ok(Self {
             target,
             build_fn,
@@ -666,10 +653,14 @@ fn strings(target: Target) -> Vec<String> {
         .collect()
 }
 
-/// Whether the first 24 instructions at `start` keep `rdx`, before anything
-/// else writes it: `mov reg, rdx`, or a spill to the frame, `mov [rbp|rsp +
-/// d], rdx`. Build 2498's user menu builder only spills it.
-fn keeps_rdx(image: &Image<'_>, start: u64) -> bool {
+/// Whether the first 24 instructions at `start` keep argument `n` before
+/// anything else writes its register: `mov reg, arg`, or a spill to the
+/// frame, `mov [rbp|rsp + d], arg`. Build 2498's user menu builder only
+/// spills it.
+fn keeps_arg(image: &Image<'_>, start: u64, n: usize) -> bool {
+    let Some(arg) = image.arg_register(n) else {
+        return true;
+    };
     let Some(code) = image.read(start, 0x80) else {
         return false;
     };
@@ -685,11 +676,11 @@ fn keeps_rdx(image: &Image<'_>, start: u64) -> bool {
         if insn.mnemonic() == Mnemonic::Mov
             && kept_in
             && insn.op1_kind() == OpKind::Register
-            && insn.op1_register() == Register::RDX
+            && insn.op1_register() == arg
         {
             return true;
         }
-        if insn.op0_kind() == OpKind::Register && insn.op0_register() == Register::RDX {
+        if insn.op0_kind() == OpKind::Register && insn.op0_register().full_register() == arg {
             return false;
         }
     }
@@ -699,9 +690,11 @@ fn keeps_rdx(image: &Image<'_>, start: u64) -> bool {
 /// The callee of the function at `start` called most often whose stride is
 /// `item_size`: its `Vec<MenuItem>::push`.
 fn most_called_push(image: &Image<'_>, start: u64, item_size: usize) -> Result<u64> {
-    let (start, end) = image.function_named("a menu builder", start)?;
+    let flow = image
+        .flow(start)
+        .with_context(|| format!("the menu builder {start:#x} has no extent"))?;
     let mut counts: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
-    for target in calls_after(image, start, usize::try_from(end - start)?) {
+    for target in flow.calls.iter().filter_map(|c| c.target) {
         *counts.entry(target).or_default() += 1;
     }
     let mut by_count: Vec<(u64, usize)> = counts.into_iter().collect();
@@ -712,7 +705,7 @@ fn most_called_push(image: &Image<'_>, start: u64, item_size: usize) -> Result<u
         .find(|&t| {
             image
                 .function(t)
-                .is_some_and(|(s, e)| e - s < 0x80 && s == t)
+                .is_some_and(|(s, e)| e - s < 0x100 && s == t)
                 && push_stride(image, t).is_ok_and(|s| s == item_size)
         })
         .with_context(|| format!("no push of {item_size:#x}-byte items in {start:#x}"))
