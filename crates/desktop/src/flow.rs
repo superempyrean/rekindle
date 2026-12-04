@@ -125,7 +125,9 @@ impl Abi {
         }
     }
 
-    fn callee_saved(self, r: Reg) -> bool {
+    /// Whether a call leaves `r` as it was.
+    #[must_use]
+    pub fn callee_saved(self, r: Reg) -> bool {
         match self {
             // rbx, rsp, rbp, rsi, rdi, r12 to r15, xmm6 to xmm15
             Self::Win64 => matches!(r.0, 3..=7 | 12..=15 | 22..=31),
