@@ -18,7 +18,7 @@
 //! call is rewritten.
 
 use anyhow::{Context, Result};
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, Register};
 
 use crate::image::{Image, one_of};
 
@@ -72,40 +72,25 @@ fn is_eq(image: &Image<'_>, f: u64) -> bool {
     )
 }
 
-/// Whether `i` keeps the answer a call left in `al`: `mov r8, al`,
-/// `mov r32, eax` or a store of `al`.
-fn keeps_answer(i: &Instruction) -> bool {
-    i.mnemonic() == Mnemonic::Mov
-        && i.op1_kind() == OpKind::Register
-        && matches!(i.op1_register(), Register::AL | Register::EAX)
-}
-
-/// Find the tab's selection call in `image`.
+/// Find the tab's selection call in `image`: the last call before the
+/// tab's name is formed, to an enum's `eq`, and a `call rel32` a host can
+/// write over.
 pub fn resolve(image: &Image<'_>) -> Result<Selected> {
     let names = image.find(TAB);
     let mut found = Vec::new();
     for (lea, _) in image.leas_into(&names) {
-        let Some((start, end)) = image.function(lea) else {
+        let Some(f) = image.function(lea).and_then(|(start, _)| image.flow(start)) else {
             continue;
         };
-        let Some(insns) = decode(image, start, end) else {
+        let Some(call) = f.calls.iter().rev().find(|c| c.at < lea) else {
             continue;
         };
-        let Some(k) = insns.iter().position(|i| i.ip() == lea) else {
-            continue;
-        };
-        // The call within the four instructions before the name, whose
-        // answer is kept right after it.
-        for j in k.saturating_sub(4)..k {
-            let (call, keep) = (&insns[j], insns.get(j + 1));
-            if call.mnemonic() == Mnemonic::Call
-                && call.op0_kind() == OpKind::NearBranch64
-                && call.len() == 5
-                && keep.is_some_and(keeps_answer)
-                && is_eq(image, call.near_branch_target())
-            {
-                found.push(call.ip());
-            }
+        if let Some(t) = call.target
+            && !call.tail
+            && image.read(call.at, 1) == Some(&[0xe8][..])
+            && is_eq(image, t)
+        {
+            found.push(call.at);
         }
     }
     found.sort_unstable();
