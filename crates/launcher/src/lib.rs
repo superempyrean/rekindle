@@ -268,6 +268,24 @@ pub fn place_best(install: &Install, state: &mut State, client: &Path) -> Placed
     out
 }
 
+/// Make the Add/Remove Programs entry at `key` show the install's current
+/// version. The entry is written at install, and an update or a fallback
+/// (the launcher's, or the host's inside the client) changes `current`
+/// without it. A missing entry stays missing. Returns the version written,
+/// if one was.
+pub fn refresh_uninstall_entry(install: &Install, key: &str) -> anyhow::Result<Option<String>> {
+    if !install.is_installed() {
+        return Ok(None);
+    }
+    let current = install.state()?.current;
+    let shown = win::uninstall_entry_version(key);
+    let Some(v) = win::version_to_show(shown.as_deref(), current.as_deref()) else {
+        return Ok(None);
+    };
+    win::set_uninstall_entry_version(key, v)?;
+    Ok(Some(v.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +306,37 @@ mod tests {
             })
             .unwrap();
         install
+    }
+
+    /// An entry written at 0.1.9 for an install now at 0.2.0 is rewritten
+    /// once. The entry is a scratch key, never [`win::UNINSTALL_KEY`].
+    #[cfg(windows)]
+    #[test]
+    fn the_uninstall_entry_follows_the_current_version() {
+        let key = format!(r"Software\rekindle-launcher-test-{}", std::process::id());
+        assert_ne!(key, win::UNINSTALL_KEY);
+        let install = scratch("entry");
+        let missing = refresh_uninstall_entry(&install, &key);
+        let created = win::uninstall_entry_exists(&key);
+        let exe = install.exe();
+        let entry = win::UninstallEntry {
+            version: "0.1.9",
+            root: install.root(),
+            exe: &exe,
+            size_kb: 1,
+        };
+        let written = win::write_uninstall_entry(&key, &entry);
+        let refreshed = refresh_uninstall_entry(&install, &key);
+        let shown = win::uninstall_entry_version(&key);
+        let again = refresh_uninstall_entry(&install, &key);
+        win::remove_uninstall_entry(&key);
+        let _ = std::fs::remove_dir_all(install.root());
+        assert_eq!(missing.unwrap(), None);
+        assert!(!created, "a missing entry stays missing");
+        written.unwrap();
+        assert_eq!(refreshed.unwrap().as_deref(), Some("0.2.0"));
+        assert_eq!(shown.as_deref(), Some("0.2.0"));
+        assert_eq!(again.unwrap(), None);
     }
 
     /// A variable a live test needs, named in its `#[ignore]`.

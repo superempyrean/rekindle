@@ -28,6 +28,17 @@ pub fn uninstall_key_for(root_override: Option<&std::ffi::OsStr>) -> Option<&'st
     }
 }
 
+/// The `DisplayVersion` to write to an uninstall entry that shows `shown`
+/// (`None` if there is no entry), for an install whose current version is
+/// `current`. `None` if there is nothing to write: no entry, no current
+/// version, or the entry shows it already.
+pub fn version_to_show<'a>(shown: Option<&str>, current: Option<&'a str>) -> Option<&'a str> {
+    match (shown, current) {
+        (Some(s), Some(c)) if s != c => Some(c),
+        _ => None,
+    }
+}
+
 /// The `ShowWindow` command for a window opened the usual way.
 pub const SW_SHOWNORMAL: i32 = 1;
 
@@ -408,6 +419,56 @@ mod imp {
             set_dword(h, "NoRepair", 1)?;
             set_dword(h, "EstimatedSize", e.size_kb)
         })();
+        // SAFETY: `h` was opened above and is closed once.
+        unsafe { RegCloseKey(h) };
+        result
+    }
+
+    /// The `DisplayVersion` of the entry at `key`, if the entry exists.
+    pub fn uninstall_entry_version(key: &str) -> Option<String> {
+        let sub = wide(key);
+        let name = wide("DisplayVersion");
+        let mut h: Hkey = std::ptr::null_mut();
+        let mut buf = [0u16; 128];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let mut kind = 0u32;
+        // SAFETY: `sub` and `name` are NUL-terminated and outlive the calls;
+        // the query writes at most `len` bytes into `buf`; `h` is closed if
+        // it opened.
+        let rc = unsafe {
+            if RegOpenKeyExW(hkcu(), sub.as_ptr(), 0, KEY_READ, &raw mut h) != 0 {
+                return None;
+            }
+            let rc = RegQueryValueExW(
+                h,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &raw mut kind,
+                buf.as_mut_ptr().cast(),
+                &raw mut len,
+            );
+            RegCloseKey(h);
+            rc
+        };
+        if rc != 0 || kind != REG_SZ {
+            return None;
+        }
+        let units = &buf[..(len as usize / 2).min(buf.len())];
+        let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        Some(String::from_utf16_lossy(&units[..end]))
+    }
+
+    /// Set the `DisplayVersion` of the existing entry at `key`.
+    pub fn set_uninstall_entry_version(key: &str, version: &str) -> Result<()> {
+        let sub = wide(key);
+        let mut h: Hkey = std::ptr::null_mut();
+        // SAFETY: `sub` is NUL-terminated and outlives the call; `h` is an
+        // out-pointer, closed below.
+        let rc = unsafe { RegOpenKeyExW(hkcu(), sub.as_ptr(), 0, KEY_WRITE, &raw mut h) };
+        if rc != 0 {
+            bail!("opening the uninstall entry failed ({rc})");
+        }
+        let result = set_str(h, "DisplayVersion", version);
         // SAFETY: `h` was opened above and is closed once.
         unsafe { RegCloseKey(h) };
         result
@@ -835,6 +896,14 @@ mod other {
         bail!("the uninstall entry is Windows-only")
     }
 
+    pub fn uninstall_entry_version(_key: &str) -> Option<String> {
+        None
+    }
+
+    pub fn set_uninstall_entry_version(_key: &str, _version: &str) -> Result<()> {
+        bail!("the uninstall entry is Windows-only")
+    }
+
     pub fn uninstall_entry_exists(_key: &str) -> bool {
         false
     }
@@ -919,7 +988,18 @@ mod tests {
 mod uninstall_key_tests {
     use std::ffi::OsStr;
 
-    use super::{UNINSTALL_KEY, uninstall_key_for};
+    use super::{UNINSTALL_KEY, uninstall_key_for, version_to_show};
+
+    #[test]
+    fn the_entry_shows_the_current_version() {
+        assert_eq!(
+            version_to_show(Some("0.1.9"), Some("0.1.13")),
+            Some("0.1.13")
+        );
+        assert_eq!(version_to_show(Some("0.1.13"), Some("0.1.13")), None);
+        assert_eq!(version_to_show(None, Some("0.1.13")), None);
+        assert_eq!(version_to_show(Some("0.1.9"), None), None);
+    }
 
     #[test]
     fn only_the_usual_install_writes_the_uninstall_entry() {

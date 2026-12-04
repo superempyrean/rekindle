@@ -111,25 +111,37 @@ fn log_installed(line: &str) {
 
 fn run(args: &[String]) -> Result<()> {
     let install = Install::new(Install::default_root()?);
+    let result = run_on(&install, args);
+    if let Some(key) = win::uninstall_key() {
+        match rekindle_launcher::refresh_uninstall_entry(&install, key) {
+            Ok(Some(v)) => install.log(&format!("uninstall entry: version {v}")),
+            Ok(None) => {}
+            Err(e) => install.log(&format!("updating the uninstall entry: {e:#}")),
+        }
+    }
+    result
+}
+
+fn run_on(install: &Install, args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         None => {
             let me = std::env::current_exe().context("locating this program")?;
             if same_file(&me, &install.exe()) {
-                return launch_flow(&install);
+                return launch_flow(install);
             }
             let bytes = std::fs::read(&me).with_context(|| format!("reading {}", me.display()))?;
             match payload::read(&bytes)? {
-                Some((exe, bundle)) => setup_flow(&install, &exe, &bundle),
-                None if install.is_installed() => launch_flow(&install),
+                Some((exe, bundle)) => setup_flow(install, &exe, &bundle),
+                None if install.is_installed() => launch_flow(install),
                 None => bail!(
                     "This copy of rekindle has nothing to install. Download rekindle-setup.exe again."
                 ),
             }
         }
-        Some("--uninstall") => uninstall_flow(&install),
-        Some("--check") => check_flow(&install, &args[1..]),
-        Some("--update") => update_flow(&install),
-        Some("--start-on-login") => start_on_login_flow(&install, &args[1..]),
+        Some("--uninstall") => uninstall_flow(install),
+        Some("--check") => check_flow(install, &args[1..]),
+        Some("--update") => update_flow(install),
+        Some("--start-on-login") => start_on_login_flow(install, &args[1..]),
         Some("--version") => {
             println!("rekindle-launcher {}", rekindle_launcher::LAUNCHER_VERSION);
             Ok(())
