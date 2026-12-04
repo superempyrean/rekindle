@@ -5,52 +5,45 @@
 //! `TextInput` draws one, and gives it the keyboard, the caret, selection,
 //! the clipboard and IME composition. What rekindle needs is found here:
 //!
-//! - `FieldState::new(out, window, cx)` is a thunk,
-//!   `mov r9, r8; mov r8, rdx; mov rsi, rcx; xor edx, edx; call inner`,
-//!   and `new_multiline` the same one with `mov dl, 1`. Both call the same
-//!   inner function.
-//! - `cx.new(|cx| FieldState::new_multiline(window, cx))` has copies of the
-//!   same shape, with the multi-line thunk as the fifth call.
+//! - `FieldState::new(out, window, cx)` and `new_multiline` are small
+//!   functions that call one inner function, `(out, multiline, window,
+//!   cx)`, with `multiline` 0 and 1. The inner function loads
+//!   `RichTextState`'s type name.
 //! - `cx.new(|cx| FieldState::new(window, cx))` is generic over its
-//!   closure, and the client keeps many copies of it. Each one bumps the
-//!   `App`'s pending updates (`inc qword [rdx + disp32]`), keeps `window`
-//!   and makes ten calls, the fifth of them the thunk. The second call is
-//!   `Entity::clone`.
+//!   closure, and the client keeps many copies of it, `(out, app,
+//!   window)`. Each passes `window` on to `FieldState::new`. The plain
+//!   copy makes the fewest calls, and its second call is `Entity::clone`.
+//!   `cx.new(|cx| FieldState::new_multiline(window, cx))` has copies of
+//!   the same shape.
 //! - `AnyEntity`'s drop is the function that loads `Detected over-release
 //!   of a entity.` and takes one off the count with `lock xadd`.
 //! - `FieldState::text(out, field, app)` loads `RichTextState`'s type
-//!   name, keeps `out` in `rsi`, reads the field's `Entity<RichTextState>`
-//!   with `mov r32, [rdx + rich]; mov r8d, [rdx + rich + 4]` and its
-//!   entity with `lea rcx, [r8 + entities]`, where `entities` is the
-//!   `App`'s `EntityMap`, and writes a 24-byte `SharedString` into `out`.
-//!   Its first call is the map's lookup, `(map, index, generation) ->
-//!   data`.
+//!   name, and first calls the entity map's lookup, `(map, index,
+//!   generation) -> data`, on `app + entities`, where `entities` is the
+//!   `App`'s `EntityMap`. The index and the generation are the field's
+//!   `Entity<RichTextState>`, the two dwords at `field + rich`. It writes a
+//!   24-byte `SharedString` into `out` and returns `out`.
 //! - `TextInput`'s conversion to an `AnyElement` loads its type name and
-//!   copies the element, `mov r8d, size`. `TextInput::new(out, entity)`
-//!   opens with `add rcx, at; call Entity::clone`, and the last of its
-//!   stores ends at that size.
+//!   copies the element, with its size the copy's third argument.
+//!   `TextInput::new(out, entity)` first calls `Entity::clone(out + at,
+//!   entity)`, and the last of its stores into `out` ends at that size.
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{
-    Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register,
-};
+use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
+use crate::flow::{Flow, Value};
 use crate::image::{Image, one_of};
 
 const OVER_RELEASE: &[u8] = b"Detected over-release of a entity.";
 const RICH_TEXT_STATE: &[u8] = b"mana_gpui::components::rich_text::state::RichTextState";
 const TEXT_INPUT: &[u8] = b"mana_html::hosted::text_input::TextInput";
-/// `mov r9, r8; mov r8, rdx; mov rsi, rcx`, then `xor edx, edx` or
-/// `mov dl, 1`, then the call.
-const THUNK: &[u8] = &[0x4d, 0x89, 0xc1, 0x49, 0x89, 0xd0, 0x48, 0x89, 0xce];
-const SINGLE: &[u8] = &[0x31, 0xd2, 0xe8];
-const MULTILINE: &[u8] = &[0xb2, 0x01, 0xe8];
+/// How far before its call of the inner function `FieldState::new`
+/// starts.
+const THUNK_REACH: u64 = 0x20;
 /// The size of an `Entity`: its id, then the entity map's `Weak` and the
 /// type.
 pub const ENTITY: usize = 0x20;
-/// The longest `cx.new` copy taken.
-const CX_NEW_MAX: u64 = 0x300;
 
 /// The text field's functions and sizes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -116,42 +109,74 @@ fn function_code(image: &Image<'_>, start: u64) -> Option<(u64, Vec<Instruction>
     Some((end, decode(code, start)))
 }
 
-fn direct_calls(insns: &[Instruction]) -> Vec<u64> {
-    insns
-        .iter()
-        .filter(|i| i.mnemonic() == Mnemonic::Call && i.op0_kind() == OpKind::NearBranch64)
-        .map(Instruction::near_branch_target)
-        .collect()
+/// The calls' targets in `f`, in code order.
+fn targets(f: &Flow) -> impl Iterator<Item = u64> + '_ {
+    f.calls.iter().filter_map(|c| c.target)
 }
 
-/// The `call rel32` target at `at`.
-fn call_target(image: &Image<'_>, at: u64) -> Option<u64> {
-    let rel = image.dword(at)? as i32;
-    Some((at + 4).wrapping_add_signed(i64::from(rel)))
+/// The functions that form the address of `text`.
+fn users(image: &Image<'_>, text: &[u8]) -> Vec<u64> {
+    let mut out: Vec<u64> = image
+        .leas_into(&image.find(text))
+        .into_iter()
+        .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
-/// `FieldState::new` and `new_multiline`: the two thunks that call one
-/// inner function, and that function.
+/// The offset from the function's argument `n` that `v` is.
+fn from_arg(f: &Flow, v: Value, n: usize) -> Option<i64> {
+    match v {
+        Value::Entry(r, off) if Some(r) == f.abi.arg(n) => Some(off),
+        _ => None,
+    }
+}
+
+/// `FieldState::new` and `new_multiline`, and the inner function both
+/// call. Each one's start is found as a target of the calls to it, since a
+/// Mach-O's function starts leave such small functions out.
 fn field_state_new(image: &Image<'_>) -> Result<(u64, u64, u64)> {
+    let sites = image.calls_into(&users(image, RICH_TEXT_STATE));
+    let near: Vec<u64> = sites
+        .iter()
+        .flat_map(|&(site, _)| site.saturating_sub(THUNK_REACH)..site)
+        .collect();
+    let mut starts: Vec<u64> = image
+        .calls_into(&near)
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
     let mut single = Vec::new();
     let mut multi = Vec::new();
-    for at in image.find(THUNK) {
-        let tail = at + THUNK.len() as u64;
-        let Some(next) = image.read(tail, 3) else {
-            continue;
-        };
-        let Some(inner) = call_target(image, tail + 3) else {
-            continue;
-        };
-        // The thunk starts with `push rsi; sub rsp, 0x20`, five bytes before.
-        let start = at - 5;
-        if next == SINGLE {
-            single.push((start, inner));
-        } else if next == MULTILINE {
-            multi.push((start, inner));
+    for (site, inner) in sites {
+        let from = starts.partition_point(|&t| t < site.saturating_sub(THUNK_REACH));
+        let to = starts.partition_point(|&t| t < site);
+        // The last start that reads as the thunk: an earlier one may run
+        // into it from the padding before it.
+        for &start in starts[from..to].iter().rev() {
+            let Some(f) = image.flow_leaf(start, (site - start) as usize + 8) else {
+                continue;
+            };
+            let Some(call) = f.calls.first().filter(|c| c.at == site) else {
+                continue;
+            };
+            let passes = |to: usize, from: usize| from_arg(&f, call.arg(to), from) == Some(0);
+            if !(passes(0, 0) && passes(2, 1) && passes(3, 2)) {
+                continue;
+            }
+            match call.arg(1) {
+                Value::Imm(0) => single.push((start, inner)),
+                Value::Imm(1) => multi.push((start, inner)),
+                _ => {}
+            }
+            break;
         }
     }
-    let found: Vec<(u64, u64, u64)> = single
+    let mut found: Vec<(u64, u64, u64)> = single
         .iter()
         .flat_map(|&(s, inner)| {
             multi
@@ -160,178 +185,147 @@ fn field_state_new(image: &Image<'_>) -> Result<(u64, u64, u64)> {
                 .map(move |&(m, _)| (s, m, inner))
         })
         .collect();
+    found.sort_unstable();
+    found.dedup();
     one_of("FieldState::new", &found)
 }
 
-/// The `cx.new` copies that make `FieldState::new` their fifth call, and
-/// the `Entity::clone` they call second.
+/// The plain `cx.new` copy that calls `thunk`, and the `Entity::clone` it
+/// calls second. The copies pass their window, their third argument, as
+/// `thunk`'s second, and make the same four calls before it, the most
+/// common first four calls of the functions that pass it. The plain copy
+/// is the one with the fewest calls, and the first of those.
 fn cx_new_copy(image: &Image<'_>, thunk: u64) -> Result<(u64, u64)> {
     let mut found = Vec::new();
     for (site, _) in image.calls_into(&[thunk]) {
         let Some((start, _)) = image.function(site) else {
             continue;
         };
-        let Some((end, insns)) = function_code(image, start) else {
+        let Some(f) = image.flow(start) else {
             continue;
         };
-        if end - start > CX_NEW_MAX {
-            continue;
-        }
-        let head = &insns[..insns.len().min(16)];
-        let bumps = head.iter().any(|i| {
-            i.mnemonic() == Mnemonic::Inc
-                && i.op0_kind() == OpKind::Memory
-                && i.memory_base() == Register::RDX
-        });
-        let keeps_window = head.iter().any(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op0_kind() == OpKind::Register
-                && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::R8
-        });
-        let calls = direct_calls(&insns);
-        if bumps && keeps_window && calls.len() == 10 && calls[4] == thunk {
-            found.push((start, calls[1]));
+        let keeps_window = f
+            .calls
+            .iter()
+            .find(|c| c.at == site)
+            .is_some_and(|c| from_arg(&f, c.arg(1), 2) == Some(0));
+        let head: Vec<u64> = targets(&f).take(5).collect();
+        if let (true, &[a, b, c, d, t]) = (keeps_window, &head[..])
+            && t == thunk
+        {
+            found.push(([a, b, c, d], f.calls.len(), start));
         }
     }
-    found.sort_unstable();
-    let clones: std::collections::BTreeSet<u64> = found.iter().map(|f| f.1).collect();
-    if clones.len() > 1 {
-        bail!("the cx.new copies call different clones: {clones:#x?}");
+    let mut heads: std::collections::BTreeMap<[u64; 4], usize> = std::collections::BTreeMap::new();
+    for (head, _, _) in &found {
+        *heads.entry(*head).or_default() += 1;
     }
-    found.first().copied().context("no cx.new(FieldState::new)")
+    let head = heads
+        .into_iter()
+        .max_by_key(|&(_, n)| n)
+        .map(|(head, _)| head)
+        .context("no cx.new(FieldState::new)")?;
+    let (_, _, start) = found
+        .into_iter()
+        .filter(|f| f.0 == head)
+        .min_by_key(|&(_, calls, start)| (calls, start))
+        .context("no cx.new(FieldState::new)")?;
+    Ok((start, head[1]))
 }
 
-/// `AnyEntity`'s drop.
+/// `AnyEntity`'s drop: a function that loads the over-release message and
+/// adds -1 to the count with `lock xadd`.
 fn entity_drop(image: &Image<'_>) -> Result<u64> {
     let mut found = Vec::new();
-    for (lea, _) in image.leas_into(&image.find(OVER_RELEASE)) {
-        let Some((start, _)) = image.function(lea) else {
-            continue;
-        };
+    for start in users(image, OVER_RELEASE) {
         let Some((_, insns)) = function_code(image, start) else {
             continue;
         };
-        let takes_one_off = insns.windows(2).any(|w| {
-            w[0].mnemonic() == Mnemonic::Mov
-                && w[0].op1_kind() == OpKind::Immediate32to64
-                && w[0].immediate32to64() == -1
-                && w[1].mnemonic() == Mnemonic::Xadd
-                && w[1].has_lock_prefix()
-                && w[1].op1_register() == w[0].op0_register()
+        let takes_one_off = insns.iter().enumerate().any(|(k, i)| {
+            i.mnemonic() == Mnemonic::Xadd
+                && i.has_lock_prefix()
+                && i.op1_kind() == OpKind::Register
+                && insns[..k]
+                    .iter()
+                    .rev()
+                    .find(|w| {
+                        w.op0_kind() == OpKind::Register && w.op0_register() == i.op1_register()
+                    })
+                    .is_some_and(|w| {
+                        w.mnemonic() == Mnemonic::Mov
+                            && w.op1_kind() == OpKind::Immediate32to64
+                            && w.immediate32to64() == -1
+                    })
         });
         if takes_one_off {
             found.push(start);
         }
     }
-    found.sort_unstable();
-    found.dedup();
     one_of("AnyEntity's drop", &found)
 }
 
 /// `FieldState::text`, the entity map's lookup, the `App`'s map and the
-/// field's `Entity<RichTextState>`.
+/// field's `Entity<RichTextState>`. The lookup's generation is the dword
+/// it loads from `field + rich + 4`. A neighbour that loads the same name
+/// returns a 32-byte handle from a callee: `text` writes the 24-byte
+/// `SharedString` into `out` itself, at `out + 0x10` and not at `out +
+/// 0x18`.
 fn text(image: &Image<'_>) -> Result<(u64, u64, u32, u32)> {
-    let names: Vec<u64> = image.find(RICH_TEXT_STATE);
     let mut found = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for (lea, _) in image.leas_into(&names) {
-        let Some((start, end)) = image.function(lea) else {
+    for start in users(image, RICH_TEXT_STATE) {
+        let Some(f) = image.flow(start) else {
             continue;
         };
-        if end - start > 0x200 || !seen.insert(start) {
-            continue;
-        }
-        let Some((_, insns)) = function_code(image, start) else {
+        let (Some(out), Some(field)) = (f.entry_arg(0), f.entry_arg(1)) else {
             continue;
         };
-        let head = &insns[..insns.len().min(16)];
-        let keeps_out = head.iter().any(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op0_register() == Register::RSI
-                && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::RCX
-        });
-        let entities = head.iter().find_map(|i| {
-            (i.mnemonic() == Mnemonic::Lea
-                && i.op0_register() == Register::RCX
-                && i.memory_base() == Register::R8
-                && i.memory_index() == Register::None)
-                .then(|| u32::try_from(i.memory_displacement64()).ok())
-                .flatten()
-        });
-        // The entity's index and generation, `[rdx + rich]` and the dword
-        // after it.
-        let reads = |d: u64| {
-            head.iter().any(|i| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op1_kind() == OpKind::Memory
-                    && i.memory_base() == Register::RDX
-                    && i.memory_index() == Register::None
-                    && i.memory_size() == MemorySize::UInt32
-                    && i.memory_displacement64() == d
-            })
+        let Some(get) = f.calls.first() else {
+            continue;
         };
-        let mut rich: Vec<u32> = head
-            .iter()
-            .filter(|i| i.op1_kind() == OpKind::Memory && i.memory_base() == Register::RDX)
-            .map(Instruction::memory_displacement64)
-            .filter(|&d| reads(d) && reads(d + 4))
-            .filter_map(|d| u32::try_from(d).ok())
-            .collect();
-        rich.sort_unstable();
-        rich.dedup();
-        let returns_out = insns.windows(2).any(|w| {
-            w[0].mnemonic() == Mnemonic::Mov
-                && w[0].op0_register() == Register::RAX
-                && w[0].op1_kind() == OpKind::Register
-                && w[0].op1_register() == Register::RSI
-        });
-        // It writes the 24-byte `SharedString` into `out` itself: a store
-        // at `[rsi + 0x10]`, none at `[rsi + 0x18]`. A neighbour with the
-        // same head returns a 32-byte handle from a callee.
-        let stores = |disp: u64| {
-            insns.iter().any(|i| {
-                i.op0_kind() == OpKind::Memory
-                    && i.memory_base() == Register::RSI
-                    && i.memory_displacement64() == disp
-            })
+        let Some(entities) = from_arg(&f, get.arg(0), 2) else {
+            continue;
         };
-        let returns_out = returns_out && stores(0x10) && !stores(0x18);
-        if let (true, Some(entities), [rich], true) = (keeps_out, entities, &rich[..], returns_out)
-            && let Some(&get) = direct_calls(&insns).first()
+        let dword = |l: &crate::flow::Load| l.base == field && l.width == 4;
+        let Some(rich) = f
+            .load(get.arg(2))
+            .filter(|l| dword(l))
+            .map(|l| l.disp - 4)
+            .filter(|&rich| f.loads.iter().any(|l| dword(l) && l.disp == rich))
+        else {
+            continue;
+        };
+        let returns_out = f.returns.iter().any(|&(_, v)| v == out);
+        let stores = |disp: i64| f.stores.iter().any(|s| s.base == out && s.disp == disp);
+        if let (true, true, false, Some(get)) =
+            (returns_out, stores(0x10), stores(0x18), get.target)
         {
-            found.push((start, get, entities, *rich));
+            found.push((start, get, u32::try_from(entities)?, u32::try_from(rich)?));
         }
     }
     one_of("FieldState::text", &found)
 }
 
-/// `TextInput`'s conversion and its size.
+/// `TextInput`'s conversion and its size: a small function that loads
+/// `TextInput`'s name and copies the element.
 fn input_into_any(image: &Image<'_>) -> Result<(u64, usize)> {
     let mut found = Vec::new();
-    for (lea, _) in image.leas_into(&image.find(TEXT_INPUT)) {
-        let Some((start, end)) = image.function(lea) else {
-            continue;
-        };
-        if end - start >= 0x100 {
+    for start in users(image, TEXT_INPUT) {
+        if image.function(start).is_none_or(|(s, e)| e - s >= 0x100) {
             continue;
         }
-        let Some((_, insns)) = function_code(image, start) else {
+        let Some(f) = image.flow(start) else {
             continue;
         };
-        let sizes: Vec<usize> = insns
+        let mut sizes: Vec<u64> = f
+            .calls
             .iter()
-            .filter(|i| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op0_kind() == OpKind::Register
-                    && i.op0_register() == Register::R8D
-                    && i.op1_kind() == OpKind::Immediate32
-            })
-            .map(|i| i.immediate32() as usize)
+            .filter_map(|c| c.arg(2).imm())
+            .filter(|&n| (0x100..0x10000).contains(&n))
             .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
         if let [size] = sizes[..] {
-            found.push((start, size));
+            found.push((start, usize::try_from(size)?));
         }
     }
     found.sort_unstable();
@@ -339,41 +333,34 @@ fn input_into_any(image: &Image<'_>) -> Result<(u64, usize)> {
     one_of("AnyElement::new::<TextInput>", &found)
 }
 
-/// `TextInput::new`: of the functions that open with `add rcx, at; call
-/// clone`, the one whose stores end at `size`.
+/// `TextInput::new`: of the functions whose first call is `clone(out +
+/// at, entity)`, the one whose stores into `out` end at `size`.
 fn input_new(image: &Image<'_>, clone: u64, size: usize) -> Result<u64> {
     let mut found = Vec::new();
     for (site, _) in image.calls_into(&[clone]) {
         let Some((start, _)) = image.function(site) else {
             continue;
         };
-        if site - start > 0x10 {
-            continue;
-        }
-        let Some((_, insns)) = function_code(image, start) else {
+        let Some(f) = image.flow(start) else {
             continue;
         };
-        let Some(k) = insns.iter().position(|i| i.ip() == site) else {
+        let Some(first) = f.calls.first().filter(|c| c.at == site) else {
             continue;
         };
-        let Some(add) = k.checked_sub(1).map(|p| &insns[p]) else {
+        let (Some(at), Some(0)) = (from_arg(&f, first.arg(0), 0), from_arg(&f, first.arg(1), 1))
+        else {
             continue;
         };
-        if add.mnemonic() != Mnemonic::Add || add.op0_register() != Register::RCX {
-            continue;
-        }
-        let entity = add.immediate32to64() as usize;
-        let extent = insns
+        let extent = f
+            .stores
             .iter()
-            .filter(|i| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op0_kind() == OpKind::Memory
-                    && i.memory_base() == Register::RSI
-            })
-            .map(|i| i.memory_displacement64() as usize + i.memory_size().size())
+            .filter_map(|s| Some(from_arg(&f, s.base, 0)? + s.disp + i64::from(s.width)))
             .max()
             .unwrap_or(0);
-        if entity + ENTITY <= size && extent <= size && size - extent < 8 {
+        let (Ok(at), Ok(extent)) = (usize::try_from(at), usize::try_from(extent)) else {
+            continue;
+        };
+        if at + ENTITY <= size && extent <= size && size - extent < 8 {
             found.push(start);
         }
     }
@@ -384,8 +371,8 @@ fn input_new(image: &Image<'_>, clone: u64, size: usize) -> Result<u64> {
 
 /// `FieldState::set_value` and the pending value it clears: of the callers
 /// of `text`, the one that calls `text` first, sets one
-/// `Option<SharedString>` to `None` (`mov byte [r + d], 0xff`) and leases
-/// the `RichTextState` by its name's length. It takes a `SharedString`.
+/// `Option<SharedString>` to `None` (a byte store of 0xff) and leases the
+/// `RichTextState` by its name's length. It takes a `SharedString`.
 /// Build 2208 also has a copy that takes a `&str` and makes the
 /// `SharedString` first; build 2498 has none.
 fn set_value(image: &Image<'_>, text: u64) -> Result<(u64, u32)> {
@@ -399,63 +386,41 @@ fn set_value(image: &Image<'_>, text: u64) -> Result<(u64, u32)> {
         if !seen.insert(start) {
             continue;
         }
-        let Some((_, insns)) = function_code(image, start) else {
+        let Some(f) = image.flow(start) else {
             continue;
         };
-        let calls = direct_calls(&insns);
-        if calls.len() < 4 || calls[0] != text {
+        if f.calls.len() < 4 || targets(&f).next() != Some(text) {
             continue;
         }
-        let cleared: Vec<u32> = insns
+        let mut cleared: Vec<i64> = f
+            .stores
             .iter()
-            .filter(|i| {
-                i.code() == Code::Mov_rm8_imm8
-                    && i.op0_kind() == OpKind::Memory
-                    && i.immediate8() == 0xff
-                    && i.memory_index() == Register::None
-                    && i.memory_displacement64() != 0
-            })
-            .filter_map(|i| u32::try_from(i.memory_displacement64()).ok())
+            .filter(|s| s.value == Value::Imm(0xff) && s.width == 1 && s.disp != 0)
+            .map(|s| s.disp)
             .collect();
-        let leases = insns.iter().any(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op0_kind() == OpKind::Register
-                && i.op0_register() == Register::R9D
-                && i.op1_kind() == OpKind::Immediate32
-                && u64::from(i.immediate32()) == name_len
-        });
+        cleared.sort_unstable();
+        cleared.dedup();
+        let leases = f
+            .calls
+            .iter()
+            .any(|c| c.args.contains(&Value::Imm(name_len)));
         if let ([pending], true) = (&cleared[..], leases) {
-            found.push((start, *pending));
+            found.push((start, u32::try_from(*pending)?));
         }
     }
     one_of("FieldState::set_value", &found)
 }
 
 /// The `Option<SharedString>`s `FieldState::new`'s inner function sets to
-/// `None` (`mov byte [out + d], 0xff`), `out` being the register it keeps
-/// its first argument in.
+/// `None` in `out`, a byte store of 0xff each.
 fn cleared_slots(image: &Image<'_>, inner: u64) -> Result<Vec<u32>> {
-    let (_, insns) = function_code(image, inner).context("FieldState::new unreadable")?;
-    let out = insns
+    let f = image.flow(inner).context("FieldState::new unreadable")?;
+    let mut slots: Vec<u32> = f
+        .stores
         .iter()
-        .take(24)
-        .find(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op0_kind() == OpKind::Register
-                && i.op1_kind() == OpKind::Register
-                && i.op1_register() == Register::RCX
-        })
-        .map(Instruction::op0_register)
-        .context("FieldState::new doesn't keep its first argument")?;
-    let mut slots: Vec<u32> = insns
-        .iter()
-        .filter(|i| {
-            i.code() == Code::Mov_rm8_imm8
-                && i.immediate8() == 0xff
-                && i.memory_base() == out
-                && i.memory_index() == Register::None
-        })
-        .filter_map(|i| u32::try_from(i.memory_displacement64()).ok())
+        .filter(|s| s.value == Value::Imm(0xff) && s.width == 1)
+        .filter_map(|s| from_arg(&f, s.base, 0).map(|o| o + s.disp))
+        .filter_map(|d| u32::try_from(d).ok())
         .collect();
     slots.sort_unstable();
     slots.dedup();
@@ -472,15 +437,16 @@ fn cleared_slots(image: &Image<'_>, inner: u64) -> Result<Vec<u32>> {
 /// inc qword [w + focus + 8]
 /// ```
 ///
-/// It opens by testing a byte of the window against 1 (`focus_enabled`)
-/// and reading the handle's id, `[rdx]` and `[rdx + 4]`.
+/// It compares a byte of the window, its first argument, with 1
+/// (`focus_enabled`) and reads the handle's id, the two dwords its second
+/// argument points to.
 fn window_focus(image: &Image<'_>) -> Result<(u64, u32)> {
     let mut found = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = image.read(start, usize::try_from(end - start)?) else {
             continue;
         };
-        for at in 16..code.len().saturating_sub(7) {
+        for at in 32..code.len().saturating_sub(7) {
             // `inc qword [r + disp32]`: REX.W, `ff /0`, mod 10, no SIB.
             if !matches!(code[at], 0x48 | 0x49)
                 || code[at + 1] != 0xff
@@ -493,47 +459,35 @@ fn window_focus(image: &Image<'_>) -> Result<(u64, u32)> {
             if !(0x100..0x10000).contains(&count) {
                 continue;
             }
-            let before = &code[at - 16..at];
+            let before = &code[at - 32..at];
             let has = |d: u32| before.windows(4).any(|w| w == d.to_le_bytes());
             if !has(count - 8) || !has(count - 4) {
                 continue;
             }
-            let site = start + at as u64;
-            let Some((f, _)) = image.function(site) else {
+            let Some((f, _)) = image.function(start + at as u64) else {
                 continue;
             };
-            let Some((_, insns)) = function_code(image, f) else {
+            let Some(flow) = image.flow(f) else {
                 continue;
             };
-            let Some(k) = insns.iter().position(|i| i.ip() == site) else {
+            let (Some(window), Some(handle)) = (flow.entry_arg(0), flow.entry_arg(1)) else {
                 continue;
             };
-            let store = |i: &Instruction, d: u32| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op0_kind() == OpKind::Memory
-                    && i.memory_size() == MemorySize::UInt32
-                    && i.memory_displacement64() == u64::from(d)
+            let stores = |d: u32| {
+                flow.stores
+                    .iter()
+                    .any(|s| s.base == window && s.disp == i64::from(d) && s.width == 4)
             };
-            if k < 2 || !store(&insns[k - 2], count - 8) || !store(&insns[k - 1], count - 4) {
-                continue;
-            }
-            let head = &insns[..insns.len().min(16)];
-            let enabled = head.iter().any(|i| {
-                i.mnemonic() == Mnemonic::Cmp
-                    && i.op0_kind() == OpKind::Memory
-                    && i.memory_base() == Register::RCX
-                    && i.op1_kind() == OpKind::Immediate8
-                    && i.immediate8() == 1
-            });
-            let reads = |d: u64| {
-                head.iter().any(|i| {
-                    i.op1_kind() == OpKind::Memory
-                        && i.memory_base() == Register::RDX
-                        && i.memory_index() == Register::None
-                        && i.memory_displacement64() == d
-                })
+            let enabled = flow
+                .cmps
+                .iter()
+                .any(|c| c.imm == 1 && flow.load(c.value).is_some_and(|l| l.base == window));
+            let reads = |d: i64| {
+                flow.loads
+                    .iter()
+                    .any(|l| l.base == handle && l.disp == d && l.width == 4)
             };
-            if enabled && reads(0) && reads(4) {
+            if stores(count - 8) && stores(count - 4) && enabled && reads(0) && reads(4) {
                 found.push((f, count - 8));
             }
         }
@@ -576,10 +530,11 @@ fn state_locations(image: &Image<'_>) -> Vec<u64> {
 }
 
 /// `FocusHandle::is_focused(&self, window)`: a small function that reads
-/// the handle's id, `[rcx]` and `[rcx + 4]`, compares it with both halves
-/// of `Window.focus` and returns a `sete`.
+/// the handle's id, the two dwords its first argument points to, compares
+/// it with both halves of `Window.focus` and returns a `sete`.
 fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
     let needle = focus_at.to_le_bytes();
+    let this = image.arg_register(0).context("no argument registers")?;
     let mut found = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = image.read(start, usize::try_from(end - start)?) else {
@@ -609,8 +564,8 @@ fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
             };
             let sete = insns.iter().any(|i| i.mnemonic() == Mnemonic::Sete);
             if sete
-                && dword(Some(Register::RCX), 0)
-                && dword(Some(Register::RCX), 4)
+                && dword(Some(this), 0)
+                && dword(Some(this), 4)
                 && dword(None, u64::from(focus_at))
                 && dword(None, u64::from(focus_at) + 4)
             {
@@ -623,10 +578,9 @@ fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
 
 /// `RichTextState`'s `FocusHandle`, the method that checks it and which of
 /// its arguments is the state: the one call of `FocusHandle::is_focused`
-/// in the code that loads `rich_text/state.rs`'s panic locations, and the
-/// function that call is in. The handle's `rcx` is `add rcx, at` on the
-/// method's first argument, or `lea rcx, [r + at]` where `r` keeps an
-/// argument (build 2498: `mov r15, rdx`).
+/// in the code that loads `rich_text/state.rs`'s panic locations, whose
+/// handle is an argument of the function the call is in plus the
+/// handle's offset.
 fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64, u32)> {
     let is_focused = is_focused(image, focus_at)?;
     let mut users: Vec<u64> = image
@@ -644,54 +598,21 @@ fn state_focus(image: &Image<'_>, focus_at: u32) -> Result<(u32, u64, u32)> {
         if users.binary_search(&f).is_err() {
             continue;
         }
-        let Some((_, insns)) = function_code(image, f) else {
+        let Some(flow) = image.flow(f) else {
             continue;
         };
-        let Some(k) = insns.iter().position(|i| i.ip() == site) else {
-            continue;
-        };
-        // The last of the few instructions before the call that sets `rcx`.
-        let Some(set) = insns[k.saturating_sub(3)..k]
-            .iter()
-            .rev()
-            .find(|i| i.op0_kind() == OpKind::Register && i.op0_register() == Register::RCX)
+        let Some(Value::Entry(r, at)) = flow.calls.iter().find(|c| c.at == site).map(|c| c.arg(0))
         else {
             continue;
         };
-        if set.mnemonic() == Mnemonic::Add
-            && matches!(
-                set.op1_kind(),
-                OpKind::Immediate32to64 | OpKind::Immediate8to64
-            )
-        {
-            found.push((
-                u32::try_from(set.immediate32to64()).context("a negative offset")?,
-                f,
-                0,
-            ));
-        } else if set.mnemonic() == Mnemonic::Lea
-            && !matches!(
-                set.memory_base(),
-                Register::RIP | Register::RSP | Register::RBP | Register::None
-            )
-            && set.memory_index() == Register::None
-        {
-            const ARGS: [Register; 4] = [Register::RCX, Register::RDX, Register::R8, Register::R9];
-            let kept = insns.iter().take(24).find_map(|i| {
-                (i.mnemonic() == Mnemonic::Mov
-                    && i.op0_kind() == OpKind::Register
-                    && i.op0_register() == set.memory_base()
-                    && i.op1_kind() == OpKind::Register)
-                    .then(|| ARGS.iter().position(|&a| a == i.op1_register()))
-                    .flatten()
-            });
-            if let Some(arg) = kept {
-                found.push((
-                    u32::try_from(set.memory_displacement64()).context("a large offset")?,
-                    f,
-                    u32::try_from(arg)?,
-                ));
-            }
+        let (Some(arg), Ok(at)) = (
+            flow.abi.args().iter().position(|&a| a == r),
+            u32::try_from(at),
+        ) else {
+            continue;
+        };
+        if at > 0 {
+            found.push((at, f, u32::try_from(arg)?));
         }
     }
     found.sort_unstable();
