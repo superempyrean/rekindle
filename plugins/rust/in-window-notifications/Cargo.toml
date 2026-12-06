@@ -1,6 +1,6 @@
 [package]
 name = "in-window-notifications"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A banner inside the client's window for each DM and each message that mentions the user, outside the channel open."
 license = "GPL-3.0-or-later"
