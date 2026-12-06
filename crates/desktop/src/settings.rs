@@ -5,19 +5,23 @@
 //! page in the sidebar only when its visibility check passes, names it with
 //! `Page::title`, and draws its content with the section render, which
 //! switches on the page byte kept in the view's state. Pages 9 to 24 are
-//! behind flags, and the last of them, `Phoenix`, holds the alpha's own
-//! switches and is shown only to the client's own team.
+//! behind flags, and the last of them holds the alpha's own switches and
+//! is shown only to the client's own team. It is titled `Phoenix`, and
+//! `Phoenix Dev` from build 2.0.100805.
 //!
 //! - The section render is the one function that loads the string
 //!   `account-loading`. Its jump table switches on
 //!   `movzx eax, byte [state + page_at]`, where `state` is its second
 //!   argument.
-//! - `Page::title(out, page)` opens with a jump table on `dl`. The page
-//!   rekindle takes over when it can't add a row is the case that loads
-//!   the text `Phoenix` with the length 7 written after it.
 //! - Each visibility check is `lea r32, [page - 9]; cmp r32, 0x0f; ja`,
 //!   then a jump table over the gated pages. A page above the range is
 //!   shown, so lowering the `0x0f` to `0x0e` shows page 24 to everyone.
+//!   rekindle takes that page over when it can't add a row.
+//! - `Page::title(out, page)` opens with a jump table on `dl`. Its case for
+//!   page 24 loads a text that starts with `Phoenix` and writes the text's
+//!   length after it. Build 2.0.100805 added a `Phoenix` section to the
+//!   System page, and the sections' title function has a `Phoenix` case
+//!   too, for section 3.
 //!
 //! The sidebar ([`Sidebar`]) is built by one render, the only function
 //! that loads Log Out's id, `us-logout`. It builds every entry and moves
@@ -41,9 +45,15 @@ const SECTION_ANCHOR: &[u8] = b"account-loading";
 const LOGOUT_ID: &[u8] = b"us-logout";
 /// The client's icon rekindle's row is drawn with.
 pub const ROW_ICON: &str = "PuzzlePiece";
+/// What the title of the page taken over starts with.
 const TAKEN_TITLE: &[u8] = b"Phoenix";
 /// The first page behind a flag.
 const FIRST_GATED: i64 = 9;
+/// The pages after the first that are behind a flag, the `0x0f` of
+/// `cmp r32, 0x0f`.
+const GATED_AFTER: u8 = 0x0f;
+/// The last page behind a flag, the page taken over.
+const LAST_GATED: u8 = FIRST_GATED as u8 + GATED_AFTER;
 
 /// What the settings view's pages are drawn with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -185,8 +195,9 @@ fn section(image: &Image<'_>) -> Result<(u64, u32)> {
     Ok((start, page_at))
 }
 
-/// `Page::title` and the page whose case loads [`TAKEN_TITLE`].
-fn title(image: &Image<'_>) -> Result<(u64, u8)> {
+/// `Page::title`: the function whose case for `page` loads a text that
+/// starts with [`TAKEN_TITLE`].
+fn title(image: &Image<'_>, page: u8) -> Result<u64> {
     let arg = image
         .arg_register(1)
         .context("no second argument register")?;
@@ -195,13 +206,14 @@ fn title(image: &Image<'_>) -> Result<(u64, u8)> {
         let Some(code) = image.read(lea, 0x30) else {
             continue;
         };
-        // `mov qword [r + 8], 7`: the fallback text's length.
+        // `mov qword [r + 8], len`: the text's length, 7 for `Phoenix`
+        // and 11 for `Phoenix Dev`.
         let length = decode(code, lea).iter().take(5).any(|i| {
             i.mnemonic() == Mnemonic::Mov
                 && i.op0_kind() == OpKind::Memory
                 && i.memory_displacement64() == 8
                 && i.op1_kind() == OpKind::Immediate32to64
-                && i.immediate32to64() == TAKEN_TITLE.len() as i64
+                && i.immediate32to64() >= TAKEN_TITLE.len() as i64
         });
         if !length {
             continue;
@@ -220,8 +232,8 @@ fn title(image: &Image<'_>) -> Result<(u64, u8)> {
         let Some(table) = jump_table(&insns[k + 1..]) else {
             continue;
         };
-        if let Some(page) = (0..=u8::MAX).find(|&p| case(image, table, u64::from(p)) == Some(lea)) {
-            found.push((start, page));
+        if case(image, table, u64::from(page)) == Some(lea) {
+            found.push(start);
         }
     }
     found.sort_unstable();
@@ -232,7 +244,7 @@ fn title(image: &Image<'_>) -> Result<(u64, u8)> {
 /// Where each visibility check `lea r32, [page - 9]; cmp r32, 0x0f; ja`
 /// keeps its `0x0f`, for a check whose next instructions are its jump
 /// table.
-fn visibility(image: &Image<'_>, page: u8) -> Result<Vec<u64>> {
+fn visibility(image: &Image<'_>) -> Result<Vec<u64>> {
     let mut out = Vec::new();
     for at in image.find(&[0x0f, 0x77]) {
         // `[41] 83 /7 0f`: the cmp starts two or three bytes before.
@@ -254,7 +266,7 @@ fn visibility(image: &Image<'_>, page: u8) -> Result<Vec<u64>> {
                     && cmp.ip() == cmp_at
                     && cmp.op0_kind() == OpKind::Register
                     && cmp.op0_register() == reg
-                    && cmp.immediate8() == 0x0f
+                    && cmp.immediate8() == GATED_AFTER
                     && ja.mnemonic() == Mnemonic::Ja
                     && indexes_a_table(rest, reg)
                 {
@@ -268,9 +280,6 @@ fn visibility(image: &Image<'_>, page: u8) -> Result<Vec<u64>> {
     if out.is_empty() {
         bail!("no visibility check of the gated pages");
     }
-    if i64::from(page) != FIRST_GATED + 0x0f {
-        bail!("page {page} isn't the last gated page, so lowering the range doesn't show it");
-    }
     Ok(out)
 }
 
@@ -278,8 +287,9 @@ fn visibility(image: &Image<'_>, page: u8) -> Result<Vec<u64>> {
 /// over and its visibility checks.
 pub fn resolve(image: &Image<'_>) -> Result<Settings> {
     let (section, page_at) = section(image)?;
-    let (title, page) = title(image)?;
-    let visibility = visibility(image, page)?;
+    let visibility = visibility(image)?;
+    let page = LAST_GATED;
+    let title = title(image, page)?;
     let sidebar = sidebar(image, page_at).map_err(|e| format!("{e:#}"));
     Ok(Settings {
         section,
