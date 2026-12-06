@@ -606,11 +606,12 @@ pub enum Target {
 }
 
 impl Target {
-    /// Strings only that menu's builder loads, itself or in a function it
-    /// calls: type names for the user menu, which every user menu variant
-    /// shares, and i18n keys of its rows for the others. From build
-    /// 2.0.100805, the channel menu's Copy Channel ID row is built in a
-    /// function of its own.
+    /// Strings only that menu's builder loads, itself or within two calls:
+    /// type names for the user menu, which every user menu variant shares,
+    /// and i18n keys of its rows for the others. From build 2.0.100805, the
+    /// channel menu's Copy Channel ID row is built in a function of its
+    /// own, and from 2.0.100825 the message menu's rows are two calls
+    /// away.
     fn strings(self) -> &'static [&'static [u8]] {
         match self {
             Target::User => &[b"ThreadUserContextMenu", b"GroupDMUserContextMenu"],
@@ -637,10 +638,10 @@ impl Builder {
     /// bytes, as [`Menu::resolve`] found it.
     ///
     /// It is the one function that loads each of [`Target::strings`],
-    /// itself or in a function it calls, keeps its second argument from
+    /// itself or within two calls, keeps its second argument from
     /// its first instructions, and pushes items of `item_size` bytes.
     pub fn resolve(image: &Image<'_>, target: Target, item_size: usize) -> Result<Self> {
-        let found: Vec<(u64, Result<u64>)> = functions_reaching(image, target.strings(), 1)
+        let found: Vec<(u64, Result<u64>)> = functions_reaching(image, target.strings(), 2)
             .into_iter()
             .map(|f| {
                 let push = if keeps_arg(image, f, 1) {
