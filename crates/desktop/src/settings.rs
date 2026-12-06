@@ -9,8 +9,9 @@
 //! is shown only to the client's own team. It is titled `Phoenix`, and
 //! `Phoenix Dev` from build 2.0.100805.
 //!
-//! - The section render is the one function that loads the string
-//!   `account-loading`. Its jump table switches on
+//! - The section render is the one function that loads the sections'
+//!   loading ids, `account-loading`, `privacy-loading` and the rest. Build
+//!   2.0.100825 has no `account-loading`. Its jump table switches on
 //!   `movzx eax, byte [state + page_at]`, where `state` is its second
 //!   argument.
 //! - Each visibility check is `lea r32, [page - 9]; cmp r32, 0x0f; ja`,
@@ -23,8 +24,10 @@
 //!   System page, and the sections' title function has a `Phoenix` case
 //!   too, for section 3.
 //!
-//! The sidebar ([`Sidebar`]) is built by one render, the only function
-//! that loads Log Out's id, `us-logout`. It builds every entry and moves
+//! The sidebar ([`Sidebar`]) is built by one render, the function that
+//! loads Log Out's id, `us-logout`, and calls the selected-page map with
+//! the page byte. From build 2.0.100825 a small function that maps an entry
+//! to its id loads `us-logout` too. The render builds every entry and moves
 //! each into a `Vec` with one push. Log Out's row has a constructor of its
 //! own, which takes the id, the label, an icon, whether the row is
 //! selected and whether it is drawn in the danger colour, and boxes Log
@@ -41,7 +44,15 @@ use serde::Serialize;
 use crate::flow::Value;
 use crate::image::Image;
 
-const SECTION_ANCHOR: &[u8] = b"account-loading";
+/// Sections' loading ids. The section render loads every one the build
+/// has.
+const SECTION_IDS: &[&[u8]] = &[
+    b"account-loading",
+    b"privacy-loading",
+    b"notifications-loading",
+    b"voice-loading",
+    b"billing-loading",
+];
 const LOGOUT_ID: &[u8] = b"us-logout";
 /// The client's icon rekindle's row is drawn with.
 pub const ROW_ICON: &str = "PuzzlePiece";
@@ -112,7 +123,11 @@ fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
         .collect()
 }
 
-fn function_code(image: &Image<'_>, what: &str, va: u64) -> Result<(u64, Vec<Instruction>)> {
+pub(crate) fn function_code(
+    image: &Image<'_>,
+    what: &str,
+    va: u64,
+) -> Result<(u64, Vec<Instruction>)> {
     let (start, end) = image.function_named(what, va)?;
     let code = image
         .read(start, usize::try_from(end - start)?)
@@ -140,8 +155,22 @@ fn indexes_a_table(insns: &[Instruction], reg: Register) -> bool {
     })
 }
 
+/// The jump table a function switches through on the low byte of `arg`,
+/// its second argument: `movzx r, <arg8>` among its first instructions,
+/// then the table. `Page::title` and the message menu's action labels
+/// switch this way.
+pub(crate) fn byte_switch(insns: &[Instruction], arg: Register) -> Option<u64> {
+    let k = insns.iter().take(8).position(|i| {
+        i.mnemonic() == Mnemonic::Movzx
+            && i.op1_kind() == OpKind::Register
+            && i.op1_register().size() == 1
+            && i.op1_register().full_register() == arg
+    })?;
+    jump_table(&insns[k + 1..])
+}
+
 /// The case `index` of the jump table at `table`.
-fn case(image: &Image<'_>, table: u64, index: u64) -> Option<u64> {
+pub(crate) fn case(image: &Image<'_>, table: u64, index: u64) -> Option<u64> {
     let rel = image.dword(table + 4 * index)? as i32;
     Some(table.wrapping_add_signed(i64::from(rel)))
 }
@@ -162,14 +191,15 @@ fn second_argument(insns: &[Instruction], arg: Register) -> Option<Register> {
 
 /// The section render and its page offset.
 fn section(image: &Image<'_>) -> Result<(u64, u32)> {
+    let ids: Vec<u64> = SECTION_IDS.iter().flat_map(|id| image.find(id)).collect();
     let mut functions: Vec<u64> = image
-        .leas_into(&image.find(SECTION_ANCHOR))
+        .leas_into(&ids)
         .into_iter()
         .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
         .collect();
     functions.sort_unstable();
     functions.dedup();
-    let start = crate::image::one_of("the section render (`account-loading`)", &functions)?;
+    let start = crate::image::one_of("the section render (`*-loading`)", &functions)?;
     let (_, insns) = function_code(image, "the section render", start)?;
     let arg = image
         .arg_register(1)
@@ -221,15 +251,7 @@ fn title(image: &Image<'_>, page: u8) -> Result<u64> {
         let Ok((start, insns)) = function_code(image, "Page::title", lea) else {
             continue;
         };
-        let Some(k) = insns.iter().take(8).position(|i| {
-            i.mnemonic() == Mnemonic::Movzx
-                && i.op1_kind() == OpKind::Register
-                && i.op1_register().size() == 1
-                && i.op1_register().full_register() == arg
-        }) else {
-            continue;
-        };
-        let Some(table) = jump_table(&insns[k + 1..]) else {
+        let Some(table) = byte_switch(&insns, arg) else {
             continue;
         };
         if case(image, table, u64::from(page)) == Some(lea) {
@@ -312,7 +334,18 @@ fn sidebar(image: &Image<'_>, page_at: u32) -> Result<Sidebar> {
         .collect();
     renders.sort_unstable();
     renders.dedup();
-    let render = crate::image::one_of("the sidebar render (`us-logout`)", &renders)?;
+    let tried: Vec<(u64, Result<u64>)> = renders
+        .into_iter()
+        .map(|f| (f, selected(image, f, page_at)))
+        .collect();
+    let found: Vec<(u64, u64)> = tried
+        .iter()
+        .filter_map(|(f, s)| Some((*f, *s.as_ref().ok()?)))
+        .collect();
+    if let ([], [(f, Err(e)), ..]) = (&found[..], &tried[..]) {
+        bail!("the sidebar render (`us-logout`): {f:#x} reads no selected page: {e:#}");
+    }
+    let (render, selected) = crate::image::one_of("the sidebar render (`us-logout`)", &found)?;
     let flow = image
         .flow(render)
         .context("the sidebar render isn't in the function table")?;
@@ -345,7 +378,7 @@ fn sidebar(image: &Image<'_>, page_at: u32) -> Result<Sidebar> {
         .with_context(|| format!("no {ROW_ICON} icon"))?;
     Ok(Sidebar {
         render,
-        selected: selected(image, render, page_at)?,
+        selected,
         push,
         entry_size,
         row,
