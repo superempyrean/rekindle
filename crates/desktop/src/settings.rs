@@ -10,10 +10,10 @@
 //! `Phoenix Dev` from build 2.0.100805.
 //!
 //! - The section render is the one function that loads the sections'
-//!   loading ids, `account-loading`, `privacy-loading` and the rest. Build
-//!   2.0.100825 has no `account-loading`. Its jump table switches on
-//!   `movzx eax, byte [state + page_at]`, where `state` is its second
-//!   argument.
+//!   loading ids, `account-loading`, `privacy-loading` and the rest, and
+//!   switches on its page byte through a jump table: `movzx eax, byte
+//!   [state + page_at]`, where `state` is its second argument. Build
+//!   2.0.100825 has no `account-loading`.
 //! - Each visibility check is `lea r32, [page - 9]; cmp r32, 0x0f; ja`,
 //!   then a jump table over the gated pages. A page above the range is
 //!   shown, so lowering the `0x0f` to `0x0e` shows page 24 to everyone.
@@ -28,7 +28,8 @@
 //! loads Log Out's id, `us-logout`, and calls the selected-page map with
 //! the page byte. From build 2.0.100825 a small function that maps an entry
 //! to its id loads `us-logout` too. The render builds every entry and moves
-//! each into a `Vec` with one push. Log Out's row has a constructor of its
+//! each into a `Vec` with one push, the call after the row that takes the
+//! entry and moves an entry's size. Log Out's row has a constructor of its
 //! own, which takes the id, the label, an icon, whether the row is
 //! selected and whether it is drawn in the danger colour, and boxes Log
 //! Out's click. A page's row is drawn selected when its page is the one a
@@ -38,10 +39,12 @@
 //! page stays the same.
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpKind, Register,
+};
 use serde::Serialize;
 
-use crate::flow::Value;
+use crate::flow::{Call, Flow, Value, ends};
 use crate::image::Image;
 
 /// Sections' loading ids. The section render loads every one the build
@@ -199,13 +202,27 @@ fn section(image: &Image<'_>) -> Result<(u64, u32)> {
         .collect();
     functions.sort_unstable();
     functions.dedup();
-    let start = crate::image::one_of("the section render (`*-loading`)", &functions)?;
-    let (_, insns) = function_code(image, "the section render", start)?;
     let arg = image
         .arg_register(1)
         .context("no second argument register")?;
-    let state =
-        second_argument(&insns, arg).context("the section render keeps no copy of `state`")?;
+    let renders: Vec<(u64, u32)> = functions
+        .into_iter()
+        .filter_map(|f| {
+            let (_, insns) = function_code(image, "a section id's loader", f).ok()?;
+            Some((f, page_byte(&insns, arg)?))
+        })
+        .collect();
+    crate::image::one_of(
+        "the section render (`*-loading`) and its page byte",
+        &renders,
+    )
+}
+
+/// The byte a section render switches on: `movzx r, byte [state + at]`,
+/// where `state` is the copy of its second argument `arg`, followed by a
+/// jump table. `None` unless one offset is read that way.
+fn page_byte(insns: &[Instruction], arg: Register) -> Option<u32> {
+    let state = second_argument(insns, arg)?;
     let mut offsets: Vec<u32> = insns
         .iter()
         .enumerate()
@@ -221,8 +238,10 @@ fn section(image: &Image<'_>) -> Result<(u64, u32)> {
         .collect();
     offsets.sort_unstable();
     offsets.dedup();
-    let page_at = crate::image::one_of("the section's page byte", &offsets)?;
-    Ok((start, page_at))
+    match offsets[..] {
+        [one] => Some(one),
+        _ => None,
+    }
 }
 
 /// `Page::title`: the function whose case for `page` loads a text that
@@ -357,14 +376,8 @@ fn sidebar(image: &Image<'_>, page_at: u32) -> Result<Sidebar> {
     let row = logout.target.context("Log Out's row is an indirect call")?;
     let logout_icon = stack_word(image, render, logout.at, 0x20)
         .context("Log Out's row takes no constant icon")?;
-    // The entry moves into the list with the next call it is passed to.
-    let entry = logout.arg(0);
-    let push = flow
-        .calls
-        .iter()
-        .find(|c| c.at > logout.at && c.arg(1) == entry)
-        .and_then(|c| c.target)
-        .context("Log Out's row is never pushed")?;
+    let pushes = pushes(&flow, logout, |t| entry_size(image, t).is_ok());
+    let push = crate::image::one_of("the push of Log Out's row", &pushes)?;
     let entry_size = entry_size(image, push)?;
     let (click_at, click_vtable) = click(image, row, entry_size)?;
     let names = crate::menu::icon_names(image)?;
@@ -388,6 +401,24 @@ fn sidebar(image: &Image<'_>, page_at: u32) -> Result<Sidebar> {
         icon,
         page_changed: page_changed(image, page_at)?,
     })
+}
+
+/// The functions called after `row` with the entry it builds, its first
+/// argument, as their second, that `is_push` takes for a push of an entry:
+/// the push that moves the entry into the list. Other calls may take the
+/// entry before it is pushed.
+fn pushes(flow: &Flow, row: &Call, is_push: impl Fn(u64) -> bool) -> Vec<u64> {
+    let entry = row.arg(0);
+    let mut found: Vec<u64> = flow
+        .calls
+        .iter()
+        .filter(|c| c.at > row.at && c.arg(1) == entry)
+        .filter_map(|c| c.target)
+        .filter(|&t| is_push(t))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// The constant a call at `call` passes in a 16-bit stack argument, `mov
@@ -456,32 +487,13 @@ fn click(image: &Image<'_>, row: u64, entry_size: usize) -> Result<(u32, u64)> {
 }
 
 /// The selected-page map: the function the sidebar render calls with the
-/// page byte, `mov cl, byte [state + page_at]` and then a call.
+/// page byte as its first argument.
 fn selected(image: &Image<'_>, render: u64, page_at: u32) -> Result<u64> {
     let (_, insns) = function_code(image, "the sidebar render", render)?;
-    let mut found: Vec<u64> = insns
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| {
-            matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx)
-                && i.op_count() == 2
-                && i.op0_kind() == OpKind::Register
-                && i.op0_register().full_register() == Register::RCX
-                && i.op1_kind() == OpKind::Memory
-                && i.memory_size() == iced_x86::MemorySize::UInt8
-                && i.memory_displacement64() == u64::from(page_at)
-        })
-        .filter_map(|(k, _)| {
-            insns[k + 1..]
-                .iter()
-                .take(3)
-                .find(|i| i.mnemonic() == Mnemonic::Call)
-                .filter(|c| c.op0_kind() == OpKind::NearBranch64)
-                .map(Instruction::near_branch64)
-        })
-        .collect();
-    found.sort_unstable();
-    found.dedup();
+    let arg = image
+        .arg_register(0)
+        .context("no first argument register")?;
+    let found = page_byte_calls(&insns, arg, page_at);
     let map = crate::image::one_of("the sidebar's selected-page map", &found)?;
     // A mapping is a few instructions.
     let code = image
@@ -494,6 +506,37 @@ fn selected(image: &Image<'_>, render: u64, page_at: u32) -> Result<u64> {
         bail!("the selected-page map at {map:#x} is longer than a mapping");
     }
     Ok(map)
+}
+
+/// The functions `insns` call with the page byte as their first argument
+/// `arg`: a byte loaded from `+page_at` into `arg`, then the next call
+/// before `arg` is written again or the code jumps.
+fn page_byte_calls(insns: &[Instruction], arg: Register, page_at: u32) -> Vec<u64> {
+    let mut info = InstructionInfoFactory::new();
+    let mut found: Vec<u64> = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            matches!(i.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx)
+                && i.op_count() == 2
+                && i.op0_kind() == OpKind::Register
+                && i.op0_register().full_register() == arg
+                && i.op1_kind() == OpKind::Memory
+                && i.memory_size() == iced_x86::MemorySize::UInt8
+                && i.memory_displacement64() == u64::from(page_at)
+        })
+        .filter_map(|(k, _)| {
+            insns[k + 1..]
+                .iter()
+                .find(|i| i.mnemonic() == Mnemonic::Call || ends(&mut info, i, arg))
+                .filter(|c| c.mnemonic() == Mnemonic::Call)
+                .filter(|c| c.op0_kind() == OpKind::NearBranch64)
+                .map(Instruction::near_branch64)
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// The page-changed handler: the function called with the view's state by
@@ -568,6 +611,72 @@ fn page_changed(image: &Image<'_>, page_at: u32) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::{Abi, read};
+
+    /// The section render's switch is found from its second argument's
+    /// copy; a loader of the same ids that doesn't switch has no page byte.
+    #[test]
+    fn the_section_render_switches_on_its_page_byte() {
+        let render = [
+            0x49, 0x89, 0xd7, // mov r15, rdx
+            0x41, 0x0f, 0xb6, 0x87, 0x3d, 0x06, 0, 0, // movzx eax, byte [r15 + 0x63d]
+            0x48, 0x8d, 0x0d, 0, 1, 0, 0, // lea rcx, [rip + table]
+            0x48, 0x63, 0x04, 0x81, // movsxd rax, [rcx + rax*4]
+        ];
+        assert_eq!(
+            page_byte(&decode(&render, 0x1000), Register::RDX),
+            Some(0x63d)
+        );
+        // The same byte read without a table.
+        assert_eq!(
+            page_byte(&decode(&render[..11], 0x1000), Register::RDX),
+            None
+        );
+    }
+
+    /// The selected-page map takes the page byte in its first argument,
+    /// whichever register the platform passes it in.
+    #[test]
+    fn the_selected_page_map_takes_the_page_byte() {
+        // movzx ecx, byte [rax + 0x63d]; mov r8d, 7 (four times); call +0
+        let mut win = vec![0x0f, 0xb6, 0x88, 0x3d, 0x06, 0, 0];
+        for _ in 0..4 {
+            win.extend([0x41, 0xb8, 7, 0, 0, 0]);
+        }
+        win.extend([0xe8, 0, 0, 0, 0]);
+        let at = 0x1000 + win.len() as u64;
+        assert_eq!(
+            page_byte_calls(&decode(&win, 0x1000), Register::RCX, 0x63d),
+            [at]
+        );
+        // The same with `mov ecx, 1` before the call passes something else.
+        let mut other = win.clone();
+        other.splice(7..13, [0xb9, 1, 0, 0, 0, 0x90]);
+        assert!(page_byte_calls(&decode(&other, 0x1000), Register::RCX, 0x63d).is_empty());
+        // movzx edi, byte [rax + 0x63d]; call +0
+        let sysv = [0x0f, 0xb6, 0xb8, 0x3d, 0x06, 0, 0, 0xe8, 0, 0, 0, 0];
+        assert_eq!(
+            page_byte_calls(&decode(&sysv, 0x1000), Register::RDI, 0x63d),
+            [0x100c]
+        );
+    }
+
+    /// The push is the call that takes the row's entry and moves an entry,
+    /// not the first call that takes the entry.
+    #[test]
+    fn the_push_is_told_by_what_it_does() {
+        // lea rcx, [rsp + 0x40]; call row (+0x100); lea rdx, [rsp + 0x40];
+        // call option (+0x200); lea rdx, [rsp + 0x40]; call push (+0x300)
+        let code = [
+            0x48, 0x8d, 0x4c, 0x24, 0x40, 0xe8, 0, 1, 0, 0, 0x48, 0x8d, 0x54, 0x24, 0x40, 0xe8, 0,
+            2, 0, 0, 0x48, 0x8d, 0x54, 0x24, 0x40, 0xe8, 0, 3, 0, 0,
+        ];
+        let f = read(Abi::Win64, &code, 0x1000);
+        let row = &f.calls[0];
+        let push = 0x1000 + 30 + 0x300;
+        assert_eq!(pushes(&f, row, |t| t == push), [push]);
+        assert_eq!(pushes(&f, row, |_| true), [0x1000 + 20 + 0x200, push]);
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         let s: String = s.split_whitespace().collect();
