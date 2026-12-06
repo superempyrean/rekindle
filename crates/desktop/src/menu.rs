@@ -8,16 +8,28 @@
 //!
 //! Everything is recovered by shape, read with [`Image::flow`] so that the
 //! platform's registers and calls through the GOT read the same:
-//! - `build_fn`, the one function forming the addresses of
-//!   `MessageContextMenu`, `Copy Message ID` and `Delete Message`;
-//! - a row's builder calls from the item they pass along: the constructor
-//!   writes the item, `with_id` writes a second one from it, `with_icon`
-//!   (an icon constant in its third argument) writes the first again, and
+//! - `build_fn`, the one function that forms `MessageContextMenu` and
+//!   reaches `Copy Message ID` and `Delete Message` itself or within two
+//!   calls;
+//! - a row's builder calls from the item they pass along, read along the
+//!   row's path from where its label is chosen: the constructor writes the
+//!   item, `with_id` writes a second one from it, `with_icon` (an icon
+//!   constant in its third argument) writes the first again, options such
+//!   as `with_color` (a constant in the third argument) write it on, and
 //!   `Vec::push` takes it;
+//! - `with_color` as the option Delete Message's row passes and Copy
+//!   Message ID's doesn't;
 //! - `item_size` from `Vec::push`'s `imul reg, reg, imm32` stride;
 //! - `props` from the `rep movsb` in `MenuItem`'s core constructor, reached
 //!   through the constructor's thin wrappers;
 //! - `label` from `MenuItemProps::new`'s 16-byte store of the label.
+//!
+//! Up to build 2.0.100809 the builder forms both labels and pushes each
+//! row. From 2.0.100825 a function the builder calls with the action builds
+//! the row: it calls a function that switches on the action to form the
+//! label, and copies the finished item out instead of pushing it. The
+//! row's path then starts at that call, and `Vec::push` is the builder's
+//! most-called push of items the size the row copies out.
 
 use std::collections::BTreeSet;
 
@@ -25,8 +37,8 @@ use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
 
-use crate::flow::{Call, Flow, Value};
-use crate::image::Image;
+use crate::flow::{Call, Flow, Path, Value};
+use crate::image::{Image, one_of};
 
 const MENU_STRING: &[u8] = b"MessageContextMenu";
 const COPY_ID: &[u8] = b"Copy Message ID";
@@ -81,12 +93,13 @@ impl Menu {
         let flow = image
             .flow(build_fn)
             .context("MessageContextMenu has no extent")?;
-        let copy = Row::find(image, &flow, COPY_ID).context("the Copy Message ID row")?;
-        let delete = Row::find(image, &flow, DELETE).context("the Delete Message row")?;
-        let vec_push = copy.push;
-        if delete.push != vec_push {
-            bail!("the rows push with {vec_push:#x} and {:#x}", delete.push);
-        }
+        let copy = Row::find(image, build_fn, &flow, COPY_ID).context("the Copy Message ID row")?;
+        let delete = Row::find(image, build_fn, &flow, DELETE).context("the Delete Message row")?;
+        let vec_push = match (copy.end, delete.end) {
+            (End::Push(a), End::Push(b)) if a == b => a,
+            (End::Returned(a), End::Returned(b)) if a == b => most_called_push(image, build_fn, a)?,
+            (a, b) => bail!("the rows end differently: {a:x?} and {b:x?}"),
+        };
         let core = image.through_wrappers(
             last_call(image, copy.ctor).context("MenuItem's constructor has no inner call")?,
         );
@@ -113,9 +126,7 @@ impl Menu {
         let action_tag = action_tag(image, core)?;
         let (on_click_tag, on_click) = handler(image, core)?;
         let (message_id, channel_id) = ids(image, build_fn)?;
-        let (with_color, danger) = delete
-            .with_color
-            .context("Delete Message passes no colour")?;
+        let (with_color, danger) = colour(&copy, &delete)?;
         Ok(Self {
             build_fn,
             vec_push,
@@ -146,27 +157,49 @@ struct Row {
     with_id: u64,
     with_icon: u64,
     icon: u64,
-    /// `with_color` and the colour, for a row that sets one.
-    with_color: Option<(u64, u64)>,
-    push: u64,
+    /// The calls after `with_icon` that write the item on with a constant,
+    /// and the constant.
+    options: Vec<(u64, u64)>,
+    end: End,
+}
+
+/// What a row does with its finished item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// Pushes it with this `Vec::push`.
+    Push(u64),
+    /// Copies this many bytes of it out to its first argument.
+    Returned(usize),
 }
 
 impl Row {
-    /// The row whose label is `label`, in `flow`. The calls are told apart
-    /// by the item each takes and writes, not by their order or the
+    /// The row whose label is `label`, from where `build_fn` forms the label
+    /// or, when it doesn't, from its call to the function that chooses it
+    /// ([`label_call`]). The calls are read along the row's path and told
+    /// apart by the item each takes and writes, not by their order or the
     /// registers they arrive in.
-    fn find(image: &Image<'_>, flow: &Flow, label: &[u8]) -> Result<Self> {
+    fn find(image: &Image<'_>, build_fn: u64, flow: &Flow, label: &[u8]) -> Result<Self> {
         let places = image.find(label);
-        let site = flow
+        let from = match flow
             .addrs
             .iter()
             .find(|(_, a)| places.binary_search(a).is_ok())
-            .map(|&(at, _)| at)
-            .context("the label isn't formed")?;
-        let calls: Vec<&Call> = flow
-            .calls
+        {
+            Some(&(at, _)) => at,
+            None => label_call(image, build_fn, &places)?,
+        };
+        let path = image
+            .flow_along(from)
+            .with_context(|| format!("the row's path from {from:#x} doesn't read"))?;
+        Self::along(&path, from)
+    }
+
+    /// The row in `path`, which starts where the row's label is formed or
+    /// chosen, at `from`.
+    fn along(path: &Path, from: u64) -> Result<Self> {
+        let calls: Vec<&Call> = path.flow.calls[path.calls..]
             .iter()
-            .filter(|c| c.at > site && c.target.is_some())
+            .filter(|c| c.at != from && c.target.is_some())
             .take(12)
             .collect();
         let stack = |v: Value| matches!(v, Value::Stack(_));
@@ -189,40 +222,120 @@ impl Row {
             .find(|&k| calls[k].arg(0) == calls[id_at].arg(1))
             .context("no constructor writing the item with_id takes")?;
         let mut item = icon.arg(0);
-        let mut with_color = None;
+        let mut options = Vec::new();
         let mut push = None;
         for c in &calls[at + 1..] {
             if c.arg(1) != item {
                 continue;
             }
-            match c.arg(2).imm() {
-                Some(colour) if with_color.is_none() => {
-                    with_color = c.target.map(|t| (t, colour));
+            match (c.target, c.arg(2).imm()) {
+                (Some(t), Some(value)) if stack(c.arg(0)) && c.arg(0) != item => {
+                    options.push((t, value));
                     item = c.arg(0);
                 }
-                _ => {
-                    push = c.target;
+                (t, _) => {
+                    push = t;
                     break;
                 }
             }
         }
+        let end = if let Some(push) = push {
+            End::Push(push)
+        } else {
+            let out = path.flow.entry_arg(0);
+            let sizes: Vec<u64> = path.flow.copies[path.copies..]
+                .iter()
+                .filter(|c| c.src == item && Some(c.dst) == out)
+                .filter_map(|c| c.len.imm())
+                .collect();
+            let size = one_of("the finished item's push or copy out", &sizes)?;
+            End::Returned(usize::try_from(size)?)
+        };
         let target = |c: &Call| c.target.unwrap_or_default();
         Ok(Self {
             ctor: target(calls[ctor_at]),
             with_id: target(calls[id_at]),
             with_icon: target(icon),
             icon: icon.arg(2).imm().unwrap_or_default(),
-            with_color,
-            push: push.context("no push of the finished item")?,
+            options,
+            end,
         })
     }
 }
 
-/// The function that builds `MessageContextMenu`'s rows.
+/// `with_color` and the colour: the option Delete Message's row passes and
+/// Copy Message ID's doesn't. From build 2.0.100825 every row passes an
+/// option of its own after `with_icon` too.
+fn colour(copy: &Row, delete: &Row) -> Result<(u64, u64)> {
+    let colours: Vec<(u64, u64)> = delete
+        .options
+        .iter()
+        .filter(|(t, _)| !copy.options.iter().any(|(c, _)| c == t))
+        .copied()
+        .collect();
+    one_of("Delete Message's colour", &colours)
+}
+
+/// Where a row's label is chosen when the builder doesn't form it: the one
+/// call `label(_, case)`, in `build_fn` or a function it calls, to the
+/// function within two calls of `build_fn` that switches on its second
+/// argument's byte and forms the label (one of `places`) in `case`.
+fn label_call(image: &Image<'_>, build_fn: u64, places: &[u64]) -> Result<u64> {
+    let arg = image
+        .arg_register(1)
+        .context("no second argument register")?;
+    let near = reached(image, build_fn, 2);
+    let mut labels = Vec::new();
+    for (lea, _) in image.leas_into(places) {
+        let Ok((start, insns)) = crate::settings::function_code(image, "a label", lea) else {
+            continue;
+        };
+        if !near.contains(&start) {
+            continue;
+        }
+        let Some(table) = crate::settings::byte_switch(&insns, arg) else {
+            continue;
+        };
+        for case in 0..=u64::from(u8::MAX) {
+            if crate::settings::case(image, table, case) == Some(lea) {
+                labels.push((start, case));
+            }
+        }
+    }
+    labels.sort_unstable();
+    labels.dedup();
+    let (label_fn, case) = one_of("the function that chooses the row's label", &labels)?;
+    let mut sites = Vec::new();
+    for f in std::iter::once(build_fn).chain(reached(image, build_fn, 1)) {
+        let Some(flow) = image.flow(f) else { continue };
+        sites.extend(
+            flow.calls
+                .iter()
+                .filter(|c| {
+                    c.target.map(|t| image.through_thunks(t)) == Some(label_fn)
+                        && c.arg(1) == Value::Imm(case)
+                })
+                .map(|c| c.at),
+        );
+    }
+    sites.sort_unstable();
+    sites.dedup();
+    one_of("the call that chooses the row's label", &sites)
+}
+
+/// The function that builds `MessageContextMenu`'s rows: it forms
+/// `MessageContextMenu` and reaches both labels itself or within two calls.
 fn build_fn(image: &Image<'_>) -> Result<u64> {
-    match functions_forming(image, &[MENU_STRING, COPY_ID, DELETE])[..] {
+    let menus = loaders(image, &[MENU_STRING]).pop().unwrap_or_default();
+    let found: Vec<u64> = functions_reaching(image, &[MENU_STRING, COPY_ID, DELETE], 2)
+        .into_iter()
+        .filter(|f| menus.contains(f))
+        .collect();
+    match found[..] {
         [one] => Ok(one),
-        [] => bail!("no function forms MessageContextMenu, Copy Message ID and Delete Message"),
+        [] => bail!(
+            "no function forms MessageContextMenu and reaches Copy Message ID and Delete Message"
+        ),
         ref many => bail!(
             "{} candidate MessageContextMenu functions: {many:x?}",
             many.len()
@@ -248,33 +361,39 @@ fn loaders(image: &Image<'_>, strings: &[&[u8]]) -> Vec<BTreeSet<u64>> {
     sets
 }
 
-/// The functions that form the address of every one of `strings`.
-fn functions_forming(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
-    let mut sets = loaders(image, strings);
-    let mut found = sets.pop().unwrap_or_default();
-    for s in &sets {
-        found.retain(|f| s.contains(f));
+/// The functions the function at `f` calls, through thunks, up to `depth`
+/// calls deep.
+fn reached(image: &Image<'_>, f: u64, depth: usize) -> BTreeSet<u64> {
+    let mut found = BTreeSet::new();
+    let mut level = vec![f];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for g in level {
+            let Some(flow) = image.flow(g) else { continue };
+            for t in flow.calls.iter().filter_map(|c| c.target) {
+                let t = image.through_thunks(t);
+                if found.insert(t) {
+                    next.push(t);
+                }
+            }
+        }
+        level = next;
     }
-    found.into_iter().collect()
+    found
 }
 
 /// The functions that form the address of each of `strings`, themselves
-/// or in a function they call, and form at least one themselves. A menu
-/// that calls another menu's builder reaches that menu's strings too, as
-/// the Favorites channel menu does the channel menu's, and isn't counted.
-fn functions_reaching(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
+/// or in a function they reach within `depth` calls, and form at least one
+/// themselves. A menu that calls another menu's builder reaches that
+/// menu's strings too, as the Favorites channel menu does the channel
+/// menu's, and isn't counted.
+fn functions_reaching(image: &Image<'_>, strings: &[&[u8]], depth: usize) -> Vec<u64> {
     let sets = loaders(image, strings);
     let candidates: BTreeSet<u64> = sets.iter().flatten().copied().collect();
     let reaching: Vec<(u64, BTreeSet<u64>)> = candidates
         .into_iter()
         .filter_map(|f| {
-            let called: BTreeSet<u64> = image.flow(f).map_or_else(BTreeSet::new, |flow| {
-                flow.calls
-                    .iter()
-                    .filter_map(|c| c.target)
-                    .map(|t| image.through_thunks(t))
-                    .collect()
-            });
+            let called = reached(image, f, depth);
             sets.iter()
                 .all(|set| set.contains(&f) || !set.is_disjoint(&called))
                 .then_some((f, called))
@@ -521,7 +640,7 @@ impl Builder {
     /// itself or in a function it calls, keeps its second argument from
     /// its first instructions, and pushes items of `item_size` bytes.
     pub fn resolve(image: &Image<'_>, target: Target, item_size: usize) -> Result<Self> {
-        let found: Vec<(u64, Result<u64>)> = functions_reaching(image, target.strings())
+        let found: Vec<(u64, Result<u64>)> = functions_reaching(image, target.strings(), 1)
             .into_iter()
             .map(|f| {
                 let push = if keeps_arg(image, f, 1) {
@@ -753,6 +872,110 @@ fn most_called_push(image: &Image<'_>, start: u64, item_size: usize) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex(lines: &[&str]) -> Vec<u8> {
+        let s: String = lines.concat();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// Delete Message's and Copy Message ID's rows on build 2.0.100825, in
+    /// the function that builds a row for an action, with its calls aimed
+    /// at stubs. Each row starts at the call that chooses its label. Delete
+    /// Message's jumps to a tail it shares with other rows, then back to the
+    /// copy out Copy Message ID's falls into.
+    #[test]
+    fn rows_are_read_along_their_paths() {
+        let code = hex(&[
+            "4889cb",           // mov rbx, rcx
+            "488dac2480000000", // lea rbp, [rsp + 0x80]
+            "b218",             // mov dl, 0x18
+            "e8f0000000",       // call label
+            "488db590080000",   // lea rsi, [rbp + 0x890]
+            "4889f1",           // mov rcx, rsi
+            "4c89f2",           // mov rdx, r14
+            "4d89f8",           // mov r8, r15
+            "4989f9",           // mov r9, rdi
+            "e8d9000000",       // call ctor
+            "4c8d05dcd9910d",   // lea r8, [rip + text]
+            "488dbd40060000",   // lea rdi, [rbp + 0x640]
+            "6a06",             // push 6
+            "4159",             // pop r9
+            "4889f9",           // mov rcx, rdi
+            "4889f2",           // mov rdx, rsi
+            "e8bd000000",       // call with_id
+            "488db520020000",   // lea rsi, [rbp + 0x220]
+            "4889f1",           // mov rcx, rsi
+            "4889fa",           // mov rdx, rdi
+            "6641b88102",       // mov r8w, 0x281
+            "e973000000",       // jmp delete_tail
+            "b21c",             // mov dl, 0x1c
+            "e89d000000",       // call label
+            "488db590080000",   // lea rsi, [rbp + 0x890]
+            "4889f1",           // mov rcx, rsi
+            "4c89f2",           // mov rdx, r14
+            "4d89f8",           // mov r8, r15
+            "4989f9",           // mov r9, rdi
+            "e886000000",       // call ctor
+            "4c8d059715920d",   // lea r8, [rip + text]
+            "488dbd40060000",   // lea rdi, [rbp + 0x640]
+            "6a07",             // push 7
+            "4159",             // pop r9
+            "4889f9",           // mov rcx, rdi
+            "4889f2",           // mov rdx, rsi
+            "e86a000000",       // call with_id
+            "4889f1",           // mov rcx, rsi
+            "4889fa",           // mov rdx, rdi
+            "6641b85b01",       // mov r8w, 0x15b
+            "e85b000000",       // call with_icon
+            "488d8d30040000",   // lea rcx, [rbp + 0x430]
+            "4889f2",           // mov rdx, rsi
+            "41b001",           // mov r8b, 1
+            "e84a000000",       // call option
+            "488db530040000",   // lea rsi, [rbp + 0x430]
+            "b910020000",       // mov ecx, 0x210
+            "4889df",           // mov rdi, rbx
+            "f3a4",             // rep movsb
+            "4889d8",           // mov rax, rbx
+            "c3",               // ret
+            "e82f000000",       // call with_icon
+            "488dbd90080000",   // lea rdi, [rbp + 0x890]
+            "4889f9",           // mov rcx, rdi
+            "4889f2",           // mov rdx, rsi
+            "41b001",           // mov r8b, 1
+            "e81b000000",       // call option
+            "488d8d30040000",   // lea rcx, [rbp + 0x430]
+            "4889fa",           // mov rdx, rdi
+            "41b002",           // mov r8b, 2
+            "e80a000000",       // call with_color
+            "e9baffffff",       // jmp copy_tail
+            "c3",               // ret: label
+            "c3",               // ret: ctor
+            "c3",               // ret: with_id
+            "c3",               // ret: with_icon
+            "c3",               // ret: option
+            "c3",               // ret: with_color
+        ]);
+        let row = |from| {
+            let path =
+                crate::flow::read_along(crate::Abi::Win64, &code, 0x1000, from, &|_| None).unwrap();
+            Row::along(&path, from).unwrap()
+        };
+        let (delete, copy) = (row(0x100d), row(0x1060));
+        assert_eq!(
+            (delete.ctor, delete.with_id, delete.with_icon, delete.icon),
+            (0x1103, 0x1104, 0x1105, 0x281)
+        );
+        assert_eq!(delete.options, [(0x1106, 1), (0x1107, 2)]);
+        assert_eq!((copy.icon, &copy.options[..]), (0x15b, &[(0x1106, 1)][..]));
+        assert_eq!(delete.end, End::Returned(0x210));
+        assert_eq!(copy.end, End::Returned(0x210));
+        // Every row passes the option at 0x1106. Only Delete Message's
+        // passes a colour.
+        assert_eq!(colour(&copy, &delete).unwrap(), (0x1107, 2));
+    }
 
     /// Against the client on disk, when it is there.
     #[test]
