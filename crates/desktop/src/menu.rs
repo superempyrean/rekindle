@@ -19,6 +19,8 @@
 //!   through the constructor's thin wrappers;
 //! - `label` from `MenuItemProps::new`'s 16-byte store of the label.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, bail};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use serde::Serialize;
@@ -228,8 +230,8 @@ fn build_fn(image: &Image<'_>) -> Result<u64> {
     }
 }
 
-/// The functions that form the address of every one of `strings`.
-fn functions_forming(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
+/// For each of `strings`, the functions that form its address.
+fn loaders(image: &Image<'_>, strings: &[&[u8]]) -> Vec<BTreeSet<u64>> {
     let mut string_of = std::collections::BTreeMap::new();
     for (i, s) in strings.iter().enumerate() {
         for at in image.find(s) {
@@ -237,17 +239,52 @@ fn functions_forming(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
         }
     }
     let targets: Vec<u64> = string_of.keys().copied().collect();
-    let mut sets = vec![std::collections::BTreeSet::new(); strings.len()];
+    let mut sets = vec![BTreeSet::new(); strings.len()];
     for (lea, to) in image.leas_into(&targets) {
         if let Some((start, _)) = image.function(lea) {
             sets[string_of[&to]].insert(start);
         }
     }
+    sets
+}
+
+/// The functions that form the address of every one of `strings`.
+fn functions_forming(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
+    let mut sets = loaders(image, strings);
     let mut found = sets.pop().unwrap_or_default();
     for s in &sets {
         found.retain(|f| s.contains(f));
     }
     found.into_iter().collect()
+}
+
+/// The functions that form the address of each of `strings`, themselves
+/// or in a function they call, and form at least one themselves. A menu
+/// that calls another menu's builder reaches that menu's strings too, as
+/// the Favorites channel menu does the channel menu's, and isn't counted.
+fn functions_reaching(image: &Image<'_>, strings: &[&[u8]]) -> Vec<u64> {
+    let sets = loaders(image, strings);
+    let candidates: BTreeSet<u64> = sets.iter().flatten().copied().collect();
+    let reaching: Vec<(u64, BTreeSet<u64>)> = candidates
+        .into_iter()
+        .filter_map(|f| {
+            let called: BTreeSet<u64> = image.flow(f).map_or_else(BTreeSet::new, |flow| {
+                flow.calls
+                    .iter()
+                    .filter_map(|c| c.target)
+                    .map(|t| image.through_thunks(t))
+                    .collect()
+            });
+            sets.iter()
+                .all(|set| set.contains(&f) || !set.is_disjoint(&called))
+                .then_some((f, called))
+        })
+        .collect();
+    reaching
+        .iter()
+        .filter(|(f, called)| !reaching.iter().any(|(g, _)| g != f && called.contains(g)))
+        .map(|&(f, _)| f)
+        .collect()
 }
 
 /// The last call the function at `start` makes before it returns. Code
@@ -450,9 +487,11 @@ pub enum Target {
 }
 
 impl Target {
-    /// Strings only that menu's builder loads, all of them: type names for
-    /// the user menu, which every user menu variant shares, and i18n keys of
-    /// its rows for the others.
+    /// Strings only that menu's builder loads, itself or in a function it
+    /// calls: type names for the user menu, which every user menu variant
+    /// shares, and i18n keys of its rows for the others. From build
+    /// 2.0.100805, the channel menu's Copy Channel ID row is built in a
+    /// function of its own.
     fn strings(self) -> &'static [&'static [u8]] {
         match self {
             Target::User => &[b"ThreadUserContextMenu", b"GroupDMUserContextMenu"],
@@ -479,10 +518,10 @@ impl Builder {
     /// bytes, as [`Menu::resolve`] found it.
     ///
     /// It is the one function that loads each of [`Target::strings`],
-    /// keeps its second argument from its first instructions, and pushes
-    /// items of `item_size` bytes.
+    /// itself or in a function it calls, keeps its second argument from
+    /// its first instructions, and pushes items of `item_size` bytes.
     pub fn resolve(image: &Image<'_>, target: Target, item_size: usize) -> Result<Self> {
-        let found: Vec<(u64, Result<u64>)> = functions_forming(image, target.strings())
+        let found: Vec<(u64, Result<u64>)> = functions_reaching(image, target.strings())
             .into_iter()
             .map(|f| {
                 let push = if keeps_arg(image, f, 1) {
