@@ -753,14 +753,13 @@ fn small_copy(image: &Image<'_>, f: u64, size: usize) -> Option<Vec<Instruction>
 }
 
 /// `pushed`, with each copy of a `push` counted as the first of them. Linux
-/// keeps a copy of `push` per crate, where Windows folds them.
+/// keeps a copy of `push` per crate, and Windows keeps about 60 identical
+/// copies too. Up to 2.0.3 the modal's builders push with one of them, and
+/// from 2.0.100805 with two, seven times each.
 fn fold_copies(
     image: &Image<'_>,
     pushed: BTreeMap<(u64, usize), usize>,
 ) -> BTreeMap<(u64, usize), usize> {
-    if image.abi() == crate::flow::Abi::Win64 {
-        return pushed;
-    }
     let mut first_copy: BTreeMap<(u64, usize), u64> = BTreeMap::new();
     for &(push, _) in pushed.keys() {
         if let Some(key) = copy_key(image, push) {
