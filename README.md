@@ -87,7 +87,8 @@ client mod carries account risk.
 
 Pre-alpha. The plugin platform works end to end against the mock client.
 Plugins are scaffolded with `rekindle new`, previewed with `rekindle dev`, and
-then signed and installed. Loading into Phoenix waits for a Phoenix build.
+then signed and installed. rekindle loads into Phoenix's Windows, Android and
+iOS builds.
 
 ## License
 
