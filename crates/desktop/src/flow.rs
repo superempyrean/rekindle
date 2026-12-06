@@ -585,18 +585,100 @@ fn x64_reg(r: Register) -> Option<Reg> {
     }
 }
 
+fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
+    let end = start + code.len() as u64;
+    let mut s = State::new(abi, got);
+    let mut info = InstructionInfoFactory::new();
+    for insn in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
+        s.arrive(insn.ip());
+        step_x64(&mut s, &mut info, &insn, start..end);
+    }
+    s.flow
+}
+
+/// A [`Flow`] read along one path, and where the path's records start in
+/// it.
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub flow: Flow,
+    /// The first of `flow.calls` on the path.
+    pub calls: usize,
+    /// The first of `flow.copies` on the path.
+    pub copies: usize,
+}
+
+/// [`read_with`] up to `from`, then along one path: from `from` on, a jump
+/// within the function is followed and a conditional one falls through,
+/// until the code returns, traps or leaves the function. What other paths
+/// carry to an instruction isn't merged in, so a tail several paths share
+/// reads with the registers of the one that reached it. `None` on AArch64,
+/// and for a `from` outside the code.
+pub fn read_along(
+    abi: Abi,
+    code: &[u8],
+    start: u64,
+    from: u64,
+    got: &dyn Fn(u64) -> Option<u64>,
+) -> Option<Path> {
+    let end = start + code.len() as u64;
+    if abi == Abi::Aapcs64 || !(start..end).contains(&from) {
+        return None;
+    }
+    let before = usize::try_from(from - start).ok()?;
+    let mut s = State::new(abi, got);
+    let mut info = InstructionInfoFactory::new();
+    for insn in Decoder::with_ip(64, &code[..before], start, DecoderOptions::NONE) {
+        s.arrive(insn.ip());
+        step_x64(&mut s, &mut info, &insn, start..end);
+    }
+    s.arrive(from);
+    let (calls, copies) = (s.flow.calls.len(), s.flow.copies.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut at = from;
+    while (start..end).contains(&at) && seen.insert(at) {
+        let rest = code.get(usize::try_from(at - start).ok()?..)?;
+        let insn = Decoder::with_ip(64, rest, at, DecoderOptions::NONE).decode();
+        if insn.is_invalid() || matches!(insn.mnemonic(), Mnemonic::Int3 | Mnemonic::Ud2) {
+            break;
+        }
+        if insn.is_jcc_short_or_near() {
+            at = insn.next_ip();
+            continue;
+        }
+        if insn.mnemonic() == Mnemonic::Jmp
+            && insn.op0_kind() == OpKind::NearBranch64
+            && (start..end).contains(&insn.near_branch64())
+        {
+            at = insn.near_branch64();
+            continue;
+        }
+        step_x64(&mut s, &mut info, &insn, start..end);
+        if matches!(insn.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp) {
+            break;
+        }
+        at = insn.next_ip();
+    }
+    Some(Path {
+        flow: s.flow,
+        calls,
+        copies,
+    })
+}
+
+/// One instruction of the x86-64 pass, in a function at `code`.
 #[expect(
     clippy::too_many_lines,
     reason = "one match over the instructions the pass reads"
 )]
-fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
-    let end = start + code.len() as u64;
-    let mut s = State::new(abi, got);
-    let mut decoder = Decoder::with_ip(64, code, start, DecoderOptions::NONE);
-    let mut info = InstructionInfoFactory::new();
-    for insn in &mut decoder {
-        let at = insn.ip();
-        s.arrive(at);
+fn step_x64(
+    s: &mut State<'_>,
+    info: &mut InstructionInfoFactory,
+    insn: &iced_x86::Instruction,
+    code: std::ops::Range<u64>,
+) {
+    let (start, end) = (code.start, code.end);
+    let at = insn.ip();
+    {
         // The address of the memory operand, as a value.
         let mem = |s: &State| -> Option<(Option<Reg>, Value, i64)> {
             if insn.memory_index() != Register::None {
@@ -630,7 +712,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
         let wide = |n: u32| insn.op_register(n).size() == 8;
         let handled = match insn.mnemonic() {
             Mnemonic::Lea if insn.op1_kind() == OpKind::Memory => {
-                if let (Some(dst), Some((_, base, disp))) = (op_reg(0), mem(&s)) {
+                if let (Some(dst), Some((_, base, disp))) = (op_reg(0), mem(s)) {
                     let v = s.addr(at, base.offset(disp));
                     s.set(dst, if wide(0) { v } else { Value::Unknown });
                     true
@@ -652,7 +734,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                     }
                     _ => false,
                 },
-                (OpKind::Register, OpKind::Memory) => match (op_reg(0), mem(&s)) {
+                (OpKind::Register, OpKind::Memory) => match (op_reg(0), mem(s)) {
                     (Some(dst), Some((_, base, disp))) => {
                         let v = s.load(at, base, disp, width);
                         s.set(dst, v);
@@ -661,14 +743,14 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                     _ => false,
                 },
                 (OpKind::Memory, OpKind::Register) => {
-                    if let Some((reg, base, disp)) = mem(&s) {
+                    if let Some((reg, base, disp)) = mem(s) {
                         let v = op_reg(1).map_or(Value::Unknown, |r| s.get(r));
                         s.store(at, reg, base, disp, v, width);
                     }
                     true
                 }
                 (OpKind::Memory, _) => {
-                    if let Some((reg, base, disp)) = mem(&s) {
+                    if let Some((reg, base, disp)) = mem(s) {
                         let v = imm().map_or(Value::Unknown, Value::Imm);
                         s.store(at, reg, base, disp, v, width);
                     }
@@ -690,7 +772,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa
                 if insn.op0_kind() == OpKind::Memory =>
             {
-                if let Some((reg, base, disp)) = mem(&s) {
+                if let Some((reg, base, disp)) = mem(s) {
                     let v = xmm_reg(insn.op1_register()).map_or(Value::Unknown, |x| s.get(x));
                     s.store(at, reg, base, disp, v, width);
                 }
@@ -709,7 +791,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             {
                 let x = xmm_reg(insn.op0_register()).unwrap_or(Reg(16));
                 let v = match insn.op1_kind() {
-                    OpKind::Memory => match mem(&s) {
+                    OpKind::Memory => match mem(s) {
                         Some((_, base, disp)) => s.load(at, base, disp, width),
                         None => Value::Unknown,
                     },
@@ -833,7 +915,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                     let value = s.get(r);
                     s.flow.cmps.push(Cmp { at, value, imm: v });
                 } else if insn.op0_kind() == OpKind::Memory
-                    && let (Some((_, base, disp)), Some(v)) = (mem(&s), imm())
+                    && let (Some((_, base, disp)), Some(v)) = (mem(s), imm())
                 {
                     let value = s.load(at, base, disp, width);
                     s.flow.cmps.push(Cmp { at, value, imm: v });
@@ -849,7 +931,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                         let v = op_reg(0).map_or(Value::Unknown, |r| s.get(r));
                         s.call(at, v, None, false);
                     }
-                    OpKind::Memory => match mem(&s) {
+                    OpKind::Memory => match mem(s) {
                         Some((_, base, disp)) => {
                             let slot = base.offset(disp).addr();
                             let v = s.load(at, base, disp, 8);
@@ -870,7 +952,7 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                         s.call(at, Value::Addr(t), None, true);
                     }
                 } else if insn.op0_kind() == OpKind::Memory
-                    && let Some((_, base, disp)) = mem(&s)
+                    && let Some((_, base, disp)) = mem(s)
                     && let Some(slot) = base.offset(disp).addr()
                 {
                     let v = s.load(at, base, disp, 8);
@@ -913,17 +995,17 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
             _ => false,
         };
         if handled {
-            continue;
+            return;
         }
         // Anything else: record a read of memory, and forget what it
         // writes.
         if insn.op0_kind() != OpKind::Memory
             && (1..insn.op_count()).any(|i| insn.op_kind(i) == OpKind::Memory)
-            && let Some((_, base, disp)) = mem(&s)
+            && let Some((_, base, disp)) = mem(s)
         {
             s.load(at, base, disp, width);
         }
-        let used = info.info(&insn);
+        let used = info.info(insn);
         for r in used.used_registers() {
             if matches!(
                 r.access(),
@@ -945,13 +1027,12 @@ fn read_x64(abi: Abi, code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>)
                     | Mnemonic::Movd
                     | Mnemonic::Movntdq
             )
-            && let Some((reg, base, disp)) = mem(&s)
+            && let Some((reg, base, disp)) = mem(s)
         {
             let v = xmm_reg(insn.op1_register()).map_or(Value::Unknown, |x| s.get(x));
             s.store(at, reg, base, disp, v, width);
         }
     }
-    s.flow
 }
 
 #[expect(
@@ -1168,6 +1249,24 @@ mod tests {
         assert_eq!(c.arg(1), Value::Addr(0x1000 + 17 + 0x100));
         assert_eq!(c.arg(2), Value::Imm(10));
         assert_eq!(c.arg(3), Value::Entry(RDI, 0x150));
+    }
+
+    /// Two paths into one tail: read linearly, the tail's call takes what
+    /// either path carries. Read along the second, it takes the second's.
+    #[test]
+    fn a_path_keeps_its_own_registers_into_a_shared_tail() {
+        // mov dl, 1; jmp tail; mov dl, 2; jmp tail; tail: call +0; ret
+        let code = [0xb2, 1, 0xeb, 4, 0xb2, 2, 0xeb, 0, 0xe8, 0, 0, 0, 0, 0xc3];
+        let f = read(Abi::Win64, &code, 0x1000);
+        assert_eq!(f.calls[0].arg(1), Value::Unknown);
+        let path = read_along(Abi::Win64, &code, 0x1000, 0x1004, &|_| None).unwrap();
+        assert_eq!(path.calls, 0);
+        assert_eq!(path.flow.calls.len(), 1);
+        assert_eq!(path.flow.calls[0].arg(1), Value::Imm(2));
+        // A conditional jump falls through: jne ret; call +0; ret
+        let code = [0x75, 5, 0xe8, 0, 0, 0, 0, 0xc3];
+        let path = read_along(Abi::Win64, &code, 0x1000, 0x1000, &|_| None).unwrap();
+        assert_eq!(path.flow.calls.len(), 1);
     }
 
     #[test]

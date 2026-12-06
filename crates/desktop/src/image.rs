@@ -457,6 +457,16 @@ impl<'a> Image<'a> {
         }))
     }
 
+    /// [`flow`](Self::flow) of the function holding `from`, read along the
+    /// one path that runs on from `from` (see [`flow::read_along`]).
+    /// x86-64 only.
+    #[must_use]
+    pub fn flow_along(&self, from: u64) -> Option<flow::Path> {
+        let (start, end) = self.function(from)?;
+        let code = self.read(start, usize::try_from(end - start).ok()?)?;
+        flow::read_along(self.abi(), code, start, from, &|slot| self.got(slot))
+    }
+
     /// The pointer the loader writes to `slot` when `slot` is in an ELF's
     /// GOT or a Mach-O's `__got`. Code outside a PE reaches another
     /// crate's function or data through it (`call [rip + slot]`).
