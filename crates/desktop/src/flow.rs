@@ -22,7 +22,8 @@
 use std::collections::HashMap;
 
 use iced_x86::{
-    Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
+    OpKind, Register,
 };
 
 use crate::a64;
@@ -1215,6 +1216,45 @@ fn read_a64(code: &[u8], start: u64, got: &dyn Fn(u64) -> Option<u64>) -> Flow {
         }
     }
     s.flow
+}
+
+/// Whether `i` writes any part of `reg`.
+pub(crate) fn writes(info: &mut InstructionInfoFactory, i: &Instruction, reg: Register) -> bool {
+    info.info(i).used_registers().iter().any(|u| {
+        u.register().full_register() == reg.full_register()
+            && matches!(
+                u.access(),
+                OpAccess::Write
+                    | OpAccess::CondWrite
+                    | OpAccess::ReadWrite
+                    | OpAccess::ReadCondWrite
+            )
+    })
+}
+
+/// Whether the value `reg` holds is gone after `i`: `i` writes `reg`,
+/// returns or jumps, or calls with `reg` one a call may change in either
+/// calling convention.
+pub(crate) fn ends(info: &mut InstructionInfoFactory, i: &Instruction, reg: Register) -> bool {
+    let volatile = matches!(
+        reg.full_register(),
+        Register::RAX
+            | Register::RCX
+            | Register::RDX
+            | Register::RSI
+            | Register::RDI
+            | Register::R8
+            | Register::R9
+            | Register::R10
+            | Register::R11
+    );
+    match i.flow_control() {
+        FlowControl::Return | FlowControl::UnconditionalBranch | FlowControl::IndirectBranch => {
+            true
+        }
+        FlowControl::Call | FlowControl::IndirectCall => volatile,
+        _ => writes(info, i, reg),
+    }
 }
 
 #[cfg(test)]

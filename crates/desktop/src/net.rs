@@ -56,12 +56,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
 use iced_x86::{
-    Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
-    Register,
+    Code, Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic,
+    OpKind, Register,
 };
 use serde::Serialize;
 
-use crate::flow::{Flow, Load, Value};
+use crate::flow::{Flow, Load, Value, ends, writes};
 use crate::image::{Image, one_of};
 
 const TRANSPORT_ANCHOR: &[u8] = b"a host file body needs the host's transport";
@@ -369,22 +369,10 @@ struct Dispatch {
     below: Option<u64>,
 }
 
-/// Whether `i` writes any part of `reg`.
-fn writes(info: &mut InstructionInfoFactory, i: &Instruction, reg: Register) -> bool {
-    info.info(i).used_registers().iter().any(|u| {
-        u.register().full_register() == reg.full_register()
-            && matches!(
-                u.access(),
-                OpAccess::Write
-                    | OpAccess::CondWrite
-                    | OpAccess::ReadWrite
-                    | OpAccess::ReadCondWrite
-            )
-    })
-}
-
-/// How the tag loaded from `[ptr]` (the pointer held in `ptr`) in the window
-/// starting at `from` indexes a jump table, if it does. The tag indexes it
+/// How the tag loaded from `[ptr]` (the pointer held in `ptr`) indexes a
+/// jump table, if it does. The load is the first after `from` before `ptr`
+/// stops holding the pointer ([`ends`](crate::flow::ends)), and the dispatch reads what the
+/// load gave until no register holds it. The tag indexes it
 /// itself, `mov t, [ptr]; movsxd r, [table + t*4]`, or as a niche-filled
 /// enum's: `mov c, t; sub c, N` (or `add c, -N`, `lea c, [t - N]`), a case
 /// set for the tags below `N` (`push D; pop i` or `mov i, D`), `cmovae i, c`
@@ -398,21 +386,34 @@ fn dispatches_on(insns: &[Instruction], from: usize, ptr: Register) -> Option<Di
         Imm(u64),
         Case(Dispatch),
     }
-    let at = from
-        + insns[from..(from + 24).min(insns.len())]
-            .iter()
-            .position(|i| {
-                i.mnemonic() == Mnemonic::Mov
-                    && i.op0_kind() == OpKind::Register
-                    && i.op1_kind() == OpKind::Memory
-                    && i.memory_base() == ptr
-                    && i.memory_displacement64() == 0
-            })?;
     let mut info = InstructionInfoFactory::new();
+    let load = |i: &Instruction| {
+        i.mnemonic() == Mnemonic::Mov
+            && i.op0_kind() == OpKind::Register
+            && i.op1_kind() == OpKind::Memory
+            && i.memory_base() == ptr
+            && i.memory_displacement64() == 0
+    };
+    // The tag's load, before `ptr` changes or the code leaves for elsewhere.
+    let at = from
+        + insns[from..]
+            .iter()
+            .position(|i| load(i) || ends(&mut info, i, ptr))?;
+    if !load(&insns[at]) {
+        return None;
+    }
     let mut held: BTreeMap<Register, Held> = BTreeMap::new();
     held.insert(insns[at].op0_register().full_register(), Held::Tag(0));
     let mut pushed = None;
-    for i in insns[at + 1..].iter().take(8) {
+    for i in &insns[at + 1..] {
+        if !held.values().any(|h| !matches!(h, Held::Imm(_)))
+            || !matches!(
+                i.flow_control(),
+                FlowControl::Next | FlowControl::ConditionalBranch
+            )
+        {
+            break;
+        }
         if i.mnemonic() == Mnemonic::Movsxd && i.memory_index_scale() == 4 {
             match held.get(&i.memory_index().full_register()) {
                 Some(Held::Tag(0)) => {
@@ -1427,38 +1428,46 @@ fn registry(image: &Image<'_>, seed: u64) -> Result<Vec<(u64, String, u64)>> {
     Ok(out)
 }
 
-/// `start_send` of the sink the adopting connect loads.
+/// `start_send` of the sink the adopting connect loads. Each function that
+/// loads the adopt message is read, and the sink is the one vtable among
+/// their loads whose `start_send` asserts `this.state.is_none()`.
 fn sink(image: &Image<'_>) -> Result<(u64, Vec<u64>)> {
-    let anchor = one_of("the adopt string", &image.find(ADOPT_ANCHOR))?;
     let panics = image.find(START_SEND_PANIC);
     if panics.is_empty() {
         bail!("no `this.state.is_none()` assertion");
     }
     let mut opens: Vec<u64> = image
-        .leas_into(&[anchor])
+        .leas_into(&image.find(ADOPT_ANCHOR))
         .into_iter()
         .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
         .collect();
+    opens.sort_unstable();
     opens.dedup();
-    let open = one_of("the adopting connect", &opens)?;
-    let (_, _, insns) = function_code(image, "the adopting connect", open)?;
+    if opens.is_empty() {
+        bail!("no function loads the adopt message");
+    }
     let mut found = BTreeSet::new();
-    for (_, vtable) in rip_leas(&insns) {
-        let w: Option<Vec<u64>> = (0..7).map(|k| image.qword(vtable + 8 * k)).collect();
-        let Some(w) = w else { continue };
-        let methods = [w[0], w[3], w[4], w[5], w[6]];
-        if !(0x20..=0x2000).contains(&w[1])
-            || !w[2].is_power_of_two()
-            || !methods.iter().all(|&m| is_start(image, m))
-        {
-            continue;
-        }
-        let start_send = w[4];
-        let Ok((_, _, code)) = function_code(image, "start_send", start_send) else {
+    for open in opens {
+        let Ok((_, _, insns)) = function_code(image, "the adopting connect", open) else {
             continue;
         };
-        if rip_leas(&code).any(|(_, t)| panics.contains(&t)) {
-            found.insert((start_send, vtable));
+        for (_, vtable) in rip_leas(&insns) {
+            let w: Option<Vec<u64>> = (0..7).map(|k| image.qword(vtable + 8 * k)).collect();
+            let Some(w) = w else { continue };
+            let methods = [w[0], w[3], w[4], w[5], w[6]];
+            if !(0x20..=0x2000).contains(&w[1])
+                || !w[2].is_power_of_two()
+                || !methods.iter().all(|&m| is_start(image, m))
+            {
+                continue;
+            }
+            let start_send = w[4];
+            let Ok((_, _, code)) = function_code(image, "start_send", start_send) else {
+                continue;
+            };
+            if rip_leas(&code).any(|(_, t)| panics.contains(&t)) {
+                found.insert((start_send, vtable));
+            }
         }
     }
     let found: Vec<(u64, u64)> = found.into_iter().collect();
@@ -1746,6 +1755,30 @@ mod tests {
         let mut called = insns.clone();
         called[16] = decode(&hex(&["e8ad190800"]), called[16].ip())[0];
         assert!(body_tag(&called).is_err());
+    }
+
+    /// The tag's load and its dispatch are found however far apart they
+    /// are, while the register still holds the pointer and then the tag.
+    #[test]
+    fn the_dispatch_is_read_while_the_registers_hold_it() {
+        let other = "41b807000000"; // mov r8d, 7
+        let far = |between: &str| {
+            let mut lines = vec!["498d4d78"]; // lea rcx, [r13 + 0x78]
+            lines.extend([other; 30]);
+            lines.push(between);
+            lines.push("488b01"); // mov rax, [rcx]
+            lines.extend([other; 10]);
+            lines.push("488d1500010000"); // lea rdx, [rip + table]
+            lines.push("48630482"); // movsxd rax, [rdx + rax*4]
+            decode(&hex(&lines), 0x1000)
+        };
+        let direct = Dispatch {
+            start: 0,
+            below: None,
+        };
+        assert_eq!(body_tag(&far(other)).unwrap(), (0x78, direct));
+        // A call may change rcx, so the load after it isn't the pointer's.
+        assert!(body_tag(&far("e800000000")).is_err());
     }
 
     #[test]
