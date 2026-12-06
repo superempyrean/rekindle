@@ -73,7 +73,6 @@ pub struct Children {
 
 pub const SIZE: usize = 0x88;
 pub const INTERACTIVITY: usize = 8;
-pub const DRAWABLE_ELEMENT: usize = 0x80;
 pub const STYLE_SIZE: usize = 640;
 
 /// A small immediate operand, whatever width iced chose.
@@ -230,8 +229,9 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
     }
     let (initialize, style_at, style_fn) =
         initialize.context("div() no longer calls a StyleRefinement initializer")?;
-    let children = children(image, &instructions)?;
-    let vtable = id_vtable(image)?;
+    let drawables = crate::symbols::div_drawables(image)?;
+    let children = children(image, &drawables.vtables, &instructions)?;
+    let vtable = id_vtable(image, &drawables.vtables)?;
     let into_any = into_any_function(image, vtable)?;
     let paint = paint_entry(image, vtable)?;
 
@@ -240,7 +240,7 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
         initialize,
         size: SIZE,
         interactivity: INTERACTIVITY,
-        drawable_element: DRAWABLE_ELEMENT,
+        drawable_element: drawables.element,
         style_at,
         style_fn,
         into_any,
@@ -251,9 +251,10 @@ pub fn resolve(image: &Image<'_>) -> Result<Div> {
 
 /// The first `Drawable<Div>` vtable whose `request_layout` reads the
 /// element's id.
-fn id_vtable(image: &Image<'_>) -> Result<u64> {
-    crate::symbols::div_vtables(image)?
-        .into_iter()
+fn id_vtable(image: &Image<'_>, vtables: &[u64]) -> Result<u64> {
+    vtables
+        .iter()
+        .copied()
         .find(|&v| pushes_id(image, v))
         .context("no Drawable<Div> vtable whose request_layout reads an element id")
 }
@@ -352,9 +353,9 @@ fn into_any_function(image: &Image<'_>, vtable: u64) -> Result<u64> {
 /// inline capacity, then steps through the elements by their stride, in
 /// its own body (Windows) or in the function it calls for the slice
 /// (Linux).
-fn children(image: &Image<'_>, div: &[Instruction]) -> Result<Children> {
+fn children(image: &Image<'_>, vtables: &[u64], div: &[Instruction]) -> Result<Children> {
     let mut shapes = Vec::new();
-    for vtable in crate::symbols::div_vtables(image)? {
+    for &vtable in vtables {
         let Some(drop) = image
             .qword(vtable)
             .and_then(|d| crate::symbols::div_drop(image, d))

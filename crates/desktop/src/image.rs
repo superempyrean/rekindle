@@ -376,6 +376,16 @@ impl<'a> Image<'a> {
         self.section_at(va).is_some_and(|s| s.writable)
     }
 
+    /// The first of `names` the image holds: a type's names under each
+    /// crate that has held it, in the order they're tried.
+    #[must_use]
+    pub fn first_of<'n>(&self, names: &[&'n [u8]]) -> Option<&'n [u8]> {
+        names
+            .iter()
+            .copied()
+            .find(|name| !self.find(name).is_empty())
+    }
+
     /// Every VA where `needle` starts in an initialized section.
     #[must_use]
     pub fn find(&self, needle: &[u8]) -> Vec<u64> {

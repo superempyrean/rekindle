@@ -14,6 +14,17 @@
 //! ```
 //!
 //! On macOS the loads sit inside `push rbp; mov rbp, rsp` and `pop rbp`.
+//! Build 2.0.3 reads the density itself and indexes a table of the three
+//! widths:
+//!
+//! ```text
+//! call  density
+//! movzx eax, al
+//! lea   rcx, [rip + widths]
+//! movss xmm0, [rcx + rax*4]
+//! ret
+//! ```
+//!
 //! [`resolve`] finds it among the calls of the list's render, the function
 //! that names `member-list-aside`, direct or through the GOT (Linux). The widths are constants other code
 //! loads too, so a host that gives the list a width writes [`fixed`] over
@@ -83,6 +94,44 @@ fn widths_of(image: &Image<'_>, at: u64) -> Option<[f32; 3]> {
     None
 }
 
+/// The three widths of a function shaped as in 2.0.3: a short function
+/// that loads its result from a table of floats, `movss xmm0, [table +
+/// index*4]`, with the table's address formed by `lea` before it.
+fn table_widths(image: &Image<'_>, at: u64) -> Option<[f32; 3]> {
+    const SPAN: usize = 64;
+    let code = image.read(at, SPAN)?;
+    let mut table: Option<(Register, u64)> = None;
+    for i in Decoder::with_ip(64, code, at, DecoderOptions::NONE) {
+        if i.is_invalid() || i.mnemonic() == Mnemonic::Ret || i.mnemonic() == Mnemonic::Int3 {
+            return None;
+        }
+        if i.mnemonic() == Mnemonic::Lea && i.is_ip_rel_memory_operand() {
+            table = Some((i.op0_register(), i.ip_rel_memory_address()));
+            continue;
+        }
+        if i.code() == Code::Movss_xmm_xmmm32
+            && i.op0_register() == Register::XMM0
+            && i.memory_index_scale() == 4
+            && i.memory_displacement64() == 0
+            && let Some((base, address)) = table
+            && i.memory_base() == base
+        {
+            let width = |k: u64| Some(f32::from_bits(image.dword(address + 4 * k)?));
+            let widths = [width(0)?, width(1)?, width(2)?];
+            return widths
+                .iter()
+                .all(|w| w.is_finite() && *w > 0.0)
+                .then_some(widths);
+        }
+    }
+    None
+}
+
+/// The widths of a function shaped either way.
+fn widths(image: &Image<'_>, at: u64) -> Option<[f32; 3]> {
+    widths_of(image, at).or_else(|| table_widths(image, at))
+}
+
 /// Find the member list's width in `image`.
 pub fn resolve(image: &Image<'_>) -> Result<MemberWidth> {
     let mut renders: Vec<(u64, u64)> = image
@@ -99,7 +148,7 @@ pub fn resolve(image: &Image<'_>) -> Result<MemberWidth> {
             .context("the list's render")?;
         for i in Decoder::with_ip(64, code, start, DecoderOptions::NONE) {
             if let Some(target) = image.callee(&i).map(|t| image.through_thunks(t))
-                && widths_of(image, target).is_some()
+                && widths(image, target).is_some()
             {
                 found.push(target);
             }
@@ -111,7 +160,7 @@ pub fn resolve(image: &Image<'_>) -> Result<MemberWidth> {
         .with_context(|| format!("{} functions name {ROOT:?}", renders.len()))?;
     Ok(MemberWidth {
         width,
-        widths: widths_of(image, width).context("the width's loads")?,
+        widths: widths(image, width).context("the width's loads")?,
         original: image
             .read(width, FIXED_LEN)
             .context("the width's bytes")?

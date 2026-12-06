@@ -37,10 +37,11 @@ use crate::flow::{self, Flow, Value};
 use crate::image::{Image, one_of};
 
 /// The state's type names, in the order they're tried. Build 2498 has the
-/// second.
+/// second, and 2.0.3, which renamed `mana_html` to `leyline`, the third.
 const STATE_NAMES: &[&[u8]] = &[
     b"gpui_base::slider::SliderState",
     b"mana_html::slider::value::SliderState",
+    b"leyline::slider::value::SliderState",
 ];
 const STEP: u32 = 0x3dcc_cccd;
 const MIN_PANIC: &[u8] = b"`min` must be greater than 0";
@@ -129,9 +130,8 @@ type Layout = (usize, usize, Option<u64>, Option<(usize, usize)>);
 /// The functions the functions that load the state's type name call:
 /// each `cx.new::<SliderState>` they make one with, and its flow.
 fn state(image: &Image<'_>) -> Result<(u64, Layout)> {
-    let name = STATE_NAMES
-        .iter()
-        .find(|name| !image.find(name).is_empty())
+    let name = image
+        .first_of(STATE_NAMES)
         .context("no SliderState type name")?;
     let mut callees: Vec<u64> = loaders(image, name)
         .into_iter()
@@ -357,7 +357,9 @@ pub struct Avatar {
 /// Find the client's avatar in `image`.
 ///
 /// `AnyElement::new::<Avatar>` loads the type's name and copies the avatar
-/// whole, a `memcpy` of the avatar's size. The member list's row loads
+/// whole into a local, a `memcpy` of the avatar's size. Build 2.0.3 has a
+/// second short function that loads the name and copies the avatar into
+/// its first argument instead. The member list's row loads
 /// `name-style-preview-avatar`, and of the functions it calls
 /// `Avatar::new` is the short one that copies an avatar into its first
 /// argument. Build 2208's calls one inner constructor; build 2498's has it
@@ -374,7 +376,7 @@ pub fn avatar(image: &Image<'_>) -> Result<Avatar> {
             continue;
         }
         let Some(flow) = image.flow(f) else { continue };
-        if let Some(size) = copied(&flow, |_, _| true) {
+        if let Some(size) = copied(&flow, |dst, _| matches!(dst, Value::Stack(_))) {
             conv.push((f, size));
         }
     }
@@ -555,7 +557,11 @@ fn floating_new(image: &Image<'_>, t: u64, size: usize) -> Option<(u64, usize, u
     Some((t, d, d + 0x20))
 }
 
-const SELECT_NAME: &[u8] = b"mana_html::hosted::select::Select";
+/// The select's type names: `mana_html` was renamed `leyline` in 2.0.3.
+const SELECT_NAMES: &[&[u8]] = &[
+    b"mana_html::hosted::select::Select",
+    b"leyline::hosted::select::Select",
+];
 /// The id of the select a settings page of the client's builds: the
 /// developer settings' premium type override.
 const SELECT_ROW: &[u8] = b"premium-type-override";
@@ -724,7 +730,10 @@ fn select_row(image: &Image<'_>, row: u64, id: u64, size: usize) -> Result<Selec
 ///   value, to its first call.
 pub fn select(image: &Image<'_>) -> Result<Select> {
     let mut conv = Vec::new();
-    for f in loaders(image, SELECT_NAME) {
+    let name = image
+        .first_of(SELECT_NAMES)
+        .context("no Select type name")?;
+    for f in loaders(image, name) {
         let Some((start, end)) = image.function(f) else {
             continue;
         };

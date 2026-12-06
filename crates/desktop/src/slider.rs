@@ -15,7 +15,8 @@
 //! locations. The render reaches it from two branches, each with a copy.
 //!
 //! Build 2498 draws its sliders with mana-html's hosted slider instead.
-//! Its render loads `mana-html/src/hosted/slider.rs` panic locations and
+//! Its render loads `mana-html/src/hosted/slider.rs` panic locations
+//! (`leyline/src/hosted/slider.rs` from 2.0.3, which renamed the crate) and
 //! calls the thumb's render, which loads `white` the same way, once. The
 //! Windows and macOS builds call it through a function of its own; the
 //! Linux build inlines that one.
@@ -81,7 +82,11 @@ pub fn thumb_colour(image: &Image<'_>, white: u32) -> Result<Vec<(u64, Vec<u8>)>
     // The hosted slider's render calls the thumb's render, directly or
     // through a function the compiler kept out of line: the first level
     // of callees that loads `white` has it.
-    let hosted = locations(image, &[b"mana-html", b"src", b"hosted"]);
+    let hosted = [b"mana-html".as_slice(), b"leyline"]
+        .iter()
+        .map(|krate| locations(image, &[krate, b"src", b"hosted"]))
+        .find(|locs| !locs.is_empty())
+        .unwrap_or_default();
     let mut level = functions_using(image, &hosted);
     let mut last = None;
     for _ in 0..2 {

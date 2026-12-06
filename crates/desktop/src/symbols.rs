@@ -4,10 +4,12 @@
 //! - `MessageRow::render`: the function that loads the wire's
 //!   `\x10message-content-\xc0\x00` template. Its prologue is the eight-push
 //!   Rust shape, and its extent is in `.pdata`.
-//! - `Drawable<Div>`'s `dyn ElementObject` vtable: a 264-byte `Drawable` whose
-//!   drop glue drops a `Div` at `+0x80`, and that `Div` drop frees the boxed
+//! - `Drawable<Div>`'s `dyn ElementObject` vtable: the smallest `Drawable`
+//!   whose drop glue drops a `Div` at its end, and that `Div` drop frees the boxed
 //!   `Interactivity` (1248 bytes plus the `Rc` header) and its children at
-//!   `+0x40`.
+//!   `+0x40`. Builds up to 2.0.2 have a 264-byte `Drawable` with the `Div`
+//!   at `+0x80`, and 2.0.3 a 272-byte one with the `Div` at `+0x88`. The
+//!   drop glue's call gives the offset.
 //! - `StyleRefinement`'s field offsets: [`crate::debug`] reads them out of
 //!   the derived `Debug::fmt`.
 //!
@@ -27,9 +29,9 @@ const MESSAGE_CONTENT: &[u8] = b"\x10message-content-\xc0\x00";
 const ROW_PROLOGUE: &[u8] = &[
     0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53,
 ];
-/// `Drawable<E>` for the client's `Div`: 0x108 bytes, the `Div` at `+0x80`.
-/// (The client's build differs from the published crate, which measures 0xF8.)
-const DRAWABLE_SIZE: u64 = 0x108;
+/// The sizes a `Drawable` holding a `Div` is looked for in. A `Div` is
+/// `0x88` bytes, and the `Drawable` adds its phase and layout state.
+const DRAWABLE_SIZES: std::ops::RangeInclusive<u64> = 0x90..=0x200;
 /// The boxed `Interactivity`'s allocation (`1248` plus the `Rc` header).
 const INTERACTIVITY_ALLOC: u32 = 0x4e8;
 
@@ -182,9 +184,28 @@ pub fn message_rows(image: &Image<'_>) -> Result<Vec<u64>> {
     Ok(found)
 }
 
+/// The `Drawable<Div>` vtables and where the `Div` is in that `Drawable`.
+#[derive(Clone, Debug)]
+pub struct Drawables {
+    /// The `Drawable<Div>`'s size, the vtable's second word.
+    pub size: u64,
+    /// The `Div`'s offset in the `Drawable`.
+    pub element: usize,
+    /// Every structurally valid vtable, lowest first.
+    pub vtables: Vec<u64>,
+}
+
 /// Find every `Drawable<Div>` vtable by its size and its drop glue.
 pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
-    let mut found = Vec::new();
+    Ok(div_drawables(image)?.vtables)
+}
+
+/// Find the `Drawable<Div>` vtables: of the `Drawable`s whose drop glue
+/// drops a `Div` at their end, the smallest. Other elements that hold a
+/// `Div`, such as `Stateful<Div>`, add fields of their own.
+pub fn div_drawables(image: &Image<'_>) -> Result<Drawables> {
+    let mut found: Vec<(u64, u64, u64)> = Vec::new();
+    let mut drops: std::collections::HashMap<u64, bool> = std::collections::HashMap::new();
     for (start, end) in image.data() {
         let len = usize::try_from(end - start).context("data section too large")?;
         let Some(bytes) = image.read(start, len) else {
@@ -198,7 +219,7 @@ pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
             // The size and alignment are plain words. The drop pointer is
             // read as loaded: an ELF's relocation or a Mach-O's chained
             // fixup fills it, and the file holds zero or a fixup there.
-            if w[1] != DRAWABLE_SIZE || w[2] != 8 {
+            if !DRAWABLE_SIZES.contains(&w[1]) || w[1] % 8 != 0 || w[2] != 8 {
                 continue;
             }
             let at = start + i as u64 * 8;
@@ -208,17 +229,61 @@ pub fn div_vtables(image: &Image<'_>) -> Result<Vec<u64>> {
             if !image.is_code(drop) {
                 continue;
             }
-            if drops_div(image, drop) {
-                found.push(at);
+            if *drops.entry(drop).or_insert_with(|| drops_div(image, drop)) {
+                found.push((w[1], at, drop));
             }
         }
     }
-    found.sort_unstable();
-    found.dedup();
-    if found.is_empty() {
-        bail!("no 264-byte Drawable whose drop glue drops a Div");
-    }
-    Ok(found)
+    // A `Drawable` keeps its element after its own state, so the `Div`
+    // ends it. Linux also has a 0xd0-byte type that holds a `Div` at its
+    // start.
+    let placed: Vec<(u64, usize)> = found
+        .iter()
+        .filter_map(|&(size, _, drop)| {
+            let element = element_offset(image, drop)?;
+            (element > 0 && element + crate::div::SIZE == usize::try_from(size).ok()?)
+                .then_some((size, element))
+        })
+        .collect();
+    let (size, element) = if let Some(&smallest) = placed.iter().min() {
+        smallest
+    } else {
+        // A build whose drop glue is `Div::drop` itself passes no offset.
+        let size = found
+            .iter()
+            .map(|f| f.0)
+            .min()
+            .context("no Drawable whose drop glue drops a Div")?;
+        let element = usize::try_from(size)?
+            .checked_sub(crate::div::SIZE)
+            .context("a Drawable smaller than a Div")?;
+        (size, element)
+    };
+    found.retain(|f| f.0 == size);
+    let mut vtables: Vec<u64> = found.into_iter().map(|f| f.1).collect();
+    vtables.sort_unstable();
+    vtables.dedup();
+    Ok(Drawables {
+        size,
+        element,
+        vtables,
+    })
+}
+
+/// The offset the drop glue `drop` passes `Div::drop`: `&self.element`.
+fn element_offset(image: &Image<'_>, drop: u64) -> Option<usize> {
+    let div = div_drop(image, drop).filter(|&d| d != drop)?;
+    let flow = image.flow(drop)?;
+    let this = flow.abi.arg(0)?;
+    flow.calls.iter().find_map(|c| {
+        if c.target != Some(div) {
+            return None;
+        }
+        match c.arg(0) {
+            crate::flow::Value::Entry(r, off) if r == this => usize::try_from(off).ok(),
+            _ => None,
+        }
+    })
 }
 
 /// Whether `drop` calls a function that looks like `Div::drop`: it frees a

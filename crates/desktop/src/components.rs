@@ -17,7 +17,8 @@
 //!   and, from its return copy, the switch's size. The call after it turns
 //!   the switch into the row's `Div`.
 //! - The tester-updates row loads `tester-updates-sign-in`, its button's
-//!   id, and calls `Button::new(out, id, id_len, &label)`. The next call
+//!   id (from 2.0.3, the Phoenix updates row's `phoenix-updates-sign-out`),
+//!   and calls `Button::new(out, id, id_len, &label)`. The next call
 //!   that stores an `Rc` is `on_click`, which gives the handler's field and
 //!   the button's size. The row is the next call whose first call is
 //!   `div()`: `ActionRow(out, &title, &subtitle, &mut button)`. Inside it the
@@ -41,7 +42,10 @@ use serde::Serialize;
 use crate::image::{Image, one_of};
 
 const DEVELOPER_MODE: &[u8] = b"set-devmodeDeveloper Mode";
-const SIGN_IN: &[u8] = b"tester-updates-sign-in";
+/// The ids of the buttons whose rows are read, in the order they're tried.
+/// Build 2.0.3 dropped the tester-updates rows, and the Phoenix updates
+/// row's sign-out button is built the same way.
+const BUTTON_IDS: &[&[u8]] = &[b"tester-updates-sign-in", b"phoenix-updates-sign-out"];
 /// How far after each string its row's calls are read.
 const SWITCH_SPAN: u64 = 0x300;
 const BUTTON_SPAN: u64 = 0x200;
@@ -345,7 +349,10 @@ fn byte_stores_after(image: &Image<'_>, new: u64, size: usize) -> Vec<(usize, us
 }
 
 fn button(image: &Image<'_>, div_new: u64) -> Result<(Button, u64, u64, u64, u64)> {
-    let lea = only_load(image, SIGN_IN)?;
+    let id = image
+        .first_of(BUTTON_IDS)
+        .context("no updates row's button id")?;
+    let lea = only_load(image, id)?;
     let row = calls(image, &code_at(image, lea, BUTTON_SPAN)?);
     let &(_, new) = row
         .first()
@@ -499,15 +506,18 @@ pub struct Kit {
 }
 
 /// Each component's type names, in the order they're tried. Build 2498
-/// moved both to `mana_html::hosted::display`. Build 2208 also has a
-/// `mana_html` divider, a different one its settings rarely use.
+/// moved both to `mana_html::hosted::display`, and 2.0.3 renamed
+/// `mana_html` to `leyline`. Build 2208 also has a `mana_html` divider, a
+/// different one its settings rarely use.
 const HEADING: &[&[u8]] = &[
     b"mana_gpui::components::heading::Heading",
     b"mana_html::hosted::display::Heading",
+    b"leyline::hosted::display::Heading",
 ];
 const DIVIDER: &[&[u8]] = &[
     b"mana_gpui::components::divider::Divider",
     b"mana_html::hosted::display::Divider",
+    b"leyline::hosted::display::Divider",
 ];
 
 /// Find the heading and the divider in `image`, whose `Div` is `div_size`
@@ -526,9 +536,8 @@ pub fn kit(image: &Image<'_>, div_size: usize) -> Result<Kit> {
 }
 
 fn part(image: &Image<'_>, type_names: &[&[u8]], div_size: usize) -> Result<Part> {
-    let (into_any, size) = type_names
-        .iter()
-        .find(|name| !image.find(name).is_empty())
+    let (into_any, size) = image
+        .first_of(type_names)
         .context("none of the component's type names")
         .and_then(|name| into_any_of(image, name))?;
     // `Div::child::<T>`: callers of it that return a `Div`.
@@ -659,7 +668,11 @@ fn modal_title(image: &Image<'_>, f: u64) -> Option<ModalTitle> {
         .then_some(ModalTitle::Str)
 }
 
-const MODAL: &[u8] = b"mana_html::hosted::modal::Modal";
+/// The modal's type names: `mana_html` was renamed `leyline` in 2.0.3.
+const MODAL: &[&[u8]] = &[
+    b"mana_html::hosted::modal::Modal",
+    b"leyline::hosted::modal::Modal",
+];
 /// The element id each copy of `Modal::new` loads.
 const MODAL_ID: &[u8] = b"mana-modal";
 /// The largest function taken for one of the modal's builders.
@@ -819,7 +832,11 @@ fn pick_new(news: &BTreeMap<(ModalTitle, u64), usize>) -> Result<(ModalTitle, u6
 /// `footer`, which only buttons go into: the client has one builder for
 /// each type of child, and few for buttons.
 pub fn modal(image: &Image<'_>) -> Result<Modal> {
-    let (into_any, size) = into_any_of(image, MODAL).context("Modal::into_any_element")?;
+    let (into_any, size) = image
+        .first_of(MODAL)
+        .context("no Modal type name")
+        .and_then(|name| into_any_of(image, name))
+        .context("Modal::into_any_element")?;
     let id_loads: Vec<u64> = image
         .leas_into(&image.find(MODAL_ID))
         .iter()

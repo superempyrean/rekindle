@@ -160,8 +160,9 @@ fn body_at(image: &Image<'_>, start: u64) -> Vec<usize> {
 /// Find the HTTP cache's read in `image`.
 ///
 /// The read compares the file's first eight bytes with the magic, passing
-/// it as a slice after the file's: `(_, _, magic, 8)`. The write appends
-/// it to the file it builds: `(_, magic, 8)`.
+/// it as a slice after the file's: `(_, _, magic, 8)`. Build 2.0.3 moved
+/// that comparison into a helper of its own, which the read calls. The
+/// write appends it to the file it builds: `(_, magic, 8)`.
 pub fn cache_read(image: &Image<'_>) -> Result<CacheRead> {
     let magics = image.find(MAGIC);
     let is_magic = |v: Value| v.addr().is_some_and(|a| magics.contains(&a));
@@ -183,7 +184,15 @@ pub fn cache_read(image: &Image<'_>) -> Result<CacheRead> {
                 .any(|c| is_magic(c.arg(n)) && c.arg(n + 1) == Value::Imm(MAGIC.len() as u64))
         };
         if passes(2) {
-            found.extend(body_at(image, start).into_iter().map(|b| (start, b)));
+            let own = body_at(image, start);
+            if own.is_empty() {
+                for (site, _) in image.calls_into(&[start]) {
+                    if let Some((read, _)) = image.function(site) {
+                        found.extend(body_at(image, read).into_iter().map(|b| (read, b)));
+                    }
+                }
+            }
+            found.extend(own.into_iter().map(|b| (start, b)));
         } else if passes(1) {
             writes.push(start);
         }

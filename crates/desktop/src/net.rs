@@ -1,8 +1,9 @@
 //! The client's REST transport and its gateway, found by code shape.
 //!
 //! Every REST request the client makes goes through one function,
-//! `ReqwestTransport::send(&self, request) -> Pin<Box<dyn Future>>`, the
-//! only function that loads `a host file body needs the host's transport`.
+//! `ReqwestTransport::send(&self, request) -> Pin<Box<dyn Future>>`, a
+//! function that loads `a host file body needs the host's transport`, and
+//! of those the one that reads a request and boxes its future.
 //! It takes the request by pointer and owns it: the headers (an
 //! `http::HeaderMap`, `0x60` bytes) at its start, then the body, the URL and
 //! the method. `send` copies the method `String` into a local and passes
@@ -874,18 +875,47 @@ pub fn is_typing_path(path: &str) -> bool {
 
 /// Find the REST transport.
 pub fn transport(image: &Image<'_>) -> Result<Transport> {
-    let anchor = one_of("the transport's string", &image.find(TRANSPORT_ANCHOR))?;
-    let mut sends: Vec<u64> = image
-        .leas_into(&[anchor])
+    // Build 2.0.3 has a copy of the string in each of 21 functions, most
+    // of them futures that build a request inline. `send` is the one that
+    // reads a request and boxes its future.
+    let anchors = image.find(TRANSPORT_ANCHOR);
+    if anchors.is_empty() {
+        bail!("the transport's string: nothing found");
+    }
+    let mut loaders: Vec<u64> = image
+        .leas_into(&anchors)
         .into_iter()
         .filter_map(|(lea, _)| image.function(lea).map(|f| f.0))
         .collect();
-    sends.dedup();
-    let send = one_of("ReqwestTransport::send", &sends)?;
-    let (_, _, insns) = function_code(image, "send", send)?;
-    let flow = image.flow(send).context("send's code")?;
-    let request = request_layout(&flow, &insns)?;
-    let (boxer, vtable) = future_vtable(image, &flow)?;
+    loaders.sort_unstable();
+    loaders.dedup();
+    let mut sends = Vec::new();
+    let mut errors = Vec::new();
+    for start in loaders {
+        let shaped = (|| -> Result<_> {
+            let (_, _, insns) = function_code(image, "send", start)?;
+            let flow = image.flow(start).context("send's code")?;
+            let request = request_layout(&flow, &insns)?;
+            let (boxer, vtable) = future_vtable(image, &flow)?;
+            Ok((start, request, boxer, vtable))
+        })();
+        match shaped {
+            Ok(send) => sends.push(send),
+            Err(e) => errors.push(format!("{start:#x}: {e:#}")),
+        }
+    }
+    let (send, request, boxer, vtable) = match sends.as_slice() {
+        [one] => *one,
+        [] => bail!(
+            "ReqwestTransport::send: no function that loads the transport's string reads a request: {}",
+            errors.join("; ")
+        ),
+        many => bail!(
+            "ReqwestTransport::send: {} candidates {:x?}",
+            many.len(),
+            many.iter().map(|s| s.0).collect::<Vec<_>>()
+        ),
+    };
     let poll = image
         .qword(vtable + 24)
         .context("the future's vtable is unmapped")?;

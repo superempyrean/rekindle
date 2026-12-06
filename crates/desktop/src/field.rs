@@ -37,7 +37,11 @@ use crate::image::{Image, one_of};
 
 const OVER_RELEASE: &[u8] = b"Detected over-release of a entity.";
 const RICH_TEXT_STATE: &[u8] = b"mana_gpui::components::rich_text::state::RichTextState";
-const TEXT_INPUT: &[u8] = b"mana_html::hosted::text_input::TextInput";
+/// `TextInput`'s type names: `mana_html` was renamed `leyline` in 2.0.3.
+const TEXT_INPUT: &[&[u8]] = &[
+    b"mana_html::hosted::text_input::TextInput",
+    b"leyline::hosted::text_input::TextInput",
+];
 /// How far before its call of the inner function `FieldState::new`
 /// starts.
 const THUNK_REACH: u64 = 0x20;
@@ -309,7 +313,10 @@ fn text(image: &Image<'_>) -> Result<(u64, u64, u32, u32)> {
 /// `TextInput`'s name and copies the element.
 fn input_into_any(image: &Image<'_>) -> Result<(u64, usize)> {
     let mut found = Vec::new();
-    for start in users(image, TEXT_INPUT) {
+    let name = image
+        .first_of(TEXT_INPUT)
+        .context("no TextInput type name")?;
+    for start in users(image, name) {
         if image.function(start).is_none_or(|(s, e)| e - s >= 0x100) {
             continue;
         }
