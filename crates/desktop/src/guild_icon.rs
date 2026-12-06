@@ -68,20 +68,7 @@ fn locations(image: &Image<'_>, krate: &[u8]) -> Vec<u64> {
         })
         .map(|at| at + FILE.len() as u64)
         .collect();
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 24 <= end {
-            if let (Some(ptr), Some(len)) = (image.qword(at), image.qword(at + 8))
-                && len < 0x200
-                && ends.contains(&ptr.wrapping_add(len))
-            {
-                out.push(at);
-            }
-            at += 8;
-        }
-    }
-    out
+    image.locations_ending(&ends)
 }
 
 /// `GuildIcon::new`: stores 16.0 at `+0xc` of its output and reads its

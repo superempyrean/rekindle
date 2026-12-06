@@ -49,6 +49,17 @@ fn record(image: &Image<'_>, slot: u64) -> Option<(u64, u64)> {
 /// `target`.
 fn loads_of(image: &Image<'_>, target: u64) -> Vec<u64> {
     const MODRM: [u8; 8] = [0x05, 0x0d, 0x15, 0x1d, 0x25, 0x2d, 0x35, 0x3d];
+    if let Some(sites) = image.rip_instructions(&[target], 2, 5) {
+        return sites
+            .into_iter()
+            .map(|(at, _)| at)
+            .filter(|&at| {
+                image
+                    .read(at, 2)
+                    .is_some_and(|op| matches!(op[0], 0x48 | 0x4c) && matches!(op[1], 0x8b | 0x8d))
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = image.read(start, (end - start) as usize) else {

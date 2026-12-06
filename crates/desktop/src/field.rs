@@ -343,15 +343,20 @@ fn input_into_any(image: &Image<'_>) -> Result<(u64, usize)> {
 /// `TextInput::new`: of the functions whose first call is `clone(out +
 /// at, entity)`, the one whose stores into `out` end at `size`.
 fn input_new(image: &Image<'_>, clone: u64, size: usize) -> Result<u64> {
-    let mut found = Vec::new();
+    // Only a function's first call can qualify, so each function is read
+    // once, for whichever of its calls is first.
+    let mut sites: std::collections::BTreeMap<u64, Vec<u64>> = std::collections::BTreeMap::new();
     for (site, _) in image.calls_into(&[clone]) {
-        let Some((start, _)) = image.function(site) else {
-            continue;
-        };
+        if let Some((start, _)) = image.function(site) {
+            sites.entry(start).or_default().push(site);
+        }
+    }
+    let mut found = Vec::new();
+    for (start, sites) in sites {
         let Some(f) = image.flow(start) else {
             continue;
         };
-        let Some(first) = f.calls.first().filter(|c| c.at == site) else {
+        let Some(first) = f.calls.first().filter(|c| sites.contains(&c.at)) else {
             continue;
         };
         let (Some(at), Some(0)) = (from_arg(&f, first.arg(0), 0), from_arg(&f, first.arg(1), 1))
@@ -453,10 +458,12 @@ fn window_focus(image: &Image<'_>) -> Result<(u64, u32)> {
         let Some(code) = image.read(start, usize::try_from(end - start)?) else {
             continue;
         };
-        for at in 32..code.len().saturating_sub(7) {
-            // `inc qword [r + disp32]`: REX.W, `ff /0`, mod 10, no SIB.
-            if !matches!(code[at], 0x48 | 0x49)
-                || code[at + 1] != 0xff
+        // `inc qword [r + disp32]`: REX.W, `ff /0`, mod 10, no SIB.
+        let incs = [[0x48, 0xff], [0x49, 0xff]]
+            .into_iter()
+            .flat_map(|op| memchr::memmem::find_iter(code, &op).collect::<Vec<_>>());
+        for at in incs {
+            if !(32..code.len().saturating_sub(7)).contains(&at)
                 || code[at + 2] & 0xf8 != 0x80
                 || code[at + 2] & 7 == 4
             {
@@ -520,20 +527,7 @@ fn state_locations(image: &Image<'_>) -> Vec<u64> {
         })
         .map(|at| at + FILE.len() as u64)
         .collect();
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 24 <= end {
-            if let (Some(ptr), Some(len)) = (image.qword(at), image.qword(at + 8))
-                && len < 0x200
-                && ends.contains(&ptr.wrapping_add(len))
-            {
-                out.push(at);
-            }
-            at += 8;
-        }
-    }
-    out
+    image.locations_ending(&ends)
 }
 
 /// `FocusHandle::is_focused(&self, window)`: a small function that reads
@@ -547,8 +541,9 @@ fn is_focused(image: &Image<'_>, focus_at: u32) -> Result<u64> {
         let Some(code) = image.read(start, usize::try_from(end - start)?) else {
             continue;
         };
+        let finder = memchr::memmem::Finder::new(&needle);
         let mut at = 0;
-        while let Some(p) = code[at..].windows(4).position(|w| w == needle) {
+        while let Some(p) = finder.find(&code[at..]) {
             let site = start + (at + p) as u64;
             at += p + 1;
             let Some((f, e)) = image.function(site) else {

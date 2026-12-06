@@ -164,10 +164,14 @@ pub struct Gateway {
 }
 
 fn decode(code: &[u8], ip: u64) -> Vec<Instruction> {
+    decoded(code, ip).collect()
+}
+
+/// [`decode`], one instruction at a time, for a caller that stops early.
+fn decoded(code: &[u8], ip: u64) -> impl Iterator<Item = Instruction> {
     Decoder::with_ip(64, code, ip, DecoderOptions::NONE)
         .into_iter()
         .take_while(|i| !i.is_invalid())
-        .collect()
 }
 
 fn function_code(image: &Image<'_>, what: &str, va: u64) -> Result<(u64, u64, Vec<Instruction>)> {
@@ -974,23 +978,20 @@ fn static_bytes(image: &Image<'_>) -> Result<u64> {
     let starts = |va: u64, first: &[u8]| {
         image.is_code(va) && image.read(va, 1).is_some_and(|b| first.contains(&b[0]))
     };
+    let code: Vec<(u64, u64)> = image.text().iter().map(|&(s, e)| (s, e - 1)).collect();
     let mut found = BTreeSet::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 40 <= end {
-            if let Some(w) = methods(at)
-                && starts(w[3], &[0x31, 0x55])
-                && starts(w[4], &[0xc3, 0x55])
-                && returns_zero(image, w[3])
-                && body(image, w[4], 4).len() == 1
-            {
-                for (_, t) in rip_leas(&straight(image, w[0], 24)) {
-                    if methods(t).as_ref() == Some(&w) {
-                        found.insert(t);
-                    }
+    for at in image.slots_holding(&code, 24, 40) {
+        if let Some(w) = methods(at)
+            && starts(w[3], &[0x31, 0x55])
+            && starts(w[4], &[0xc3, 0x55])
+            && returns_zero(image, w[3])
+            && body(image, w[4], 4).len() == 1
+        {
+            for (_, t) in rip_leas(&straight(image, w[0], 24)) {
+                if methods(t).as_ref() == Some(&w) {
+                    found.insert(t);
                 }
             }
-            at += 8;
         }
     }
     // A build that copies the methods into more than one codegen unit
@@ -1018,7 +1019,7 @@ fn bytes_vtable(image: &Image<'_>, text: &[(u64, u64)], at: u64) -> Option<[u64;
 /// `jmp`, at most `max`.
 fn straight(image: &Image<'_>, va: u64, max: usize) -> Vec<Instruction> {
     let mut out = Vec::new();
-    for i in decode(image.read(va, 16 * max).unwrap_or(&[]), va) {
+    for i in decoded(image.read(va, 16 * max).unwrap_or(&[]), va) {
         let end = matches!(i.mnemonic(), Mnemonic::Ret | Mnemonic::Int3 | Mnemonic::Jmp);
         if i.mnemonic() != Mnemonic::Int3 {
             out.push(i);
@@ -1100,7 +1101,7 @@ fn frees_with(image: &Image<'_>, drop: u64, dealloc: u64) -> bool {
         return false;
     };
     let mut code = Vec::new();
-    for i in decode(image.read(drop, 0x40).unwrap_or(&[]), drop) {
+    for i in decoded(image.read(drop, 0x40).unwrap_or(&[]), drop) {
         if i.mnemonic() == Mnemonic::Int3 {
             break;
         }
@@ -1146,18 +1147,15 @@ fn promotable_bytes(image: &Image<'_>, dealloc: u64) -> Result<(u64, u64)> {
     let text = image.text();
     let mut unique: BTreeMap<u64, bool> = BTreeMap::new();
     let mut copies: BTreeMap<[u64; 5], Vec<u64>> = BTreeMap::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 40 <= end {
-            if let Some(w) = bytes_vtable(image, &text, at)
-                && *unique
-                    .entry(w[3])
-                    .or_insert_with(|| is_promotable_is_unique(image, w[3]))
-                && frees_with(image, w[4], dealloc)
-            {
-                copies.entry(w).or_default().push(at);
-            }
-            at += 8;
+    let code: Vec<(u64, u64)> = text.iter().map(|&(s, e)| (s, e - 1)).collect();
+    for at in image.slots_holding(&code, 0, 40) {
+        if let Some(w) = bytes_vtable(image, &text, at)
+            && *unique
+                .entry(w[3])
+                .or_insert_with(|| is_promotable_is_unique(image, w[3]))
+            && frees_with(image, w[4], dealloc)
+        {
+            copies.entry(w).or_default().push(at);
         }
     }
     let tables: Vec<[u64; 5]> = copies.keys().copied().collect();
@@ -1204,6 +1202,18 @@ fn got_loads(image: &Image<'_>, targets: &[u64]) -> Vec<u64> {
     let mut out = Vec::new();
     if slots.is_empty() {
         return out;
+    }
+    let keys: Vec<u64> = slots.keys().copied().collect();
+    if let Some(sites) = image.rip_instructions(&keys, 2, 6) {
+        return sites
+            .into_iter()
+            .filter(|&(at, _)| {
+                image
+                    .read(at, 2)
+                    .is_some_and(|op| matches!(op[0], 0x48 | 0x4c) && op[1] == 0x8b)
+            })
+            .filter_map(|(_, slot)| slots.get(&slot).copied())
+            .collect();
     }
     for (start, end) in image.text() {
         let Some(code) = image.read(start, usize::try_from(end - start).unwrap_or(0)) else {

@@ -73,16 +73,12 @@ fn functions(image: &Image<'_>, sites: Vec<(u64, u64)>) -> Vec<u64> {
 /// a `mov r64, [rip + slice]` (macOS).
 fn key_users(image: &Image<'_>) -> Vec<u64> {
     let texts = image.find(KEY);
-    let mut slices = Vec::new();
-    for (start, end) in image.data() {
-        for at in (start..end.saturating_sub(15)).step_by(8) {
-            if image.qword(at + 8) == Some(KEY.len() as u64)
-                && image.qword(at).is_some_and(|p| texts.contains(&p))
-            {
-                slices.push(at);
-            }
-        }
-    }
+    let held: Vec<(u64, u64)> = texts.iter().map(|&t| (t, t)).collect();
+    let slices: Vec<u64> = image
+        .slots_holding(&held, 0, 16)
+        .into_iter()
+        .filter(|&at| image.qword(at + 8) == Some(KEY.len() as u64))
+        .collect();
     let mut sites = image.leas_into(&slices);
     if image.machine() == Machine::X86_64 {
         sites.extend(loads_into(image, &slices));
@@ -93,6 +89,16 @@ fn key_users(image: &Image<'_>) -> Vec<u64> {
 /// Every `movups xmm, [rip + disp]` or `mov r64, [rip + disp]` that loads
 /// one of `targets`, as `(site, target)`.
 fn loads_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
+    if let Some(sites) = image.rip_instructions(targets, 2, 5) {
+        return sites
+            .into_iter()
+            .filter(|&(at, _)| {
+                image.read(at, 2).is_some_and(|op| {
+                    (op[0] == 0x0f && op[1] == 0x10) || (op[0] & 0xfb == 0x48 && op[1] == 0x8b)
+                })
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     for (start, end) in image.text() {
         let Some(code) = usize::try_from(end - start)
@@ -119,19 +125,13 @@ fn loads_into(image: &Image<'_>, targets: &[u64]) -> Vec<(u64, u64)> {
 
 /// The vtables of closures over an `Entity` whose `call` is one of `calls`.
 fn listeners(image: &Image<'_>, calls: &[u64]) -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        for at in (start..end.saturating_sub(0x2f)).step_by(8) {
-            if image.qword(at + 8) == Some(ENTITY)
-                && image.qword(at + 0x10) == Some(8)
-                && let Some(call) = image.qword(at + 0x28)
-                && calls.contains(&call)
-            {
-                out.push((at, call));
-            }
-        }
-    }
-    out
+    let held: Vec<(u64, u64)> = calls.iter().map(|&c| (c, c)).collect();
+    image
+        .slots_holding(&held, 0x28, 0x30)
+        .into_iter()
+        .filter(|&at| image.qword(at + 8) == Some(ENTITY) && image.qword(at + 0x10) == Some(8))
+        .filter_map(|at| Some((at, image.qword(at + 0x28)?)))
+        .collect()
 }
 
 /// `call read; movss xmm, [rax + width]`, first in the listener.

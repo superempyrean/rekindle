@@ -222,19 +222,14 @@ pub fn sheets(image: &Image<'_>) -> Result<Vec<Sheet>> {
         let bytes = image.read(ptr, len as usize)?;
         std::str::from_utf8(bytes).ok().map(String::from)
     };
+    let held: Vec<(u64, u64)> = names.iter().map(|&n| (n, n)).collect();
     let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 32 <= end {
-            if let Some(p) = image.qword(at)
-                && names.contains(&p)
-                && let (Some(name), Some(url)) = (text(at), text(at + 16))
-                && name.starts_with("spritesheet-")
-                && url.starts_with("https://")
-            {
-                out.push(Sheet { name, url });
-            }
-            at += 8;
+    for at in image.slots_holding(&held, 0, 32) {
+        if let (Some(name), Some(url)) = (text(at), text(at + 16))
+            && name.starts_with("spritesheet-")
+            && url.starts_with("https://")
+        {
+            out.push(Sheet { name, url });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));

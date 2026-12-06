@@ -27,21 +27,15 @@ const TARGET_LEN: u64 = 23;
 fn metadata(image: &Image<'_>) -> Result<Vec<u64>> {
     let name = one_of("the media fetch's span names", &image.find(NAMES))?;
     let target = name + NAME_LEN;
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 0x40 <= end {
-            if image.qword(at) == Some(name)
-                && image.qword(at + 8) == Some(NAME_LEN)
+    Ok(image
+        .slots_holding(&[(name, name)], 0, 0x40)
+        .into_iter()
+        .filter(|&at| {
+            image.qword(at + 8) == Some(NAME_LEN)
                 && image.qword(at + 16) == Some(target)
                 && image.qword(at + 24) == Some(TARGET_LEN)
-            {
-                out.push(at);
-            }
-            at += 8;
-        }
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 /// `libdiscord_media::fetch`.

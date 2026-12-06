@@ -34,20 +34,7 @@ fn locations(image: &Image<'_>) -> Vec<u64> {
         })
         .map(|at| at + FILE.len() as u64)
         .collect();
-    let mut out = Vec::new();
-    for (start, end) in image.data() {
-        let mut at = start;
-        while at + 24 <= end {
-            if let (Some(ptr), Some(len)) = (image.qword(at), image.qword(at + 8))
-                && len < 0x200
-                && ends.contains(&ptr.wrapping_add(len))
-            {
-                out.push(at);
-            }
-            at += 8;
-        }
-    }
-    out
+    image.locations_ending(&ends)
 }
 
 /// Five opaque `0xRRGGBBAA` words at `va`, and a sixth that isn't.

@@ -262,7 +262,9 @@ fn indexings(image: &Image<'_>) -> Vec<(u64, u32, u64)> {
         let Some(code) = image.read(start, (end - start) as usize) else {
             continue;
         };
-        for at in 0..code.len().saturating_sub(7) {
+        let n = code.len().saturating_sub(7);
+        // Each `0x69` after a first byte, the opcode's place.
+        for at in memchr::memchr_iter(0x69, code.get(1..=n).unwrap_or_default()) {
             // REX.W, 0x69, mod 11: `imul r64, r/m64, imm32`.
             if !(matches!(code[at], 0x48 | 0x49 | 0x4c | 0x4d)
                 && code[at + 1] == 0x69

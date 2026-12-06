@@ -472,7 +472,14 @@ fn page_changed(image: &Image<'_>, page_at: u32) -> Result<u64> {
         let Some(code) = image.read(start, (end - start) as usize) else {
             continue;
         };
-        for at in (4..code.len().saturating_sub(4)).filter(|&a| code[a..a + 4] == disp) {
+        let finder = memchr::memmem::Finder::new(&disp);
+        let mut from = 4;
+        while let Some(p) = code.get(from..).and_then(|rest| finder.find(rest)) {
+            let at = from + p;
+            from = at + 1;
+            if at + 4 >= code.len() {
+                break;
+            }
             for back in 2..=4 {
                 let ip = start + (at - back) as u64;
                 let Some(i) = decode(&code[at - back..at + 4], ip).into_iter().next() else {
