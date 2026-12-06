@@ -10,8 +10,10 @@
 //! its address as the third argument of the call that starts the `reqwest`
 //! request. The URL is the other `String` it reads off the request
 //! pointer. The body is the enum `send` dispatches on through a jump
-//! table, a tag and then, for tag 1, a `bytes::Bytes` `{vtable, ptr, len,
-//! data}`.
+//! table, a tag and then, for case 1, a `bytes::Bytes` `{vtable, ptr, len,
+//! data}`. The tag is the case, except on build 2.0.100825, whose enum keeps
+//! another variant's field in the tag's word: the case is the tag less 2,
+//! and a tag below 2 is that variant's. A `Bytes` body is tag 3 there.
 //!
 //! `send` boxes its future in a small function that allocates it and forms
 //! its vtable's address. The vtable's `poll(out, future, cx)` returns
@@ -53,7 +55,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind,
+    Register,
+};
 use serde::Serialize;
 
 use crate::flow::{Flow, Load, Value};
@@ -87,16 +92,20 @@ const DESCRIPTOR: u64 = 40;
 const START_SEND_SLOT: u64 = 32;
 /// The text frame's tag in the sink's message.
 pub const TEXT_FRAME: u64 = 2;
+/// The case of the body's jump table that reads a `Bytes`.
+const BYTES_CASE: u64 = 1;
 
 /// Where the request `send` takes keeps the fields rekindle reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RequestLayout {
-    /// The body's tag; a `Bytes` follows it for tag 1.
+    /// The body's tag; a `Bytes` follows it when the tag is `bytes_tag`.
     pub body: usize,
     /// The URL `String`, `{cap, ptr, len}`.
     pub url: usize,
     /// The `http::Method`.
     pub method: usize,
+    /// The tag of a body that holds a `Bytes`: 1, and 3 on build 2.0.100825.
+    pub bytes_tag: u64,
 }
 
 /// Where `poll`'s result keeps the response.
@@ -350,33 +359,126 @@ fn method_and_url(flow: &Flow, insns: &[Instruction]) -> Result<(usize, usize)> 
     Ok((method, url))
 }
 
-/// Whether the tag loaded from `[ptr]` (the pointer held in `ptr`) indexes a
-/// jump table in the window starting at `from`: `mov index, [ptr]; movsxd r,
-/// [table + index*4]`.
-fn dispatches_on(insns: &[Instruction], from: usize, ptr: Register) -> bool {
-    let window = &insns[from..(from + 24).min(insns.len())];
-    let Some(at) = window.iter().position(|i| {
-        i.mnemonic() == Mnemonic::Mov
-            && i.op0_kind() == OpKind::Register
-            && i.op1_kind() == OpKind::Memory
-            && i.memory_base() == ptr
-            && i.memory_displacement64() == 0
-    }) else {
-        return false;
-    };
-    let index = window[at].op0_register();
-    window[at + 1..].iter().take(3).any(|i| {
-        i.mnemonic() == Mnemonic::Movsxd && i.memory_index_scale() == 4 && i.memory_index() == index
+/// How the tag the body holds picks a case of `send`'s jump table: the
+/// case is the tag less `start`, or `below` for a tag under `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Dispatch {
+    start: u64,
+    /// The variant whose own field is the tag's word, when the enum keeps
+    /// one there.
+    below: Option<u64>,
+}
+
+/// Whether `i` writes any part of `reg`.
+fn writes(info: &mut InstructionInfoFactory, i: &Instruction, reg: Register) -> bool {
+    info.info(i).used_registers().iter().any(|u| {
+        u.register().full_register() == reg.full_register()
+            && matches!(
+                u.access(),
+                OpAccess::Write
+                    | OpAccess::CondWrite
+                    | OpAccess::ReadWrite
+                    | OpAccess::ReadCondWrite
+            )
     })
 }
 
-/// The body's tag: `lea r, [base + d]` whose `[r]` indexes a jump table. The
-/// displacement `d` is the body's offset in the request.
+/// How the tag loaded from `[ptr]` (the pointer held in `ptr`) in the window
+/// starting at `from` indexes a jump table, if it does. The tag indexes it
+/// itself, `mov t, [ptr]; movsxd r, [table + t*4]`, or as a niche-filled
+/// enum's: `mov c, t; sub c, N` (or `add c, -N`, `lea c, [t - N]`), a case
+/// set for the tags below `N` (`push D; pop i` or `mov i, D`), `cmovae i, c`
+/// and `movsxd r, [table + i*4]`.
+fn dispatches_on(insns: &[Instruction], from: usize, ptr: Register) -> Option<Dispatch> {
+    /// What a register holds after the tag's load.
+    #[derive(Clone, Copy)]
+    enum Held {
+        /// The tag less this.
+        Tag(u64),
+        Imm(u64),
+        Case(Dispatch),
+    }
+    let at = from
+        + insns[from..(from + 24).min(insns.len())]
+            .iter()
+            .position(|i| {
+                i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Register
+                    && i.op1_kind() == OpKind::Memory
+                    && i.memory_base() == ptr
+                    && i.memory_displacement64() == 0
+            })?;
+    let mut info = InstructionInfoFactory::new();
+    let mut held: BTreeMap<Register, Held> = BTreeMap::new();
+    held.insert(insns[at].op0_register().full_register(), Held::Tag(0));
+    let mut pushed = None;
+    for i in insns[at + 1..].iter().take(8) {
+        if i.mnemonic() == Mnemonic::Movsxd && i.memory_index_scale() == 4 {
+            match held.get(&i.memory_index().full_register()) {
+                Some(Held::Tag(0)) => {
+                    return Some(Dispatch {
+                        start: 0,
+                        below: None,
+                    });
+                }
+                Some(Held::Case(d)) => return Some(*d),
+                _ => {}
+            }
+        }
+        let dst = i.op0_register().full_register();
+        let src = |n: u32| held.get(&i.op_register(n).full_register()).copied();
+        let next = match (i.mnemonic(), i.op0_kind(), i.op1_kind()) {
+            (Mnemonic::Mov, OpKind::Register, OpKind::Register) => src(1),
+            (Mnemonic::Mov, OpKind::Register, _) => imm(i, 1).map(Held::Imm),
+            (Mnemonic::Sub | Mnemonic::Add, OpKind::Register, _) => match (src(0), imm(i, 1)) {
+                (Some(Held::Tag(n)), Some(by)) if i.mnemonic() == Mnemonic::Sub => {
+                    Some(Held::Tag(n.wrapping_add(by)))
+                }
+                (Some(Held::Tag(n)), Some(by)) => Some(Held::Tag(n.wrapping_sub(by))),
+                _ => None,
+            },
+            (Mnemonic::Lea, OpKind::Register, OpKind::Memory)
+                if i.memory_index() == Register::None =>
+            {
+                match held.get(&i.memory_base().full_register()) {
+                    Some(Held::Tag(n)) => {
+                        Some(Held::Tag(n.wrapping_sub(i.memory_displacement64())))
+                    }
+                    _ => None,
+                }
+            }
+            (Mnemonic::Pop, OpKind::Register, _) => pushed.take().map(Held::Imm),
+            (Mnemonic::Cmovae, OpKind::Register, OpKind::Register) => match (src(0), src(1)) {
+                (Some(Held::Imm(d)), Some(Held::Tag(n))) if n > 0 => Some(Held::Case(Dispatch {
+                    start: n,
+                    below: Some(d),
+                })),
+                _ => None,
+            },
+            _ => None,
+        };
+        pushed = (i.mnemonic() == Mnemonic::Push)
+            .then(|| imm(i, 0))
+            .flatten();
+        held.retain(|&r, _| !writes(&mut info, i, r));
+        if let Some(h) = next {
+            held.insert(dst, h);
+        }
+    }
+    None
+}
+
+/// The body's tag and how it picks its case: `lea r, [base + d]` whose `[r]`
+/// indexes a jump table. The displacement `d` is the body's offset in the
+/// request.
 ///
-/// build 2208 dereferences the pointer straight away. build 2498 spills it
-/// to the stack and reloads it before the dispatch, so a spill to a stack
-/// slot and its reload are followed through too.
-fn body_tag(insns: &[Instruction]) -> Result<usize> {
+/// Build 2208 dereferences the pointer straight away. Later builds spill it
+/// to the stack and reload it before the dispatch, so the first store of
+/// the pointer to the frame before its register is written, a call or a
+/// return, and that slot's reload, are followed too. Build 2498 spills it
+/// at the next instruction, 2.0.100825 32 instructions on.
+fn body_tag(insns: &[Instruction]) -> Result<(usize, Dispatch)> {
+    let mut info = InstructionInfoFactory::new();
     let mut found = BTreeSet::new();
     for (k, lea) in insns.iter().enumerate() {
         if lea.mnemonic() != Mnemonic::Lea
@@ -389,18 +491,22 @@ fn body_tag(insns: &[Instruction]) -> Result<usize> {
         }
         let r = lea.op0_register();
         let Some(d) = disp(lea) else { continue };
-        if dispatches_on(insns, k + 1, r) {
-            found.insert(d);
+        if let Some(how) = dispatches_on(insns, k + 1, r) {
+            found.insert((d, how));
             continue;
         }
-        // The pointer is spilled to a stack slot soon after the `lea`, then
-        // reloaded and dereferenced for the dispatch further on.
-        let spill = insns[k + 1..(k + 12).min(insns.len())].iter().find(|i| {
-            i.mnemonic() == Mnemonic::Mov
-                && i.op0_kind() == OpKind::Memory
-                && matches!(i.memory_base(), Register::RBP | Register::RSP)
-                && i.op1_register() == r
-        });
+        let spill = insns[k + 1..]
+            .iter()
+            .take_while(|i| {
+                !matches!(i.mnemonic(), Mnemonic::Call | Mnemonic::Ret) && !writes(&mut info, i, r)
+            })
+            .find(|i| {
+                i.mnemonic() == Mnemonic::Mov
+                    && i.op0_kind() == OpKind::Memory
+                    && matches!(i.memory_base(), Register::RBP | Register::RSP)
+                    && i.op1_kind() == OpKind::Register
+                    && i.op1_register() == r
+            });
         let Some(spill) = spill else { continue };
         let (slot_base, slot_disp) = (spill.memory_base(), spill.memory_displacement64());
         for (j, reload) in insns.iter().enumerate().skip(k + 1) {
@@ -409,20 +515,30 @@ fn body_tag(insns: &[Instruction]) -> Result<usize> {
                 && reload.op1_kind() == OpKind::Memory
                 && reload.memory_base() == slot_base
                 && reload.memory_displacement64() == slot_disp
-                && dispatches_on(insns, j + 1, reload.op0_register())
+                && let Some(how) = dispatches_on(insns, j + 1, reload.op0_register())
             {
-                found.insert(d);
+                found.insert((d, how));
                 break;
             }
         }
     }
-    let found: Vec<usize> = found.into_iter().collect();
+    let found: Vec<(usize, Dispatch)> = found.into_iter().collect();
     one_of("the request body's tag", &found)
+}
+
+/// The tag of a body whose case is [`BYTES_CASE`]. A `Bytes` whose own field
+/// is the tag's word has no tag of its own.
+fn bytes_tag(how: Dispatch) -> Result<u64> {
+    if how.below == Some(BYTES_CASE) {
+        bail!("the body's `Bytes` keeps its enum's niche in the tag's word");
+    }
+    Ok(BYTES_CASE + how.start)
 }
 
 fn request_layout(flow: &Flow, insns: &[Instruction]) -> Result<RequestLayout> {
     let (method, url) = method_and_url(flow, insns)?;
-    let body = body_tag(insns)?;
+    let (body, how) = body_tag(insns)?;
+    let bytes_tag = bytes_tag(how)?;
     let mut fields = [
         (0, HEADER_MAP),
         (body, 8 + BYTES),
@@ -433,7 +549,12 @@ fn request_layout(flow: &Flow, insns: &[Instruction]) -> Result<RequestLayout> {
     if fields.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) || fields.iter().any(|f| f.0 % 8 != 0) {
         bail!("body {body:#x}, URL {url:#x} and method {method:#x} overlap");
     }
-    Ok(RequestLayout { body, url, method })
+    Ok(RequestLayout {
+        body,
+        url,
+        method,
+        bytes_tag,
+    })
 }
 
 /// `(boxer, poll vtable)`: the small callee of `send` that forms the
@@ -1437,7 +1558,8 @@ mod tests {
             RequestLayout {
                 body: 0x60,
                 url: 0x98,
-                method: 0xc0
+                method: 0xc0,
+                bytes_tag: 1,
             }
         );
         assert_eq!(rva(t.poll), 0xff32050);
@@ -1543,8 +1665,100 @@ mod tests {
             RequestLayout {
                 body: 0x60,
                 url: 0x98,
-                method: 0xc0
+                method: 0xc0,
+                bytes_tag: 1,
             }
         );
+    }
+
+    fn hex(lines: &[&str]) -> Vec<u8> {
+        let s: String = lines.concat();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// `send` on build 2.0.100825, from the body's `lea` to its dispatch:
+    /// the pointer is spilled 32 instructions on, past a jump, and the tag
+    /// is a niche-filled enum's, the case `tag - 2` or 3 below 2.
+    #[test]
+    fn a_niche_filled_tag_is_read_through_a_late_spill() {
+        let code = hex(&[
+            "498d4d78",         // lea rcx, [r13 + 0x78]
+            "4c89b5480f0000",   // mov [rbp + 0xf48], r14
+            "458bbde0000000",   // mov r15d, [r13 + 0xe0]
+            "4183ffff",         // cmp r15d, -1
+            "750b",             // jne
+            "458b7c2470",       // mov r15d, [r12 + 0x70]
+            "4983c468",         // add r12, 0x68
+            "eb07",             // jmp
+            "4d8da5d8000000",   // lea r12, [r13 + 0xd8]
+            "4d8b2424",         // mov r12, [r12]
+            "498b8510010000",   // mov rax, [r13 + 0x110]
+            "488985c00f0000",   // mov [rbp + 0xfc0], rax
+            "498b8518010000",   // mov rax, [r13 + 0x118]
+            "488985c80f0000",   // mov [rbp + 0xfc8], rax
+            "418b8520010000",   // mov eax, [r13 + 0x120]
+            "8985a80f0000",     // mov [rbp + 0xfa8], eax
+            "498b4570",         // mov rax, [r13 + 0x70]
+            "488985f00e0000",   // mov [rbp + 0xef0], rax
+            "410f104560",       // movups xmm0, [r13 + 0x60]
+            "0f2985e00e0000",   // movaps [rbp + 0xee0], xmm0
+            "418a8563010000",   // mov al, [r13 + 0x163]
+            "88851f100000",     // mov [rbp + 0x101f], al
+            "418a8564010000",   // mov al, [r13 + 0x164]
+            "888512100000",     // mov [rbp + 0x1012], al
+            "498bb528010000",   // mov rsi, [r13 + 0x128]
+            "498bbd30010000",   // mov rdi, [r13 + 0x130]
+            "488975a0",         // mov [rbp - 0x60], rsi
+            "48897da8",         // mov [rbp - 0x58], rdi
+            "498b8558010000",   // mov rax, [r13 + 0x158]
+            "488985a0030000",   // mov [rbp + 0x3a0], rax
+            "410f108548010000", // movups xmm0, [r13 + 0x148]
+            "0f298590030000",   // movaps [rbp + 0x390], xmm0
+            "48898de00f0000",   // mov [rbp + 0xfe0], rcx
+            "e8ad190800",       // call
+            "488b85e00f0000",   // mov rax, [rbp + 0xfe0]
+            "488b00",           // mov rax, [rax]
+            "4889c1",           // mov rcx, rax
+            "4883e902",         // sub rcx, 2
+            "6a03",             // push 3
+            "5a",               // pop rdx
+            "480f43d1",         // cmovae rdx, rcx
+            "488d0da9a35f0a",   // lea rcx, [rip + table]
+            "48631491",         // movsxd rdx, [rcx + rdx*4]
+        ]);
+        let insns = decode(&code, 0x1000);
+        let (body, how) = body_tag(&insns).unwrap();
+        assert_eq!(
+            (body, how),
+            (
+                0x78,
+                Dispatch {
+                    start: 2,
+                    below: Some(3)
+                }
+            )
+        );
+        assert_eq!(bytes_tag(how).unwrap(), 3);
+        // A call between the `lea` and the spill ends the search.
+        let mut called = insns.clone();
+        called[16] = decode(&hex(&["e8ad190800"]), called[16].ip())[0];
+        assert!(body_tag(&called).is_err());
+    }
+
+    #[test]
+    fn a_bytes_case_that_holds_the_niche_has_no_tag() {
+        let direct = Dispatch {
+            start: 0,
+            below: None,
+        };
+        assert_eq!(bytes_tag(direct).unwrap(), 1);
+        let niche = Dispatch {
+            start: 2,
+            below: Some(BYTES_CASE),
+        };
+        assert!(bytes_tag(niche).is_err());
     }
 }
