@@ -2919,6 +2919,7 @@ dependencies = [
  "anyhow",
  "clap",
  "iced-x86",
+ "memchr",
  "rekindle-sigmatch",
  "rekindle-ui",
  "serde",
